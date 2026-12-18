@@ -45,7 +45,7 @@ fn aim_sun(
     content: Res<GameContent>,
     mut sun: Single<&mut Transform, With<Sun>>,
 ) {
-    if let Some(region) = content.0.regions.get(session.region) {
+    if let Some(region) = content.0.content.regions.get(session.region) {
         let env = &region.environment;
         sun.rotation = Quat::from_euler(
             EulerRot::YXZ,

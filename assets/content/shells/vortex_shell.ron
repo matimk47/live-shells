@@ -1,0 +1,13 @@
+// Gentle, and gathers loose things while it rests.
+(
+    id: "vortex_shell",
+    name: "Vortex",
+    behavior_id: "vortex",
+    tags: [bouncy, magnetic],
+    speed_scale: 0.9,
+    damage: 0.5,
+    mass: 0.8,
+    max_bounces: 3,
+    color: Some("#9A6BFF"),
+    params: {"pull_radius": 4.5, "pull_accel": 16.0},
+)

@@ -1,0 +1,48 @@
+//! Lifecycle hooks shared by shells and frame mods.
+//!
+//! A shell's hooks run for that shell only. A mod's run for every shell.
+
+use std::fmt::Debug;
+
+use crate::arena::Arena;
+use crate::entity::{Mark, Peer};
+use crate::game::{Event, Input};
+use crate::pedestal::Stage;
+use crate::player::Player;
+use crate::shell::Shell;
+use crate::world::World;
+
+/// What a hook can read and change, about one shell.
+pub struct Cast<'a> {
+    pub shell: &'a mut Shell,
+    pub index: usize,
+    /// Every shell in the clip as this step began.
+    pub peers: &'a [Peer],
+    pub player: &'a mut Player,
+    pub world: &'a mut World,
+    pub arena: &'a Arena,
+    pub events: &'a mut Vec<Event>,
+}
+
+pub trait Hooks: Debug + Send + Sync {
+    fn on_fire(&mut self, _cast: &mut Cast) {}
+    fn on_bounce(&mut self, _cast: &mut Cast) {}
+    fn on_hit(&mut self, _cast: &mut Cast, _uid: u32) {}
+    fn on_settle(&mut self, _cast: &mut Cast) {}
+    fn on_recall_start(&mut self, _cast: &mut Cast) {}
+    fn on_recall_tick(&mut self, _cast: &mut Cast, _dt: f32) {}
+    fn on_catch(&mut self, _cast: &mut Cast, _perfect: bool) {}
+    fn on_tick(&mut self, _cast: &mut Cast, _dt: f32) {}
+    fn on_room_clear(&mut self, _player: &mut Player, _world: &mut World) {}
+
+    /// How much this widens the Perfect Catch window.
+    fn catch_window_scale(&self) -> f32 {
+        1.0
+    }
+
+    fn marks(&self, _shell: &Shell, _peers: &[Peer], _out: &mut Vec<Mark>) {}
+
+    /// Drives a pedestal's small stage so the item shows what it does. Called once a step;
+    /// returns what the stand-in skater does.
+    fn demo_behavior(&self, pedestal: &mut Stage) -> Input;
+}

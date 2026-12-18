@@ -1,8 +1,10 @@
 (
     id: "stone_boulder",
     name: "Rolling Stone Boulder",
-    behavior_id: "boulder",
+    behavior_id: "inert",
     tags: [movable, heavy, bouncy],
     radius: 1.1,
-    params: {"mass": 6.0, "drag": 0.8},
+    body: (mass: 6.0, drag: 0.6),
+    look: Boulder,
+    color: Some("#8A84A8"),
 )

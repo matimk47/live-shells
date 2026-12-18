@@ -1,10 +1,12 @@
 //! The skater's view: body, aim pointer, dash cooldown ring. Shield petals arrive in Phase 5.
 
+use std::sync::Arc;
+
 use bevy::prelude::*;
 use sim::tuning::player as tune;
 
 use crate::session::Session;
-use crate::style::Style;
+use crate::style::{Style, Tints};
 
 /// Height of the aim dashes: the level shells fly at and the mouse points at.
 const AIM_HEIGHT: f32 = 0.6;
@@ -12,9 +14,13 @@ const AIM_HEIGHT: f32 = 0.6;
 #[derive(Component)]
 struct PlayerView;
 
+/// A coloured bead on the frame for each fitted mod.
+#[derive(Component)]
+struct ModStud;
+
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, spawn)
-        .add_systems(Update, (follow, ground_marks));
+        .add_systems(Update, (follow, ground_marks, studs));
 }
 
 fn spawn(mut commands: Commands, style: Res<Style>, mut meshes: ResMut<Assets<Mesh>>) {
@@ -44,14 +50,62 @@ fn spawn(mut commands: Commands, style: Res<Style>, mut meshes: ResMut<Assets<Me
 }
 
 fn follow(
+    time: Res<Time>,
     fixed: Res<Time<Fixed>>,
     session: Res<Session>,
-    mut view: Single<&mut Transform, With<PlayerView>>,
+    view: Single<(&mut Transform, &mut Visibility), With<PlayerView>>,
 ) {
+    let (mut transform, mut visibility) = view.into_inner();
     let player = &session.game.player;
     let pos = player.prev_pos.lerp(player.pos, fixed.overstep_fraction());
-    view.translation = Vec3::new(pos.x, 0.0, pos.y);
-    view.look_to(Vec3::new(player.aim.x, 0.0, player.aim.y), Vec3::Y);
+    transform.translation = Vec3::new(pos.x, 0.0, pos.y);
+    transform.look_to(Vec3::new(player.aim.x, 0.0, player.aim.y), Vec3::Y);
+    // Blinks while nothing can hurt.
+    let hidden = player.invuln > 0.0 && (time.elapsed_secs() * 12.0).sin() < -0.3;
+    visibility.set_if_neq(if hidden {
+        Visibility::Hidden
+    } else {
+        Visibility::Inherited
+    });
+}
+
+fn studs(
+    mut commands: Commands,
+    session: Res<Session>,
+    style: Res<Style>,
+    mut tints: ResMut<Tints>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    view: Single<Entity, With<PlayerView>>,
+    shown: Query<Entity, With<ModStud>>,
+    mut built: Local<Vec<Arc<str>>>,
+) {
+    let mods = &session.game.mods;
+    if built.iter().eq(mods.iter().map(|m| &m.id)) {
+        return;
+    }
+    *built = mods.iter().map(|m| m.id.clone()).collect();
+    for stud in &shown {
+        commands.entity(stud).despawn();
+    }
+    for (i, kit) in mods.iter().enumerate() {
+        let material = kit.color.map_or_else(
+            || style.gold.clone(),
+            |rgb| tints.get(&mut materials, rgb, 12),
+        );
+        // Across the back of the frame, away from the aim.
+        let angle = (i as f32 - (mods.len() - 1) as f32 / 2.0) * 0.7;
+        let at = Vec3::new(angle.sin(), 0.0, angle.cos()) * tune::RADIUS;
+        let stud = commands
+            .spawn((
+                ModStud,
+                Mesh3d(meshes.add(Sphere::new(0.14))),
+                MeshMaterial3d(material),
+                Transform::from_translation(at + Vec3::Y * 0.62),
+            ))
+            .id();
+        commands.entity(*view).add_child(stud);
+    }
 }
 
 fn ground_marks(
@@ -78,6 +132,18 @@ fn ground_marks(
             at(dir * start) + raise,
             at(dir * (start + 0.35)) + raise,
             faint,
+        );
+    }
+
+    // A second ring while a catch's burst of speed lasts.
+    if game.player.boost > 0.0 {
+        gizmos.circle(
+            Isometry3d::new(
+                at(Vec2::ZERO),
+                Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+            ),
+            tune::RADIUS + 0.4,
+            style.recall_color,
         );
     }
 

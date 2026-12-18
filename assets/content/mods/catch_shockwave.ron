@@ -1,0 +1,7 @@
+(
+    id: "catch_shockwave",
+    name: "Catch Shockwave",
+    behavior_id: "catch_shockwave",
+    color: Some("#6BD6FF"),
+    params: {"radius": 3.5, "force": 9.0},
+)

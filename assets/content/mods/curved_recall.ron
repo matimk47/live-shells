@@ -1,0 +1,7 @@
+(
+    id: "curved_recall",
+    name: "Curved Recall",
+    behavior_id: "curved_recall",
+    color: Some("#FF7B54"),
+    params: {"curve": 0.9},
+)

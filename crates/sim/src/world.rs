@@ -1,0 +1,791 @@
+//! Everything in a clearing besides the skater and their shells, and the universal verbs:
+//! `apply_force`, `apply_damage`, `apply_shock`, `trigger_bounce`, `pull_toward`.
+
+use glam::Vec2;
+
+use crate::arena::Arena;
+use crate::collision::{Hit, closest_on_segment, reflect, segments_distance};
+use crate::content::Tag;
+use crate::entity::{
+    Behavior, Body, Cause, Damage, Effects, Ink, Mark, Outcome, Peer, Seen, Senses, Tags,
+};
+use crate::game::Event;
+use crate::player::Player;
+use crate::shell::{Shell, ShellState};
+use crate::tuning::{player as player_tune, shell as shell_tune, world as tune};
+
+#[derive(Debug)]
+pub struct Entity {
+    pub body: Body,
+    pub mind: Box<dyn Behavior>,
+}
+
+/// An enemy projectile.
+#[derive(Debug, Clone, Copy)]
+pub struct Shot {
+    pub pos: Vec2,
+    pub prev_pos: Vec2,
+    pub vel: Vec2,
+    /// Turned back by a mirror, it now hurts foes instead.
+    pub friendly: bool,
+    pub left: f32,
+}
+
+impl Shot {
+    pub fn new(pos: Vec2, vel: Vec2) -> Self {
+        Self {
+            pos,
+            prev_pos: pos,
+            vel,
+            friendly: false,
+            left: tune::SHOT_SECS,
+        }
+    }
+}
+
+/// A short-lived splinter of light that strikes like a small shell.
+#[derive(Debug, Clone)]
+pub struct Shard {
+    pub pos: Vec2,
+    pub prev_pos: Vec2,
+    pub vel: Vec2,
+    pub left: f32,
+    pub damage: f32,
+    pub tags: Tags,
+    pub(crate) touched: Vec<u32>,
+}
+
+impl Shard {
+    pub fn new(pos: Vec2, vel: Vec2, secs: f32, damage: f32, tags: Tags) -> Self {
+        Self {
+            pos,
+            prev_pos: pos,
+            vel,
+            left: secs,
+            damage,
+            tags,
+            touched: Vec::new(),
+        }
+    }
+}
+
+/// An area effect: a crystal bursting or a slab landing.
+#[derive(Debug, Clone, Copy)]
+pub struct Impact {
+    pub pos: Vec2,
+    pub radius: f32,
+    pub force: f32,
+    pub damage: f32,
+    pub tags: Tags,
+    pub fuse: f32,
+    /// Show where it will land while the fuse burns.
+    pub warn: bool,
+}
+
+/// A mark that fades on its own.
+#[derive(Debug, Clone, Copy)]
+pub struct Flash {
+    pub mark: Mark,
+    pub left: f32,
+    pub secs: f32,
+}
+
+impl Flash {
+    pub fn new(mark: Mark, secs: f32) -> Self {
+        Self {
+            mark,
+            left: secs,
+            secs,
+        }
+    }
+}
+
+/// Something lying on the floor for the skater to collect.
+#[derive(Debug, Clone, Copy)]
+pub struct Pickup {
+    pub pos: Vec2,
+    pub left: f32,
+}
+
+#[derive(Debug, Default)]
+pub struct World {
+    pub entities: Vec<Entity>,
+    pub shots: Vec<Shot>,
+    pub shards: Vec<Shard>,
+    pub impacts: Vec<Impact>,
+    pub flashes: Vec<Flash>,
+    pub pickups: Vec<Pickup>,
+    last_uid: u32,
+    had_foes: bool,
+    pub cleared: bool,
+}
+
+impl World {
+    pub fn spawn(&mut self, mut body: Body, mind: Box<dyn Behavior>) -> u32 {
+        self.last_uid += 1;
+        body.uid = self.last_uid;
+        if body.foe {
+            self.had_foes = true;
+            self.cleared = false;
+        }
+        self.entities.push(Entity { body, mind });
+        self.last_uid
+    }
+
+    pub fn get(&self, uid: u32) -> Option<&Entity> {
+        self.entities.iter().find(|e| e.body.uid == uid)
+    }
+
+    fn get_mut(&mut self, uid: u32) -> Option<&mut Entity> {
+        self.entities.iter_mut().find(|e| e.body.uid == uid)
+    }
+
+    /// Bodies that are currently in play.
+    pub fn bodies(&self) -> impl Iterator<Item = &Body> {
+        self.entities.iter().map(|e| &e.body).filter(|b| b.alive())
+    }
+
+    /// Momentum for anything `movable`.
+    pub fn apply_force(&mut self, uid: u32, impulse: Vec2) {
+        if let Some(e) = self.get_mut(uid)
+            && e.body.tags.has(Tag::Movable)
+        {
+            e.body.vel += impulse / e.body.mass;
+        }
+    }
+
+    /// Draws anything `movable` or `magnetic` towards a point, settling it once close.
+    pub fn pull_toward(&mut self, uid: u32, point: Vec2, speed_change: f32) {
+        if let Some(e) = self.get_mut(uid)
+            && (e.body.tags.has(Tag::Movable) || e.body.tags.has(Tag::Magnetic))
+        {
+            let offset = point - e.body.pos;
+            e.body.vel += offset.normalize_or_zero() * speed_change;
+            if offset.length() < e.body.radius + 1.0 {
+                e.body.vel *= 0.9;
+            }
+        }
+    }
+
+    /// A `bouncy` body comes off a surface; anything else stops against it.
+    pub fn trigger_bounce(&mut self, uid: u32, normal: Vec2) {
+        if let Some(e) = self.get_mut(uid) {
+            e.body.vel = if e.body.tags.has(Tag::Bouncy) {
+                reflect(e.body.vel, normal) * tune::RESTITUTION
+            } else {
+                e.body.vel - normal * e.body.vel.dot(normal).min(0.0)
+            };
+        }
+    }
+
+    /// Hurts anything `breakable`.
+    pub fn apply_damage(&mut self, uid: u32, damage: Damage, events: &mut Vec<Event>) -> Outcome {
+        let mut fx = Effects::default();
+        let Some(e) = self.get_mut(uid) else {
+            return Outcome::Ignored;
+        };
+        let body = &mut e.body;
+        if !body.alive() || !body.tags.has(Tag::Breakable) {
+            return Outcome::Ignored;
+        }
+        let amount = e.mind.resist(body, &damage);
+        if amount <= 0.0 {
+            let (center, radius) = (body.pos, body.radius);
+            events.push(Event::Deflected { pos: center });
+            // A glint off the shield, so a blocked hit reads as blocked.
+            self.flashes.push(Flash::new(
+                Mark::Ring {
+                    center,
+                    radius: radius * 1.25,
+                    ink: Ink::Shimmer,
+                },
+                0.12,
+            ));
+            return Outcome::Deflected;
+        }
+        body.health -= amount;
+        let pos = body.pos;
+        if body.health > 0.0 {
+            events.push(Event::Struck { uid, pos });
+            return Outcome::Damaged;
+        }
+        e.mind.died(body, &damage, &mut fx);
+        if body.tags.has(Tag::Explosive)
+            && let Some(blast) = body.blast
+        {
+            fx.impacts.push(Impact {
+                pos,
+                radius: blast.radius,
+                force: blast.force,
+                damage: blast.damage,
+                tags: body.tags,
+                fuse: tune::BLAST_FUSE_SECS,
+                warn: false,
+            });
+        }
+        if body.respawn_secs > 0.0 {
+            body.down = body.respawn_secs;
+        } else {
+            body.dead = true;
+        }
+        events.push(Event::Destroyed { uid, pos });
+        let radius = body.radius * 1.6;
+        fx.flashes.push(Flash::new(
+            Mark::Ring {
+                center: pos,
+                radius,
+                ink: Ink::Blast,
+            },
+            0.15,
+        ));
+        self.absorb(fx);
+        Outcome::Destroyed
+    }
+
+    /// Stuns and hurts anything `conductive`, arcing on to conductive neighbours.
+    pub fn apply_shock(&mut self, uid: u32, power: f32, events: &mut Vec<Event>) {
+        let Some(e) = self.get_mut(uid) else {
+            return;
+        };
+        let body = &mut e.body;
+        if !body.tags.has(Tag::Conductive) || body.shock_cooldown > 0.0 {
+            return;
+        }
+        body.shock_cooldown = tune::SHOCK_COOLDOWN_SECS;
+        body.stun = body.stun.max(tune::SHOCK_STUN_SECS * power);
+        let from = body.pos;
+        self.apply_damage(
+            uid,
+            Damage {
+                amount: power,
+                side: Vec2::ZERO,
+                tags: Tags::of(&[Tag::Conductive]),
+                cause: Cause::Shock,
+            },
+            events,
+        );
+        let next = power * tune::SHOCK_FALLOFF;
+        if next < tune::SHOCK_MIN_POWER {
+            return;
+        }
+        let neighbours: Vec<(u32, Vec2)> = self
+            .bodies()
+            .filter(|b| {
+                b.uid != uid
+                    && b.tags.has(Tag::Conductive)
+                    && b.shock_cooldown <= 0.0
+                    && b.pos.distance(from) <= tune::SHOCK_RANGE
+            })
+            .map(|b| (b.uid, b.pos))
+            .collect();
+        for (other, at) in neighbours {
+            self.flashes.push(Flash::new(
+                Mark::Line {
+                    a: from,
+                    b: at,
+                    ink: Ink::Wire,
+                },
+                0.2,
+            ));
+            self.apply_shock(other, next, events);
+        }
+    }
+
+    /// The first solid body a moving circle reaches, skipping those listed.
+    pub fn first_hit(
+        &self,
+        from: Vec2,
+        delta: Vec2,
+        radius: f32,
+        skip: &[u32],
+    ) -> Option<(u32, Hit)> {
+        self.entities
+            .iter()
+            .map(|e| &e.body)
+            .filter(|b| b.solid() && !skip.contains(&b.uid))
+            .filter_map(|b| Some((b.uid, b.sweep(from, delta, radius)?)))
+            .min_by(|a, b| a.1.t.total_cmp(&b.1.t))
+    }
+
+    fn absorb(&mut self, fx: Effects) {
+        self.shots.extend(fx.shots);
+        self.shards.extend(fx.shards);
+        self.impacts.extend(fx.impacts);
+        self.flashes.extend(fx.flashes);
+        self.pickups.extend(fx.pickups);
+    }
+
+    /// Ground markings from behaviours, pending impacts and fading flashes.
+    pub fn marks(&self, out: &mut Vec<Mark>) {
+        for e in self.entities.iter().filter(|e| e.body.alive()) {
+            e.mind.marks(&e.body, out);
+        }
+        for impact in self.impacts.iter().filter(|i| i.warn) {
+            out.push(Mark::Ring {
+                center: impact.pos,
+                radius: impact.radius,
+                ink: Ink::Warning,
+            });
+        }
+        out.extend(self.flashes.iter().map(|f| f.mark));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn step(
+        &mut self,
+        dt: f32,
+        time: f32,
+        arena: &Arena,
+        player: &mut Player,
+        shells: &mut [Shell],
+        events: &mut Vec<Event>,
+    ) {
+        let fx = self.think(dt, time, arena, player, shells);
+        self.apply_effects(fx, arena, player, shells, events);
+        self.move_bodies(dt, arena);
+        self.collide_bodies(arena, events);
+        self.touch_player(arena, player, events);
+        self.step_shots(dt, arena, player, shells, events);
+        self.step_shards(dt, arena, events);
+        self.step_impacts(dt, player, shells, events);
+        self.flashes.retain_mut(|f| {
+            f.left -= dt;
+            f.left > 0.0
+        });
+        self.pickups.retain_mut(|p| {
+            p.left -= dt;
+            let taken = p.pos.distance(player.pos) <= player_tune::RADIUS + tune::PICKUP_RADIUS;
+            if taken {
+                player.invuln = player.invuln.max(tune::SHIMMER_SECS);
+                events.push(Event::Collected { pos: p.pos });
+            }
+            !taken && p.left > 0.0
+        });
+        self.entities.retain(|e| !e.body.dead);
+        if self.had_foes && !self.cleared && !self.entities.iter().any(|e| e.body.foe) {
+            self.cleared = true;
+            events.push(Event::RoomCleared);
+        }
+    }
+
+    /// Gives every behaviour its turn.
+    fn think(
+        &mut self,
+        dt: f32,
+        time: f32,
+        arena: &Arena,
+        player: &Player,
+        shells: &[Shell],
+    ) -> Effects {
+        let others: Vec<Seen> = self
+            .bodies()
+            .map(|b| Seen {
+                uid: b.uid,
+                kind: b.kind.clone(),
+                tags: b.tags,
+                pos: b.pos,
+                radius: b.radius,
+                airborne: b.airborne,
+                foe: b.foe,
+            })
+            .collect();
+        let peers: Vec<Peer> = shells.iter().map(Shell::peer).collect();
+        let senses = Senses {
+            dt,
+            time,
+            player_pos: player.pos,
+            player_vel: player.vel,
+            arena,
+            others: &others,
+            shells: &peers,
+        };
+        let mut fx = Effects::default();
+        for e in &mut self.entities {
+            let body = &mut e.body;
+            body.prev_pos = body.pos;
+            body.shock_cooldown = (body.shock_cooldown - dt).max(0.0);
+            body.crush_cooldown = (body.crush_cooldown - dt).max(0.0);
+            body.lift = (body.lift - dt).max(0.0);
+            if body.down > 0.0 {
+                body.down -= dt;
+                if body.down <= 0.0 {
+                    body.health = body.max_health;
+                }
+                continue;
+            }
+            if body.stun > 0.0 {
+                body.stun -= dt;
+                body.vel *= (-tune::STUN_DRAG * dt).exp();
+                e.mind.stunned(body);
+            } else {
+                e.mind.step(body, &senses, &mut fx);
+            }
+        }
+        fx
+    }
+
+    fn apply_effects(
+        &mut self,
+        mut fx: Effects,
+        arena: &Arena,
+        player: &mut Player,
+        shells: &mut [Shell],
+        events: &mut Vec<Event>,
+    ) {
+        for (uid, secs) in fx.stuns.drain(..) {
+            if let Some(e) = self.get_mut(uid) {
+                e.body.stun = e.body.stun.max(secs);
+                e.body.lift = e.body.lift.max(secs);
+            }
+        }
+        for uid in fx.falls.drain(..) {
+            if let Some(e) = self.get_mut(uid)
+                && e.body.alive()
+            {
+                e.body.dead = true;
+                events.push(Event::Fell { pos: e.body.pos });
+            }
+        }
+        for (index, factor) in fx.boosts.drain(..) {
+            if let Some(shell) = shells.get_mut(index) {
+                shell.vel *= factor;
+                shell.overdrive = true;
+            }
+        }
+        for (index, velocity) in fx.nudges.drain(..) {
+            if let Some(shell) = shells.get_mut(index) {
+                shell.vel = velocity;
+            }
+        }
+        for (center, rim, cushion) in fx.cushions.drain(..) {
+            let push = player.hold_off(center, rim, cushion);
+            player.pos = shifted(arena, player.pos, push, player_tune::RADIUS);
+        }
+        self.absorb(fx);
+    }
+
+    fn move_bodies(&mut self, dt: f32, arena: &Arena) {
+        let mut bounces = Vec::new();
+        for e in &mut self.entities {
+            let body = &mut e.body;
+            if !body.alive() || body.vel == Vec2::ZERO {
+                continue;
+            }
+            body.vel *= (-body.drag * dt).exp();
+            if body.vel.length() < 0.02 {
+                body.vel = Vec2::ZERO;
+                continue;
+            }
+            let delta = body.vel * dt;
+            match arena.sweep(body.pos, delta, body.radius) {
+                Some(hit) => {
+                    body.pos = Arena::contact_point(body.pos, delta, hit);
+                    bounces.push((body.uid, hit.normal));
+                }
+                None => body.pos += delta,
+            }
+            if !crate::collision::point_in_polygon(body.pos, &arena.boundary) {
+                body.pos = arena.recover(body.pos, body.radius);
+                body.vel = Vec2::ZERO;
+            }
+        }
+        for (uid, normal) in bounces {
+            self.trigger_bounce(uid, normal);
+        }
+    }
+
+    /// Keeps bodies apart, passes momentum between them and lets heavy ones crush.
+    fn collide_bodies(&mut self, arena: &Arena, events: &mut Vec<Event>) {
+        let mut crushes = Vec::new();
+        for i in 0..self.entities.len() {
+            let (head, tail) = self.entities.split_at_mut(i + 1);
+            let a = &mut head[i].body;
+            for b in tail.iter_mut().map(|e| &mut e.body) {
+                if !(a.solid() && b.solid()) || a.airborne || b.airborne {
+                    continue;
+                }
+                let inv = |x: &Body| {
+                    if x.tags.has(Tag::Movable) {
+                        x.mass.recip()
+                    } else {
+                        0.0
+                    }
+                };
+                let (ia, ib) = (inv(a), inv(b));
+                if ia + ib == 0.0 {
+                    continue;
+                }
+                let Some((normal, depth)) = overlap(a, b) else {
+                    continue;
+                };
+                a.pos = shifted(arena, a.pos, -normal * depth * ia / (ia + ib), a.radius);
+                b.pos = shifted(arena, b.pos, normal * depth * ib / (ia + ib), b.radius);
+                let closing = (a.vel - b.vel).dot(normal);
+                if closing <= 0.0 {
+                    continue;
+                }
+                let (into_b, into_a) = (a.vel.dot(normal), -b.vel.dot(normal));
+                let impulse = normal * closing * (1.0 + tune::RESTITUTION) / (ia + ib);
+                a.vel -= impulse * ia;
+                b.vel += impulse * ib;
+                for (heavy, speed, victim, side) in
+                    [(&*a, into_b, &*b, -normal), (&*b, into_a, &*a, normal)]
+                {
+                    if heavy.tags.has(Tag::Heavy)
+                        && speed > tune::CRUSH_SPEED
+                        && victim.crush_cooldown <= 0.0
+                    {
+                        crushes.push((victim.uid, side, heavy.tags));
+                    }
+                }
+            }
+        }
+        for (uid, side, tags) in crushes {
+            if let Some(e) = self.get_mut(uid) {
+                e.body.crush_cooldown = tune::CRUSH_COOLDOWN_SECS;
+                events.push(Event::Smash { pos: e.body.pos });
+            }
+            let damage = Damage {
+                amount: tune::CRUSH_DAMAGE,
+                side,
+                tags,
+                cause: Cause::Crush,
+            };
+            self.apply_damage(uid, damage, events);
+        }
+    }
+
+    fn touch_player(&mut self, arena: &Arena, player: &mut Player, events: &mut Vec<Event>) {
+        let mut hurt_from = None;
+        for e in &mut self.entities {
+            let body = &mut e.body;
+            if !body.solid() || body.airborne {
+                continue;
+            }
+            let [a, b] = body.ends().unwrap_or([body.pos; 2]);
+            let nearest = closest_on_segment(player.pos, a, b);
+            let reach = body.radius + player_tune::RADIUS;
+            let offset = player.pos - nearest;
+            let distance = offset.length();
+            if distance >= reach + 0.05 {
+                continue;
+            }
+            let normal = offset.normalize_or(Vec2::Y);
+            if body.contact && body.stun <= 0.0 {
+                hurt_from = Some(body.pos);
+            }
+            if distance < reach {
+                let depth = reach - distance;
+                let from = player.pos;
+                player.pos = shifted(arena, from, normal * depth, player_tune::RADIUS);
+                // With the skater's back to a wall, a loose body gives way instead.
+                let left = depth - (player.pos - from).dot(normal);
+                if left > 0.001 && body.tags.has(Tag::Movable) {
+                    body.pos = shifted(arena, body.pos, -normal * left, body.radius);
+                }
+                let into = -player.vel.dot(normal);
+                if into > 0.0 {
+                    player.vel += normal * into;
+                    // The skater can bowl light things along.
+                    if body.tags.has(Tag::Movable) {
+                        body.vel -= normal * into * tune::PLAYER_SHOVE / body.mass;
+                    }
+                }
+            }
+        }
+        if let Some(from) = hurt_from {
+            player.hurt(from, events);
+        }
+    }
+
+    fn step_shots(
+        &mut self,
+        dt: f32,
+        arena: &Arena,
+        player: &mut Player,
+        shells: &[Shell],
+        events: &mut Vec<Event>,
+    ) {
+        let mut friendly_hits = Vec::new();
+        let mut shots = std::mem::take(&mut self.shots);
+        shots.retain_mut(|shot| {
+            shot.left -= dt;
+            shot.prev_pos = shot.pos;
+            let delta = shot.vel * dt;
+            let mirror = self
+                .bodies()
+                .filter(|b| b.tags.has(Tag::Reflector))
+                .filter_map(|b| b.sweep(shot.pos, delta, tune::SHOT_RADIUS))
+                .min_by(|a, b| a.t.total_cmp(&b.t));
+            if let Some(hit) = mirror {
+                shot.pos = Arena::contact_point(shot.pos, delta, hit);
+                shot.vel = reflect(shot.vel, hit.normal);
+                shot.friendly = true;
+            } else if arena.sweep(shot.pos, delta, tune::SHOT_RADIUS).is_some() {
+                return false;
+            } else {
+                shot.pos += delta;
+            }
+            // Sliced by a moving shell.
+            let sliced = shells.iter().any(|s| {
+                matches!(
+                    s.state,
+                    ShellState::Launched | ShellState::Flying | ShellState::Recalling
+                ) && segments_distance(s.prev_pos, s.pos, shot.prev_pos, shot.pos)
+                    <= shell_tune::RADIUS + tune::SHOT_RADIUS
+            });
+            if sliced {
+                events.push(Event::ShotBroken { pos: shot.pos });
+                return false;
+            }
+            if shot.friendly {
+                let struck = self
+                    .bodies()
+                    .find(|b| b.solid() && b.foe && b.pos.distance(shot.pos) <= b.radius);
+                if let Some(body) = struck {
+                    friendly_hits.push((body.uid, (shot.prev_pos - body.pos).normalize_or_zero()));
+                    return false;
+                }
+            } else if shot.pos.distance(player.pos) <= player_tune::RADIUS + tune::SHOT_RADIUS {
+                player.hurt(shot.prev_pos, events);
+                return false;
+            }
+            shot.left > 0.0
+        });
+        self.shots = shots;
+        for (uid, side) in friendly_hits {
+            let damage = Damage {
+                amount: 1.0,
+                side,
+                tags: Tags::default(),
+                cause: Cause::Shot,
+            };
+            self.apply_damage(uid, damage, events);
+        }
+    }
+
+    fn step_shards(&mut self, dt: f32, arena: &Arena, events: &mut Vec<Event>) {
+        let mut shards = std::mem::take(&mut self.shards);
+        shards.retain_mut(|shard| {
+            shard.left -= dt;
+            shard.prev_pos = shard.pos;
+            let delta = shard.vel * dt;
+            let wall = arena.sweep(shard.pos, delta, tune::SHARD_RADIUS);
+            let body = self
+                .first_hit(shard.pos, delta, tune::SHARD_RADIUS, &shard.touched)
+                .filter(|&(_, hit)| wall.is_none_or(|w| hit.t < w.t));
+            if let Some((uid, hit)) = body {
+                shard.touched.push(uid);
+                let damage = Damage {
+                    amount: shard.damage,
+                    side: hit.normal,
+                    tags: shard.tags,
+                    cause: Cause::Shard,
+                };
+                match self.apply_damage(uid, damage, events) {
+                    Outcome::Destroyed | Outcome::Damaged => shard.pos += delta,
+                    Outcome::Ignored | Outcome::Deflected => {
+                        shard.pos = Arena::contact_point(shard.pos, delta, hit);
+                        shard.vel = reflect(shard.vel, hit.normal);
+                    }
+                }
+            } else if let Some(hit) = wall {
+                shard.pos = Arena::contact_point(shard.pos, delta, hit);
+                shard.vel = reflect(shard.vel, hit.normal);
+            } else {
+                shard.pos += delta;
+            }
+            shard.left > 0.0
+        });
+        self.shards.append(&mut shards);
+    }
+
+    fn step_impacts(
+        &mut self,
+        dt: f32,
+        player: &mut Player,
+        shells: &mut [Shell],
+        events: &mut Vec<Event>,
+    ) {
+        for impact in &mut self.impacts {
+            impact.fuse -= dt;
+        }
+        // Taken out first: a chain reaction adds new impacts while these resolve.
+        let (due, waiting) = std::mem::take(&mut self.impacts)
+            .into_iter()
+            .partition::<Vec<_>, _>(|i| i.fuse <= 0.0);
+        self.impacts = waiting;
+        for impact in due {
+            events.push(Event::Blast {
+                pos: impact.pos,
+                radius: impact.radius,
+            });
+            self.flashes.push(Flash::new(
+                Mark::Ring {
+                    center: impact.pos,
+                    radius: impact.radius,
+                    ink: Ink::Blast,
+                },
+                0.25,
+            ));
+            let caught: Vec<(u32, Vec2)> = self
+                .bodies()
+                .filter(|b| b.solid() && b.pos.distance(impact.pos) <= impact.radius + b.radius)
+                .map(|b| (b.uid, b.pos - impact.pos))
+                .collect();
+            for (uid, offset) in caught {
+                self.apply_force(uid, offset.normalize_or(Vec2::X) * impact.force);
+                let damage = Damage {
+                    amount: impact.damage,
+                    side: -offset.normalize_or_zero(),
+                    tags: impact.tags,
+                    cause: Cause::Blast,
+                };
+                self.apply_damage(uid, damage, events);
+            }
+            self.push_loose(impact.pos, impact.radius, impact.force, player, shells);
+        }
+    }
+
+    /// Shoves the skater and resting shells away from a point and clears hostile shots.
+    pub fn push_loose(
+        &mut self,
+        center: Vec2,
+        radius: f32,
+        force: f32,
+        player: &mut Player,
+        shells: &mut [Shell],
+    ) {
+        let offset = player.pos - center;
+        if offset.length() <= radius {
+            player.vel += offset.normalize_or_zero() * force * tune::PLAYER_BLAST_SHARE;
+        }
+        for shell in shells.iter_mut().filter(|s| s.state == ShellState::Sitting) {
+            let offset = shell.pos - center;
+            if offset.length() <= radius {
+                shell.vel = offset.normalize_or(Vec2::X) * force;
+            }
+        }
+        self.shots
+            .retain(|s| s.friendly || s.pos.distance(center) > radius);
+    }
+}
+
+/// Direction from `a` to `b` and how far two solid bodies overlap.
+fn overlap(a: &Body, b: &Body) -> Option<(Vec2, f32)> {
+    let reach = a.radius + b.radius;
+    let (from, to) = match (a.ends(), b.ends()) {
+        (Some([p, q]), _) => (closest_on_segment(b.pos, p, q), b.pos),
+        (_, Some([p, q])) => (a.pos, closest_on_segment(a.pos, p, q)),
+        _ => (a.pos, b.pos),
+    };
+    let offset = to - from;
+    let distance = offset.length();
+    (distance < reach).then(|| (offset.normalize_or(Vec2::X), reach - distance))
+}
+
+/// `pos` moved by `push`, stopping at walls.
+fn shifted(arena: &Arena, pos: Vec2, push: Vec2, radius: f32) -> Vec2 {
+    let mut velocity = push;
+    arena.slide(pos, &mut velocity, 1.0, radius)
+}

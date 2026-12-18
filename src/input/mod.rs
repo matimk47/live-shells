@@ -179,6 +179,10 @@ fn rumble(
         let (strong_motor, weak_motor, millis) = match event.0 {
             Event::Fired { .. } => (0.0, 0.3, 60),
             Event::PerfectCatch { .. } => (0.6, 0.4, 130),
+            // Crystal chains, falling slabs and boulder smashes.
+            Event::Blast { .. } => (0.7, 0.3, 160),
+            Event::Smash { .. } => (0.8, 0.2, 120),
+            Event::PlayerHit { .. } => (0.9, 0.7, 260),
             _ => continue,
         };
         for gamepad in &pads {
@@ -219,11 +223,7 @@ mod tests {
             .init_resource::<Pointer>()
             .init_resource::<ActivePad>()
             .init_resource::<Intent>()
-            .insert_resource(Session {
-                game: Game::new(Arena::default(), Vec2::ZERO),
-                region: 0,
-                layout: 0,
-            })
+            .insert_resource(Session::around(Game::new(Arena::default(), Vec2::ZERO)))
             .add_systems(Update, (follow_pad, gather).chain());
         app
     }

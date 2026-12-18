@@ -79,6 +79,18 @@ pub fn closest_on_segment(point: Vec2, a: Vec2, b: Vec2) -> Vec2 {
     a + axis * ((point - a).dot(axis) / len_sq).clamp(0.0, 1.0)
 }
 
+/// Shortest distance between the segments `a..b` and `c..d`; zero if they cross.
+pub fn segments_distance(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f32 {
+    let side = |p: Vec2, q: Vec2, r: Vec2| (q - p).perp_dot(r - p);
+    if side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0 {
+        return 0.0;
+    }
+    [(a, c, d), (b, c, d), (c, a, b), (d, a, b)]
+        .into_iter()
+        .map(|(p, x, y)| closest_on_segment(p, x, y).distance(p))
+        .fold(f32::INFINITY, f32::min)
+}
+
 /// Whether the segment `a..b` passes within `radius` of `center`.
 pub fn segment_touches_circle(a: Vec2, b: Vec2, center: Vec2, radius: f32) -> bool {
     closest_on_segment(center, a, b).distance_squared(center) <= radius * radius

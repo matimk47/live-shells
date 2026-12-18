@@ -1,0 +1,13 @@
+// Throws light shards off its first bounce.
+(
+    id: "prism_shell",
+    name: "Prism",
+    behavior_id: "prism",
+    tags: [bouncy],
+    speed_scale: 1.0,
+    damage: 1.0,
+    mass: 0.8,
+    max_bounces: 4,
+    color: Some("#E27BFF"),
+    params: {"spread_deg": 28.0, "shard_speed": 20.0, "shard_secs": 0.45},
+)

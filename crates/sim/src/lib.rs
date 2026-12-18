@@ -4,14 +4,20 @@
 
 pub mod aim;
 pub mod arena;
+pub mod behaviors;
 pub mod catch;
 pub mod collision;
 pub mod content;
+pub mod entity;
 pub mod framing;
 pub mod game;
+pub mod hooks;
+pub mod pedestal;
 pub mod player;
+pub mod practice;
+pub mod registry;
 pub mod script;
 pub mod shell;
-pub mod target;
 pub mod tuning;
+pub mod world;
 pub mod worldgen;

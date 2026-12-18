@@ -1,0 +1,12 @@
+(
+    id: "pebble_bot",
+    name: "Herding Pebble-Bot",
+    behavior_id: "pebble_bot",
+    tags: [movable, breakable, magnetic],
+    radius: 0.45,
+    body: (contact: true),
+    look: Pebble,
+    color: Some("#8E6FC1"),
+    cluster: 4,
+    params: {"speed": 1.6},
+)

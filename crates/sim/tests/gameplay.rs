@@ -156,7 +156,7 @@ fn recall_sweep_hits_a_target_it_would_otherwise_jump_over() {
     assert!(
         events
             .iter()
-            .any(|e| matches!(e, Event::TargetHit { .. } | Event::TargetDown { .. })),
+            .any(|e| matches!(e, Event::Struck { .. } | Event::Destroyed { .. })),
         "{events:?}"
     );
 }
@@ -168,7 +168,7 @@ fn fast_flight_hits_a_target_it_would_otherwise_tunnel_through() {
     press(&mut game, fire(Vec2::X));
     let mut events = Vec::new();
     game.step(&Input::default(), 0.5, &mut events);
-    assert!(events.iter().any(|e| matches!(e, Event::TargetHit { .. })));
+    assert!(events.iter().any(|e| matches!(e, Event::Struck { .. })));
     assert!(game.shells[0].pos.x < 8.0, "a surviving target deflects");
 }
 
@@ -439,5 +439,5 @@ fn a_braking_shell_still_strikes_what_it_reaches() {
     let ahead = game.shells[0].pos + Vec2::new(2.0, 0.0);
     game.add_target(ahead, Vec2::ZERO);
     let events = run(&mut game, Input::default(), 0.5);
-    assert!(events.iter().any(|e| matches!(e, Event::TargetHit { .. })));
+    assert!(events.iter().any(|e| matches!(e, Event::Struck { .. })));
 }

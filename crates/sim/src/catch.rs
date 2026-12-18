@@ -10,6 +10,8 @@ const MISS_LOCKOUT_SECS: f32 = 0.3;
 
 #[derive(Debug, Clone)]
 pub struct CatchWindow {
+    /// Widens the window; a mod can raise it above 1.
+    pub scale: f32,
     tap_at: f32,
     locked_until: f32,
 }
@@ -17,6 +19,7 @@ pub struct CatchWindow {
 impl Default for CatchWindow {
     fn default() -> Self {
         Self {
+            scale: 1.0,
             tap_at: f32::NEG_INFINITY,
             locked_until: f32::NEG_INFINITY,
         }
@@ -38,14 +41,20 @@ impl CatchWindow {
         }
         self.tap_at = now;
         if returning {
-            self.locked_until = now + PERFECT_CATCH_SECS + MISS_LOCKOUT_SECS;
+            self.locked_until = now + PERFECT_CATCH_SECS * self.scale + MISS_LOCKOUT_SECS;
         }
         true
     }
 
     /// Whether the last counted tap makes a catch at `arrival` perfect.
     pub fn covers(&self, arrival: f32) -> bool {
-        (-LATE_SECS..=EARLY_SECS).contains(&(arrival - self.tap_at))
+        let span = -self.late_secs()..=EARLY_SECS * self.scale;
+        span.contains(&(arrival - self.tap_at))
+    }
+
+    /// How long after arrival a tap still counts.
+    pub fn late_secs(&self) -> f32 {
+        LATE_SECS * self.scale
     }
 
     /// Lifts the lockout after a tap that did catch something.

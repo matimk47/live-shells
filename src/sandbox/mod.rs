@@ -1,9 +1,11 @@
-//! F1 practice room: live palette and tuning changes, dummy spawning, collision outlines and a
-//! readout of what the devices are sending. A development tool, so it may show text.
+//! F1 practice room: a menu to spawn anything, swap shells and mods, show pedestals, retune and
+//! inspect tags, all from the pad. A development tool, so it may show text.
+
+mod showcase;
 
 use bevy::prelude::*;
 use sim::arena::WALL_HALF_THICKNESS;
-use sim::content::Tag;
+use sim::entity::Body;
 use sim::game::Event;
 
 use crate::GameContent;
@@ -11,13 +13,45 @@ use crate::input::{AimSource, Pointer};
 use crate::session::{DEFAULT_SHAPE, SANDBOX_SHAPE, Session, SimEvent};
 use crate::ui::Paused;
 
-const RECENT_EVENTS: usize = 5;
-const TUNABLES: [&str; 3] = ["flight drag", "recall speed", "aim assist"];
+pub use showcase::Show;
+
+const RECENT_EVENTS: usize = 4;
+const DUMMY: &str = "practice dummy";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Row {
+    Spawn,
+    Shell,
+    Mod,
+    Pedestals,
+    Clip,
+    Region,
+    Drag,
+    RecallSpeed,
+    Assist,
+}
+
+const ROWS: [Row; 9] = [
+    Row::Spawn,
+    Row::Shell,
+    Row::Mod,
+    Row::Pedestals,
+    Row::Clip,
+    Row::Region,
+    Row::Drag,
+    Row::RecallSpeed,
+    Row::Assist,
+];
 
 #[derive(Resource, Default)]
 pub struct Sandbox {
     pub active: bool,
-    selected: usize,
+    row: usize,
+    /// Which spawnable, shell and mod the menu is showing.
+    spawn: usize,
+    shell: usize,
+    fitting: usize,
+    pub show: Show,
     recent: Vec<String>,
 }
 
@@ -25,10 +59,12 @@ pub struct Sandbox {
 struct Readout;
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<Sandbox>().add_systems(
-        Update,
-        (toggle, controls, record, readout, outlines).chain(),
-    );
+    app.init_resource::<Sandbox>()
+        .add_plugins(showcase::plugin)
+        .add_systems(
+            Update,
+            (toggle, controls, record, readout, outlines).chain(),
+        );
 }
 
 /// The room a sandbox toggle switches to.
@@ -38,8 +74,8 @@ pub fn load_room(sandbox: &Sandbox, session: &mut Session, content: &GameContent
     } else {
         DEFAULT_SHAPE
     };
-    match content.0.shapes.iter().find(|s| s.id == id) {
-        Some(shape) => session.load(shape),
+    match content.0.content.shapes.iter().find(|s| s.id == id) {
+        Some(shape) => session.load(shape, &content.0),
         None => error!("content has no shape called {id:?}"),
     }
 }
@@ -68,6 +104,28 @@ fn toggle(
     }
 }
 
+/// The ids the spawn row steps through, after the dummy.
+fn spawnables(content: &GameContent) -> Vec<&str> {
+    let c = &content.0.content;
+    let loaded = c.enemies.iter().chain(&c.hazards).chain(&c.wardens);
+    std::iter::once(DUMMY)
+        .chain(loaded.map(|d| d.id.as_str()))
+        .collect()
+}
+
+/// The point the menu spawns at and inspects: under the mouse, or ahead of the skater.
+fn focus(session: &Session, source: AimSource, pointer: &Pointer) -> Vec2 {
+    let player = &session.game.player;
+    match (source, pointer.0) {
+        (AimSource::Mouse, Some(point)) => point,
+        _ => player.pos + player.aim * 6.0,
+    }
+}
+
+fn wrap(index: usize, step: isize, len: usize) -> usize {
+    (index as isize + step).rem_euclid(len.max(1) as isize) as usize
+}
+
 fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
@@ -82,53 +140,101 @@ fn controls(
         return;
     }
     let pressed = |key, button| hit(&keys, &pads, key, button);
-    let regions = content.0.regions.len().max(1);
+    let catalog = &content.0;
+    let regions = catalog.content.regions.len();
+
     if pressed(KeyCode::BracketRight, GamepadButton::RightTrigger) {
-        session.region = (session.region + 1) % regions;
+        session.region = wrap(session.region, 1, regions);
     }
     if pressed(KeyCode::BracketLeft, GamepadButton::LeftThumb) {
-        session.region = (session.region + regions - 1) % regions;
-    }
-    if pressed(KeyCode::KeyT, GamepadButton::LeftTrigger) {
-        let game = &session.game;
-        let at = match (*source, pointer.0) {
-            (AimSource::Mouse, Some(point)) => point,
-            _ => game.player.pos + game.player.aim * 6.0,
-        };
-        session.game.add_target(at, Vec2::ZERO);
+        session.region = wrap(session.region, -1, regions);
     }
     if pressed(KeyCode::KeyC, GamepadButton::West) {
-        session.game.targets.clear();
-        session.layout += 1;
+        session.clear();
     }
     if pressed(KeyCode::KeyK, GamepadButton::North) {
         let size = session.game.shells.len();
-        session.game.set_clip_size(if size == 3 { 4 } else { 3 });
+        session.set_clip_size(if size == 3 { 4 } else { 3 }, catalog);
     }
     if pressed(KeyCode::KeyR, GamepadButton::RightThumb) {
         load_room(&sandbox, &mut session, &content);
     }
     if pressed(KeyCode::ArrowDown, GamepadButton::DPadDown) {
-        sandbox.selected = (sandbox.selected + 1) % TUNABLES.len();
+        sandbox.row = wrap(sandbox.row, 1, ROWS.len());
     }
     if pressed(KeyCode::ArrowUp, GamepadButton::DPadUp) {
-        sandbox.selected = (sandbox.selected + TUNABLES.len() - 1) % TUNABLES.len();
+        sandbox.row = wrap(sandbox.row, -1, ROWS.len());
     }
-    let step = f32::from(pressed(KeyCode::ArrowRight, GamepadButton::DPadRight))
-        - f32::from(pressed(KeyCode::ArrowLeft, GamepadButton::DPadLeft));
-    if step != 0.0 {
-        let tunables = &mut session.game.tunables;
-        match sandbox.selected {
-            0 => tunables.flight_drag = (tunables.flight_drag + step * 0.1).max(0.0),
-            1 => tunables.recall_end_speed = (tunables.recall_end_speed + step * 4.0).max(24.0),
-            _ => tunables.assist_strength = (tunables.assist_strength + step * 0.1).clamp(0.0, 1.0),
+
+    let step = isize::from(pressed(KeyCode::ArrowRight, GamepadButton::DPadRight))
+        - isize::from(pressed(KeyCode::ArrowLeft, GamepadButton::DPadLeft));
+    let act = pressed(KeyCode::KeyT, GamepadButton::LeftTrigger)
+        || pressed(KeyCode::Enter, GamepadButton::LeftTrigger);
+    if step == 0 && !act {
+        return;
+    }
+    let row = ROWS[sandbox.row];
+    match row {
+        Row::Spawn => {
+            let ids = spawnables(&content);
+            sandbox.spawn = wrap(sandbox.spawn, step, ids.len());
+            if act {
+                let at = focus(&session, *source, &pointer);
+                let towards = session.game.player.pos - at;
+                if sandbox.spawn == 0 {
+                    session.game.add_target(at, Vec2::ZERO);
+                } else {
+                    let id = ids[sandbox.spawn];
+                    session.game.spawn_entity(catalog, id, at, towards);
+                }
+            }
+        }
+        Row::Shell => {
+            let shells = &catalog.content.shells;
+            sandbox.shell = wrap(sandbox.shell, step, shells.len());
+            if act && let Some(def) = shells.get(sandbox.shell) {
+                // Into whichever slot fires next.
+                let slot = session.game.next_shell().unwrap_or(0);
+                session.game.load_shell(slot, catalog, &def.id);
+            }
+        }
+        Row::Mod => {
+            let mods = &catalog.content.mods;
+            sandbox.fitting = wrap(sandbox.fitting, step, mods.len());
+            if act && let Some(def) = mods.get(sandbox.fitting) {
+                if session.game.has_mod(&def.id) {
+                    session.game.remove_mod(&def.id);
+                } else {
+                    session.game.add_mod(catalog, &def.id);
+                }
+            }
+        }
+        Row::Pedestals => {
+            let turn = if act { 1 } else { step };
+            sandbox.show = sandbox.show.turned(turn);
+        }
+        Row::Clip => {
+            let size = session.game.shells.len();
+            session.set_clip_size(if size == 3 { 4 } else { 3 }, catalog);
+        }
+        Row::Region => session.region = wrap(session.region, step, regions),
+        Row::Drag | Row::RecallSpeed | Row::Assist => {
+            let step = step as f32;
+            let t = &mut session.game.tunables;
+            match row {
+                Row::Drag => t.flight_drag = (t.flight_drag + step * 0.1).max(0.0),
+                Row::RecallSpeed => {
+                    t.recall_end_speed = (t.recall_end_speed + step * 4.0).max(24.0);
+                }
+                _ => t.assist_strength = (t.assist_strength + step * 0.1).clamp(0.0, 1.0),
+            }
         }
     }
 }
 
 fn record(mut events: MessageReader<SimEvent>, mut sandbox: ResMut<Sandbox>) {
     for event in events.read() {
-        if matches!(event.0, Event::Bounced { .. }) {
+        if matches!(event.0, Event::Bounced { .. } | Event::ShellHit { .. }) {
             continue;
         }
         if sandbox.recent.len() == RECENT_EVENTS {
@@ -138,12 +244,26 @@ fn record(mut events: MessageReader<SimEvent>, mut sandbox: ResMut<Sandbox>) {
     }
 }
 
+/// What a body is and which tags it answers to.
+fn describe(body: &Body) -> String {
+    let tags: Vec<String> = body.tags.iter().map(|t| format!("{t:?}")).collect();
+    format!(
+        "{} [{}] hp {:.1}/{:.0}{}",
+        body.kind,
+        tags.join(", ").to_lowercase(),
+        body.health,
+        body.max_health,
+        if body.stun > 0.0 { " stunned" } else { "" },
+    )
+}
+
 fn readout(
     mut commands: Commands,
     sandbox: Res<Sandbox>,
     session: Res<Session>,
     content: Res<GameContent>,
     source: Res<AimSource>,
+    pointer: Res<Pointer>,
     pads: Query<(&Name, &Gamepad)>,
     mut text: Query<(Entity, &mut Text), With<Readout>>,
 ) {
@@ -154,24 +274,53 @@ fn readout(
         return;
     }
     let game = &session.game;
-    let region = content
-        .0
+    let c = &content.0.content;
+    let region = c
         .regions
         .get(session.region)
         .map_or("?", |r| r.name.as_str());
+    let ids = spawnables(&content);
     let mut lines = vec![
         format!("SANDBOX  |  {region}  |  aim: {:?}", *source),
-        "F1/View leave  [ ]/L3 RB region  T/LB dummy  C/X clear  K/Y clip  R/R3 reset".into(),
+        "D-pad/arrows pick  LB/T act  X/C clear  Y/K clip  R3/R reset  View/F1 leave".into(),
     ];
-    let values = [
-        game.tunables.flight_drag,
-        game.tunables.recall_end_speed,
-        game.tunables.assist_strength,
-    ];
-    for (i, (name, value)) in TUNABLES.iter().zip(values).enumerate() {
-        let cursor = if i == sandbox.selected { ">" } else { " " };
-        lines.push(format!("{cursor} {name}: {value:.1}"));
+    for (i, row) in ROWS.into_iter().enumerate() {
+        let value = match row {
+            Row::Spawn => format!("spawn: < {} >", ids[sandbox.spawn.min(ids.len() - 1)]),
+            Row::Shell => c
+                .shells
+                .get(sandbox.shell)
+                .map_or_else(String::new, |d| format!("load shell: < {} >", d.name)),
+            Row::Mod => c.mods.get(sandbox.fitting).map_or_else(String::new, |d| {
+                let on = if game.has_mod(&d.id) { "ON" } else { "off" };
+                format!("mod: < {} > {on}", d.name)
+            }),
+            Row::Pedestals => format!("pedestals: < {:?} >", sandbox.show),
+            Row::Clip => format!("clip: {}", game.shells.len()),
+            Row::Region => format!("region: {region}"),
+            Row::Drag => format!("flight drag: {:.1}", game.tunables.flight_drag),
+            Row::RecallSpeed => format!("recall speed: {:.0}", game.tunables.recall_end_speed),
+            Row::Assist => format!("aim assist: {:.1}", game.tunables.assist_strength),
+        };
+        let cursor = if i == sandbox.row { ">" } else { " " };
+        lines.push(format!("{cursor} {value}"));
     }
+    let clip: Vec<String> = game
+        .shells
+        .iter()
+        .zip(&game.kits)
+        .map(|(s, k)| format!("{} {:?}", k.id, s.state))
+        .collect();
+    lines.push(format!("clip: {}", clip.join("  |  ")));
+
+    let point = focus(&session, *source, &pointer);
+    let looked_at = game
+        .world
+        .bodies()
+        .min_by(|a, b| a.pos.distance(point).total_cmp(&b.pos.distance(point)))
+        .filter(|b| b.pos.distance(point) <= b.radius + 2.5);
+    lines.push(looked_at.map_or_else(|| "looking at: nothing".into(), describe));
+
     if pads.is_empty() {
         lines.push("no gamepad".into());
     }
@@ -188,15 +337,6 @@ fn readout(
             u8::from(pad.pressed(GamepadButton::South)),
         ));
     }
-    let shells: Vec<String> = game
-        .shells
-        .iter()
-        .map(|s| format!("{:?}/{}", s.state, s.bounces))
-        .collect();
-    lines.push(format!("shells: {}", shells.join("  ")));
-    // Every dummy is breakable; real tag sets arrive with Phase 2 entities.
-    let standing = game.targets.iter().filter(|t| t.alive()).count();
-    lines.push(format!("dummies: {standing} {:?}", [Tag::Breakable]));
     lines.extend(sandbox.recent.iter().cloned());
     let body = lines.join("\n");
 
@@ -208,14 +348,15 @@ fn readout(
         Readout,
         Text::new(body),
         TextFont {
-            font_size: FontSize::Px(15.0),
+            font_size: FontSize::Px(14.0),
             ..default()
         },
         TextColor(Color::WHITE),
         BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
         Node {
             position_type: PositionType::Absolute,
-            top: px(8),
+            // Bottom left, clear of the pedestals along the back.
+            bottom: px(8),
             left: px(8),
             padding: UiRect::all(px(8)),
             ..default()
@@ -223,14 +364,22 @@ fn readout(
     ));
 }
 
-/// Draws the surfaces shells actually collide with, and each moving shell's heading.
-fn outlines(sandbox: Res<Sandbox>, session: Res<Session>, mut gizmos: Gizmos) {
+/// Draws the surfaces shells actually collide with, each moving shell's heading and where the
+/// menu would spawn.
+fn outlines(
+    sandbox: Res<Sandbox>,
+    session: Res<Session>,
+    source: Res<AimSource>,
+    pointer: Res<Pointer>,
+    mut gizmos: Gizmos,
+) {
     if !sandbox.active {
         return;
     }
     const HEIGHT: f32 = 0.08;
     let color = Color::srgb(0.2, 1.0, 0.4);
     let at = |p: Vec2| Vec3::new(p.x, HEIGHT, p.y);
+    let flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     let arena = &session.game.arena;
     for [a, b] in arena.edges() {
         gizmos.line(at(a), at(b), color);
@@ -240,11 +389,14 @@ fn outlines(sandbox: Res<Sandbox>, session: Res<Session>, mut gizmos: Gizmos) {
         gizmos.line(at(a + side), at(b + side), color);
         gizmos.line(at(a - side), at(b - side), color);
     }
-    let flat = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
     for &(center, radius) in &arena.pillars {
         gizmos.circle(Isometry3d::new(at(center), flat), radius, color);
     }
     for shell in session.game.shells.iter().filter(|s| s.is_out()) {
         gizmos.line(at(shell.pos), at(shell.pos + shell.vel * 0.1), color);
+    }
+    if ROWS[sandbox.row] == Row::Spawn {
+        let point = focus(&session, *source, &pointer);
+        gizmos.circle(Isometry3d::new(at(point), flat), 0.3, Color::WHITE);
     }
 }

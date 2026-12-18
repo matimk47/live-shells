@@ -2,5 +2,6 @@
     id: "wide_catch",
     name: "Wide Catch",
     behavior_id: "wide_catch",
-    params: {"window_scale": 1.6, "speed_pulse": 1.25},
+    color: Some("#FFD166"),
+    params: {"window_scale": 1.6, "pulse_secs": 0.8},
 )

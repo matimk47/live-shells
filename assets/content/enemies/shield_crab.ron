@@ -1,0 +1,13 @@
+// Armoured in front: bank a shot, recall from behind, or send something heavy.
+(
+    id: "shield_crab",
+    name: "Sliding Shield-Crab",
+    behavior_id: "shield_crab",
+    tags: [movable, breakable, heavy],
+    radius: 1.0,
+    health: 2.0,
+    body: (mass: 4.0, contact: true),
+    look: Crab,
+    color: Some("#E0605A"),
+    params: {"speed": 2.2, "turn_deg_per_sec": 70.0, "armor_half_deg": 65.0},
+)

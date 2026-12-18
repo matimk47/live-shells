@@ -52,3 +52,38 @@ pub mod camera {
     pub const DISTANCE: f32 = 34.0;
     pub const MAX_ZOOM_OUT: f32 = 1.2;
 }
+
+/// How bodies, verbs and hazards behave. Not fixed by the spec.
+pub mod world {
+    /// Share of a shell's momentum passed to what it strikes.
+    pub const SHELL_PUSH: f32 = 0.25;
+    pub const RESTITUTION: f32 = 0.7;
+    /// A heavy body moving faster than this crushes what it runs into.
+    pub const CRUSH_SPEED: f32 = 3.0;
+    pub const CRUSH_DAMAGE: f32 = 2.0;
+    pub const CRUSH_COOLDOWN_SECS: f32 = 0.5;
+    /// Delay before an explosive body bursts, so chains read as a ripple.
+    pub const BLAST_FUSE_SECS: f32 = 0.12;
+    pub const SLAB_FORCE: f32 = 6.0;
+    pub const SHOCK_STUN_SECS: f32 = 0.8;
+    pub const SHOCK_COOLDOWN_SECS: f32 = 0.6;
+    pub const SHOCK_RANGE: f32 = 3.5;
+    /// Power kept on each arc to a neighbour, and the least that still arcs.
+    pub const SHOCK_FALLOFF: f32 = 0.6;
+    pub const SHOCK_MIN_POWER: f32 = 0.3;
+    pub const BEAM_FORCE: f32 = 5.0;
+    pub const STUN_DRAG: f32 = 4.0;
+    pub const SHOT_RADIUS: f32 = 0.22;
+    pub const SHOT_SECS: f32 = 6.0;
+    pub const SHARD_RADIUS: f32 = 0.18;
+    pub const PLAYER_SHOVE: f32 = 0.5;
+    pub const PLAYER_BLAST_SHARE: f32 = 0.5;
+    pub const HURT_INVULN_SECS: f32 = 1.2;
+    pub const HURT_KNOCKBACK: f32 = 8.0;
+    pub const BOOST_SPEED: f32 = 1.35;
+    pub const PICKUP_SECS: f32 = 8.0;
+    pub const PICKUP_RADIUS: f32 = 0.5;
+    /// Protection given by collecting a shimmer.
+    pub const SHIMMER_SECS: f32 = 2.0;
+    pub const DUMMY_RESPAWN_SECS: f32 = 3.0;
+}

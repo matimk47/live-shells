@@ -153,6 +153,8 @@ pub struct ShellDefinition {
     pub mass: f32,
     pub max_bounces: u32,
     #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
     pub params: Params,
 }
 
@@ -163,43 +165,99 @@ pub struct ModDefinition {
     pub name: String,
     pub behavior_id: String,
     #[serde(default)]
-    pub params: Params,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct HazardDefinition {
-    pub id: String,
-    pub name: String,
-    pub behavior_id: String,
-    pub tags: Vec<Tag>,
-    pub radius: f32,
+    pub color: Option<String>,
     #[serde(default)]
     pub params: Params,
 }
 
+/// A hazard, enemy or warden. Which folder it sits in says which it is.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct EnemyDefinition {
+pub struct EntityDefinition {
     pub id: String,
     pub name: String,
     pub behavior_id: String,
     pub tags: Vec<Tag>,
     pub radius: f32,
+    #[serde(default = "one")]
     pub health: f32,
     #[serde(default)]
+    pub body: BodySpec,
+    #[serde(default)]
+    pub look: Look,
+    /// `#RRGGBB`; otherwise the view picks a palette colour.
+    #[serde(default)]
+    pub color: Option<String>,
+    /// How many arrive together.
+    #[serde(default = "one_of")]
+    pub cluster: u32,
+    /// Read by the behaviour; unknown names are rejected.
+    #[serde(default)]
     pub params: Params,
 }
 
+fn one() -> f32 {
+    1.0
+}
+fn one_of() -> u32 {
+    1
+}
+
+/// Physical properties the world itself acts on, whatever the behaviour.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BodySpec {
+    pub mass: f32,
+    /// How quickly a loose body loses speed, per second.
+    pub drag: f32,
+    /// Floats over floor hazards.
+    pub airborne: bool,
+    /// Touching it hurts the skater.
+    pub contact: bool,
+    /// Painted on the floor: blocks nothing.
+    pub floor: bool,
+    /// Non-zero makes the body a straight panel of this length instead of a circle.
+    pub length: f32,
+    /// What an `explosive` body does when destroyed.
+    pub blast: Option<Blast>,
+}
+
+impl Default for BodySpec {
+    fn default() -> Self {
+        Self {
+            mass: 1.0,
+            drag: 0.0,
+            airborne: false,
+            contact: false,
+            floor: false,
+            length: 0.0,
+            blast: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct WardenDefinition {
-    pub id: String,
-    pub name: String,
-    pub behavior_id: String,
-    pub tags: Vec<Tag>,
+pub struct Blast {
     pub radius: f32,
-    pub health: f32,
-    #[serde(default)]
-    pub params: Params,
+    /// Momentum given to each body caught.
+    pub force: f32,
+    pub damage: f32,
+}
+
+/// Graybox shape the view draws.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum Look {
+    #[default]
+    Sphere,
+    Crystal,
+    Boulder,
+    Turret,
+    Crab,
+    Bell,
+    Pebble,
+    Mirror,
+    Pit,
+    Vent,
+    Knot,
 }

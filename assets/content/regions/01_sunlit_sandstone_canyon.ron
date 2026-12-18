@@ -23,10 +23,34 @@
     pools: (
         shapes: [(id: "wide_basin", weight: 1.0)],
         stamps: [(id: "crystal_and_boulder", weight: 1.0)],
-        hazards: [(id: "amber_crystal", weight: 1.0), (id: "stone_boulder", weight: 1.0)],
-        enemies: [(id: "stone_sentinel", weight: 1.0)],
+        hazards: [
+            (id: "amber_crystal", weight: 1.0),
+            (id: "stone_boulder", weight: 1.0),
+            (id: "prism_mirror", weight: 1.0),
+            (id: "chasm", weight: 1.0),
+            (id: "thermal_vent", weight: 1.0),
+            (id: "rope_trap", weight: 1.0),
+        ],
+        enemies: [
+            (id: "stone_sentinel", weight: 1.0),
+            (id: "shield_crab", weight: 1.0),
+            (id: "bell_drone", weight: 1.0),
+            (id: "pebble_bot", weight: 1.0),
+        ],
         wardens: [(id: "bastion_crab", weight: 1.0)],
-        shells: [(id: "kinetic_standard", weight: 1.0)],
-        mods: [(id: "wide_catch", weight: 1.0)],
+        shells: [
+            (id: "kinetic_standard", weight: 1.0),
+            (id: "heavy_slug", weight: 1.0),
+            (id: "tether_shell", weight: 1.0),
+            (id: "prism_shell", weight: 1.0),
+            (id: "vortex_shell", weight: 1.0),
+            (id: "arc_shell", weight: 1.0),
+        ],
+        mods: [
+            (id: "curved_recall", weight: 1.0),
+            (id: "superheated_bounce", weight: 1.0),
+            (id: "wide_catch", weight: 1.0),
+            (id: "catch_shockwave", weight: 1.0),
+        ],
     ),
 )

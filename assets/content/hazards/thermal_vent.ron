@@ -1,0 +1,11 @@
+(
+    id: "thermal_vent",
+    name: "Thermal Vent Geyser",
+    behavior_id: "vent",
+    tags: [],
+    radius: 1.4,
+    body: (floor: true),
+    look: Vent,
+    color: Some("#5BA4A4"),
+    params: {"period_secs": 3.2, "puff_secs": 0.8, "shell_boost": 1.25, "stun_secs": 1.5},
+)

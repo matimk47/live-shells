@@ -1,16 +1,21 @@
-//! One clearing in play: the player, their clip and the targets, advanced in fixed steps.
+//! One clearing in play: the player, their clip and everything in it, advanced in fixed steps.
+
+use std::sync::Arc;
 
 use glam::Vec2;
 
 use crate::aim;
 use crate::arena::Arena;
-use crate::catch::{CatchWindow, LATE_SECS};
-use crate::collision::segment_touches_circle;
-use crate::content::ShapeDefinition;
+use crate::behaviors::{enemies::Dummy, shells::Kinetic};
+use crate::catch::CatchWindow;
+use crate::content::{ShapeDefinition, Tag};
+use crate::entity::{Behavior, Body, Mark, Peer, Tags};
+use crate::hooks::{Cast, Hooks};
 use crate::player::Player;
-use crate::shell::{Shell, ShellState, World};
-use crate::target::Target;
-use crate::tuning::{input as buffer, player, shell};
+use crate::registry::Catalog;
+use crate::shell::{Flight, Shell, ShellState};
+use crate::tuning::{input as buffer, player, shell, world as rules};
+use crate::world::World;
 
 /// Fixed simulation rate.
 pub const STEP_HZ: f64 = 120.0;
@@ -22,13 +27,15 @@ const RECOIL_SPEED: f32 = 2.5;
 const SKATE_PASS_SPEED: f32 = 0.85 * player::MAX_SPEED;
 const SKATE_PASS_ALIGNMENT: f32 = 0.96;
 
-/// Values the sandbox can change live.
+/// Values the sandbox and pedestals can change.
 #[derive(Debug, Clone, Copy)]
 pub struct Tunables {
     pub flight_drag: f32,
     pub recall_end_speed: f32,
     /// Share of the angle to a target that aim assist closes; 0 turns it off.
     pub assist_strength: f32,
+    /// Scales every shell speed.
+    pub speed_scale: f32,
 }
 
 impl Default for Tunables {
@@ -37,6 +44,7 @@ impl Default for Tunables {
             flight_drag: 0.9,
             recall_end_speed: shell::RECALL_END_SPEED,
             assist_strength: 0.5,
+            speed_scale: 1.0,
         }
     }
 }
@@ -62,8 +70,17 @@ pub enum Event {
     RecallStarted { count: usize },
     Caught { shell: usize },
     PerfectCatch { shell: usize },
-    TargetHit { target: usize, pos: Vec2 },
-    TargetDown { target: usize, pos: Vec2 },
+    ShellHit { shell: usize, uid: u32 },
+    Struck { uid: u32, pos: Vec2 },
+    Destroyed { uid: u32, pos: Vec2 },
+    Deflected { pos: Vec2 },
+    Smash { pos: Vec2 },
+    Blast { pos: Vec2, radius: f32 },
+    Fell { pos: Vec2 },
+    ShotBroken { pos: Vec2 },
+    Collected { pos: Vec2 },
+    PlayerHit { pos: Vec2 },
+    RoomCleared,
     Dashed,
 }
 
@@ -76,12 +93,33 @@ pub struct PreviewLine {
     pub hot: bool,
 }
 
-#[derive(Debug, Clone)]
+/// A shell or mod that is equipped: which definition, and its running behaviour.
+#[derive(Debug)]
+pub struct Kit {
+    pub id: Arc<str>,
+    pub color: Option<[u8; 3]>,
+    pub hooks: Box<dyn Hooks>,
+}
+
+impl Default for Kit {
+    fn default() -> Self {
+        Self {
+            id: "kinetic_standard".into(),
+            color: None,
+            hooks: Box::new(Kinetic),
+        }
+    }
+}
+
+#[derive(Debug)]
 pub struct Game {
     pub arena: Arena,
     pub player: Player,
     pub shells: Vec<Shell>,
-    pub targets: Vec<Target>,
+    /// What is loaded in each slot of `shells`.
+    pub kits: Vec<Kit>,
+    pub mods: Vec<Kit>,
+    pub world: World,
     pub tunables: Tunables,
     pub time: f32,
     /// Recall is held, so preview lines should show.
@@ -100,7 +138,9 @@ impl Game {
             player: Player::new(spawn),
             arena,
             shells: Vec::new(),
-            targets: Vec::new(),
+            kits: Vec::new(),
+            mods: Vec::new(),
+            world: World::default(),
             tunables: Tunables::default(),
             time: 0.0,
             recall_held: false,
@@ -131,18 +171,93 @@ impl Game {
         let size = size.clamp(shell::START_CLIP, shell::MAX_CLIP);
         let pos = self.player.pos;
         self.shells.resize_with(size, || Shell::idle_at(pos));
+        self.kits.resize_with(size, Kit::default);
         self.next %= size;
     }
 
-    /// Adds a target at the open spot nearest `pos`.
-    pub fn add_target(&mut self, pos: Vec2, sway: Vec2) {
+    /// Puts a shell from the catalog into a slot.
+    pub fn load_shell(&mut self, slot: usize, catalog: &Catalog, id: &str) -> bool {
+        let (Some((stats, color)), Some(hooks)) =
+            (catalog.shell_stats(id), catalog.shell_hooks(id))
+        else {
+            return false;
+        };
+        if slot >= self.shells.len() {
+            return false;
+        }
+        self.shells[slot].stats = stats;
+        self.kits[slot] = Kit {
+            id: id.into(),
+            color,
+            hooks,
+        };
+        true
+    }
+
+    /// Fits a frame mod; fitting one twice does nothing.
+    pub fn add_mod(&mut self, catalog: &Catalog, id: &str) -> bool {
+        if self.has_mod(id) {
+            return true;
+        }
+        let (Some(def), Some(hooks)) = (catalog.mod_def(id), catalog.mod_hooks(id)) else {
+            return false;
+        };
+        let color = def.color.as_deref().and_then(crate::content::parse_hex);
+        self.mods.push(Kit {
+            id: id.into(),
+            color,
+            hooks,
+        });
+        true
+    }
+
+    pub fn has_mod(&self, id: &str) -> bool {
+        self.mods.iter().any(|m| &*m.id == id)
+    }
+
+    pub fn remove_mod(&mut self, id: &str) {
+        self.mods.retain(|m| &*m.id != id);
+    }
+
+    /// Spawns a hazard, enemy or warden at the open spot nearest `pos`.
+    pub fn spawn_entity(
+        &mut self,
+        catalog: &Catalog,
+        id: &str,
+        pos: Vec2,
+        facing: Vec2,
+    ) -> Option<u32> {
+        let (mut body, mind) = catalog.entity(id, pos)?;
+        body.pos = self.arena.recover(pos, body.radius);
+        body.prev_pos = body.pos;
+        body.facing = facing.normalize_or(Vec2::Y);
+        Some(self.world.spawn(body, mind))
+    }
+
+    /// Adds a practice target at the open spot nearest `pos`.
+    pub fn add_target(&mut self, pos: Vec2, sway: Vec2) -> u32 {
         const RADIUS: f32 = 0.8;
         const HEALTH: f32 = 2.0;
         let home = self.arena.recover(pos, RADIUS);
-        self.targets.push(Target::new(home, RADIUS, HEALTH, sway));
+        let mut body = Body::new("practice_dummy", home, RADIUS);
+        body.tags = Tags::of(&[Tag::Breakable]);
+        body.health = HEALTH;
+        body.max_health = HEALTH;
+        body.respawn_secs = rules::DUMMY_RESPAWN_SECS;
+        self.world.spawn(body, Box::new(Dummy { home, sway }))
     }
 
-    /// The Phase 1 practice layout.
+    /// Adds a body with no behaviour of its own, for pedestal stages.
+    pub fn add_prop(&mut self, mut body: Body) -> u32 {
+        #[derive(Debug)]
+        struct Still;
+        impl Behavior for Still {}
+        body.pos = self.arena.recover(body.pos, body.radius);
+        body.prev_pos = body.pos;
+        self.world.spawn(body, Box::new(Still))
+    }
+
+    /// The practice dummy layout.
     pub fn spawn_dummies(&mut self) {
         let center = self.arena.center();
         for (offset, sway) in [
@@ -154,6 +269,21 @@ impl Game {
         ] {
             self.add_target(center + offset, sway);
         }
+    }
+
+    /// Empties the clearing and stands the skater at `pos`, keeping the loadout.
+    pub fn reset_play(&mut self, pos: Vec2) {
+        self.world = World::default();
+        self.player = Player::new(pos);
+        for shell in &mut self.shells {
+            let stats = shell.stats;
+            *shell = Shell::idle_at(pos);
+            shell.stats = stats;
+        }
+        self.next = 0;
+        self.fire_buffer = 0.0;
+        self.dash_buffer = 0.0;
+        self.catch = CatchWindow::default();
     }
 
     /// The slot that fires next: the first ready shell in slot order after the last shot.
@@ -169,7 +299,10 @@ impl Game {
         aim::assist(
             self.player.aim,
             self.player.pos,
-            self.targets.iter().filter(|t| t.alive()).map(|t| t.pos),
+            self.world
+                .bodies()
+                .filter(|b| !b.floor && b.tags.has(Tag::Breakable))
+                .map(|b| b.pos),
             &self.arena,
             self.tunables.assist_strength,
         )
@@ -183,17 +316,41 @@ impl Game {
             .map(move |s| PreviewLine {
                 from: s.pos,
                 to,
-                hot: self.targets.iter().any(|t| {
-                    t.alive() && segment_touches_circle(s.pos, to, t.pos, t.radius + shell::RADIUS)
-                }),
+                hot: self
+                    .world
+                    .bodies()
+                    // Recall passes over panels as it does over walls.
+                    .any(|b| {
+                        b.solid()
+                            && b.ends().is_none()
+                            && b.touches_segment(s.pos, to, shell::RADIUS)
+                    }),
             })
+    }
+
+    /// Everything to be drawn on the floor this frame.
+    pub fn marks(&self) -> Vec<Mark> {
+        let mut marks = Vec::new();
+        self.world.marks(&mut marks);
+        let peers = self.peers();
+        for (shell, kit) in self.shells.iter().zip(&self.kits) {
+            kit.hooks.marks(shell, &peers, &mut marks);
+        }
+        for kit in &self.mods {
+            for shell in &self.shells {
+                kit.hooks.marks(shell, &peers, &mut marks);
+            }
+        }
+        marks
     }
 
     pub fn step(&mut self, input: &Input, dt: f32, events: &mut Vec<Event>) {
         self.time += dt;
-        for target in &mut self.targets {
-            target.step(self.time, dt);
-        }
+        self.catch.scale = self
+            .mods
+            .iter()
+            .map(|m| m.hooks.catch_window_scale())
+            .product();
         if input.fire {
             self.fire_buffer = buffer::BUFFER_SECS;
         }
@@ -218,6 +375,7 @@ impl Game {
             events.push(Event::Dashed);
         }
         self.player.step(dt, input.move_dir, &self.arena);
+        self.step_world(dt, events);
 
         // Recall is deliberately unbuffered: deferring it would let a double-tap swallow a
         // shot once the post-fire lockout expired.
@@ -238,11 +396,78 @@ impl Game {
         self.dash_buffer = (self.dash_buffer - dt).max(0.0);
     }
 
+    fn step_world(&mut self, dt: f32, events: &mut Vec<Event>) {
+        let start = events.len();
+        self.world.step(
+            dt,
+            self.time,
+            &self.arena,
+            &mut self.player,
+            &mut self.shells,
+            events,
+        );
+        if events[start..].contains(&Event::RoomCleared) {
+            for kit in &mut self.mods {
+                kit.hooks.on_room_clear(&mut self.player, &mut self.world);
+            }
+        }
+    }
+
+    fn peers(&self) -> Vec<Peer> {
+        self.shells.iter().map(Shell::peer).collect()
+    }
+
+    /// Runs one hook for a shell: its own behaviour first, then every mod's.
+    fn hook(
+        &mut self,
+        index: usize,
+        events: &mut Vec<Event>,
+        run: impl Fn(&mut dyn Hooks, &mut Cast),
+    ) {
+        let peers = self.peers();
+        let mut cast = Cast {
+            shell: &mut self.shells[index],
+            index,
+            peers: &peers,
+            player: &mut self.player,
+            world: &mut self.world,
+            arena: &self.arena,
+            events,
+        };
+        run(self.kits[index].hooks.as_mut(), &mut cast);
+        for kit in &mut self.mods {
+            run(kit.hooks.as_mut(), &mut cast);
+        }
+    }
+
+    /// Turns what a shell reported since `start` into hook calls.
+    fn dispatch(&mut self, index: usize, start: usize, events: &mut Vec<Event>) {
+        // Copied out because the hooks add events of their own.
+        let reported = events[start..].to_vec();
+        for event in reported {
+            match event {
+                Event::Bounced { shell, .. } if shell == index => {
+                    self.hook(index, events, |h, cast| h.on_bounce(cast));
+                }
+                Event::ShellHit { shell, uid } if shell == index => {
+                    self.hook(index, events, |h, cast| h.on_hit(cast, uid));
+                }
+                Event::Settled { shell } if shell == index => {
+                    self.hook(index, events, |h, cast| h.on_settle(cast));
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn recall(&mut self, events: &mut Vec<Event>) {
         let mut count = 0;
-        for shell in self.shells.iter_mut().filter(|s| s.can_recall()) {
-            shell.recall();
-            count += 1;
+        for index in 0..self.shells.len() {
+            if self.shells[index].can_recall() {
+                self.shells[index].recall();
+                self.hook(index, events, |h, cast| h.on_recall_start(cast));
+                count += 1;
+            }
         }
         if count > 0 {
             events.push(Event::RecallStarted { count });
@@ -251,49 +476,67 @@ impl Game {
 
     fn fire(&mut self, index: usize, events: &mut Vec<Event>) {
         let dir = self.shot_direction();
-        let mut world = World {
+        let start = events.len();
+        let mut flight = Flight {
             arena: &self.arena,
-            targets: &mut self.targets,
+            world: &mut self.world,
             player_pos: self.player.pos,
             flight_drag: self.tunables.flight_drag,
             recall_end_speed: self.tunables.recall_end_speed,
+            speed_scale: self.tunables.speed_scale,
             events,
         };
-        self.shells[index].fire(index, self.player.pos, dir, &mut world);
+        self.shells[index].fire(index, self.player.pos, dir, &mut flight);
+        // Hooks see the skater's motion as it was when the trigger was pulled.
+        self.hook(index, events, |h, cast| h.on_fire(cast));
+        self.dispatch(index, start, events);
         self.player.vel -= dir * RECOIL_SPEED;
         self.next = (index + 1) % self.shells.len();
         self.fire_buffer = 0.0;
     }
 
     fn step_shells(&mut self, dt: f32, events: &mut Vec<Event>) {
-        for (index, shell) in self.shells.iter_mut().enumerate() {
-            let before = shell.state;
-            let mut world = World {
+        for index in 0..self.shells.len() {
+            let before = self.shells[index].state;
+            let start = events.len();
+            let mut flight = Flight {
                 arena: &self.arena,
-                targets: &mut self.targets,
+                world: &mut self.world,
                 player_pos: self.player.pos,
                 flight_drag: self.tunables.flight_drag,
                 recall_end_speed: self.tunables.recall_end_speed,
+                speed_scale: self.tunables.speed_scale,
                 events,
             };
-            shell.step(index, dt, &mut world);
-            if before != ShellState::Recalling || shell.state != ShellState::Caught {
-                continue;
+            self.shells[index].step(index, dt, &mut flight);
+            self.dispatch(index, start, events);
+            if self.shells[index].state == ShellState::Recalling {
+                self.hook(index, events, |h, cast| h.on_recall_tick(cast, dt));
             }
-            events.push(Event::Caught { shell: index });
-            let speed = self.player.vel.length();
-            let towards_shell = (shell.prev_pos - self.player.pos).normalize_or_zero();
-            let skated_into_it = speed >= SKATE_PASS_SPEED
-                && self.player.vel.dot(towards_shell) >= speed * SKATE_PASS_ALIGNMENT;
-            let tapped = self.catch.covers(self.time);
-            if tapped {
-                self.catch.reward();
+            if before == ShellState::Recalling && self.shells[index].state == ShellState::Caught {
+                self.catch_shell(index, events);
             }
-            if tapped || skated_into_it {
-                shell.supercharged = true;
-                events.push(Event::PerfectCatch { shell: index });
-            }
+            self.hook(index, events, |h, cast| h.on_tick(cast, dt));
         }
+    }
+
+    fn catch_shell(&mut self, index: usize, events: &mut Vec<Event>) {
+        events.push(Event::Caught { shell: index });
+        let shell = &mut self.shells[index];
+        let speed = self.player.vel.length();
+        let towards_shell = (shell.prev_pos - self.player.pos).normalize_or_zero();
+        let skated_into_it = speed >= SKATE_PASS_SPEED
+            && self.player.vel.dot(towards_shell) >= speed * SKATE_PASS_ALIGNMENT;
+        let tapped = self.catch.covers(self.time);
+        if tapped {
+            self.catch.reward();
+        }
+        let perfect = tapped || skated_into_it;
+        if perfect {
+            shell.supercharged = true;
+            events.push(Event::PerfectCatch { shell: index });
+        }
+        self.hook(index, events, |h, cast| h.on_catch(cast, perfect));
     }
 
     /// A tap that lands just after a shell arrives still counts.
@@ -301,7 +544,7 @@ impl Game {
         for (index, shell) in self.shells.iter_mut().enumerate() {
             if shell.state == ShellState::Caught
                 // Shells have not been advanced for this step yet.
-                && shell.state_secs + dt <= LATE_SECS
+                && shell.state_secs + dt <= self.catch.late_secs()
                 && !shell.supercharged
             {
                 shell.supercharged = true;

@@ -1,0 +1,281 @@
+//! Bodies in a clearing and the contract their behaviours follow.
+//!
+//! Everything interactive is a [`Body`] with a set of tags. The world reacts to tags, never
+//! to what a thing is called, so any shell or hazard works with any other.
+
+use std::fmt::Debug;
+use std::sync::Arc;
+
+use glam::Vec2;
+
+use crate::arena::Arena;
+use crate::collision::{Hit, segments_distance, sweep_capsule, sweep_circle};
+use crate::content::{Blast, Look, Tag};
+use crate::shell::ShellState;
+use crate::world::{Flash, Impact, Pickup, Shard, Shot};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Tags(u8);
+
+impl Tags {
+    const ALL: [Tag; 8] = [
+        Tag::Bouncy,
+        Tag::Conductive,
+        Tag::Breakable,
+        Tag::Explosive,
+        Tag::Movable,
+        Tag::Heavy,
+        Tag::Magnetic,
+        Tag::Reflector,
+    ];
+
+    pub fn of(tags: &[Tag]) -> Self {
+        Self(tags.iter().fold(0, |bits, &tag| bits | 1 << tag as u8))
+    }
+
+    pub fn has(self, tag: Tag) -> bool {
+        self.0 & (1 << tag as u8) != 0
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = Tag> {
+        Self::ALL.into_iter().filter(move |&tag| self.has(tag))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    Shell,
+    Shard,
+    Beam,
+    Shock,
+    Blast,
+    Crush,
+    Shot,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Damage {
+    pub amount: f32,
+    /// Unit vector from the body towards where the blow landed.
+    pub side: Vec2,
+    /// Tags of whatever delivered it.
+    pub tags: Tags,
+    pub cause: Cause,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// Not something that can be damaged.
+    Ignored,
+    /// Armour stopped it.
+    Deflected,
+    Damaged,
+    Destroyed,
+}
+
+#[derive(Debug, Clone)]
+pub struct Body {
+    pub uid: u32,
+    /// The definition's id.
+    pub kind: Arc<str>,
+    pub tags: Tags,
+    pub pos: Vec2,
+    pub prev_pos: Vec2,
+    pub vel: Vec2,
+    /// Unit vector the body is turned towards.
+    pub facing: Vec2,
+    pub radius: f32,
+    /// Non-zero for a straight panel lying across `facing`.
+    pub half_length: f32,
+    pub mass: f32,
+    pub drag: f32,
+    pub health: f32,
+    pub max_health: f32,
+    pub stun: f32,
+    /// Seconds a geyser keeps the body aloft.
+    pub lift: f32,
+    pub airborne: bool,
+    /// Touching it hurts the skater.
+    pub contact: bool,
+    /// Painted on the floor: blocks nothing and cannot be struck.
+    pub floor: bool,
+    /// Counts towards clearing the room.
+    pub foe: bool,
+    pub blast: Option<Blast>,
+    pub look: Look,
+    pub color: Option<[u8; 3]>,
+    /// Non-zero if a destroyed body reforms after this long.
+    pub respawn_secs: f32,
+    /// Seconds left before it reforms.
+    pub down: f32,
+    pub dead: bool,
+    pub(crate) shock_cooldown: f32,
+    pub(crate) crush_cooldown: f32,
+}
+
+impl Body {
+    /// A body with no tags, to be filled in from a definition.
+    pub fn new(kind: &str, pos: Vec2, radius: f32) -> Self {
+        Self {
+            uid: 0,
+            kind: kind.into(),
+            tags: Tags::default(),
+            pos,
+            prev_pos: pos,
+            vel: Vec2::ZERO,
+            facing: Vec2::Y,
+            radius,
+            half_length: 0.0,
+            mass: 1.0,
+            drag: 0.0,
+            health: 1.0,
+            max_health: 1.0,
+            stun: 0.0,
+            lift: 0.0,
+            airborne: false,
+            contact: false,
+            floor: false,
+            foe: false,
+            blast: None,
+            look: Look::Sphere,
+            color: None,
+            respawn_secs: 0.0,
+            down: 0.0,
+            dead: false,
+            shock_cooldown: 0.0,
+            crush_cooldown: 0.0,
+        }
+    }
+
+    pub fn alive(&self) -> bool {
+        !self.dead && self.down <= 0.0
+    }
+
+    /// Whether shells and other bodies can run into it.
+    pub fn solid(&self) -> bool {
+        self.alive() && !self.floor
+    }
+
+    /// The two ends of a panel.
+    pub fn ends(&self) -> Option<[Vec2; 2]> {
+        (self.half_length > 0.0).then(|| {
+            let arm = self.facing.perp() * self.half_length;
+            [self.pos - arm, self.pos + arm]
+        })
+    }
+
+    /// First contact with a circle of `radius` moving from `from` by `delta`.
+    pub fn sweep(&self, from: Vec2, delta: Vec2, radius: f32) -> Option<Hit> {
+        match self.ends() {
+            Some([a, b]) => sweep_capsule(from, delta, a, b, self.radius + radius),
+            None => sweep_circle(from, delta, self.pos, self.radius + radius),
+        }
+    }
+
+    /// Whether the segment `a..b` passes within `pad` of the body's surface.
+    pub fn touches_segment(&self, a: Vec2, b: Vec2, pad: f32) -> bool {
+        let [c, d] = self.ends().unwrap_or([self.pos; 2]);
+        segments_distance(a, b, c, d) <= self.radius + pad
+    }
+}
+
+/// What a behaviour can see of another body.
+#[derive(Debug, Clone)]
+pub struct Seen {
+    pub uid: u32,
+    pub kind: Arc<str>,
+    pub tags: Tags,
+    pub pos: Vec2,
+    pub radius: f32,
+    pub airborne: bool,
+    pub foe: bool,
+}
+
+/// What a behaviour can see of a shell.
+#[derive(Debug, Clone, Copy)]
+pub struct Peer {
+    pub state: ShellState,
+    pub pos: Vec2,
+    pub prev_pos: Vec2,
+    /// Seconds since it was fired.
+    pub age: f32,
+}
+
+impl Peer {
+    /// Out in the arena, not orbiting or being caught.
+    pub fn is_out(&self) -> bool {
+        !matches!(self.state, ShellState::Idle | ShellState::Caught)
+    }
+}
+
+pub struct Senses<'a> {
+    pub dt: f32,
+    pub time: f32,
+    pub player_pos: Vec2,
+    pub player_vel: Vec2,
+    pub arena: &'a Arena,
+    pub others: &'a [Seen],
+    pub shells: &'a [Peer],
+}
+
+/// Changes a behaviour asks the world to make after it has had its turn.
+#[derive(Debug, Default)]
+pub struct Effects {
+    pub shots: Vec<Shot>,
+    pub shards: Vec<Shard>,
+    pub impacts: Vec<Impact>,
+    pub flashes: Vec<Flash>,
+    pub pickups: Vec<Pickup>,
+    /// Bodies to stun and lift, with how long for.
+    pub stuns: Vec<(u32, f32)>,
+    /// Bodies that have dropped out of the world.
+    pub falls: Vec<u32>,
+    /// Shell slot and speed multiplier.
+    pub boosts: Vec<(usize, f32)>,
+    /// Shell slot and the velocity to give it.
+    pub nudges: Vec<(usize, Vec2)>,
+    /// Drops the skater is held off from: centre, rim radius and cushion depth.
+    pub cushions: Vec<(Vec2, f32, f32)>,
+}
+
+/// Colour role of a ground marking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ink {
+    Telegraph,
+    Warning,
+    Wire,
+    Rope,
+    Field,
+    Puff,
+    Blast,
+    Shimmer,
+    Cushion,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Mark {
+    Line { a: Vec2, b: Vec2, ink: Ink },
+    Ring { center: Vec2, radius: f32, ink: Ink },
+}
+
+/// The behaviour named by a definition's `behavior_id`.
+pub trait Behavior: Debug + Send + Sync {
+    fn step(&mut self, _body: &mut Body, _senses: &Senses, _fx: &mut Effects) {}
+
+    /// Called instead of `step` while stunned.
+    fn stunned(&mut self, _body: &mut Body) {}
+
+    /// How much of a blow gets through.
+    fn resist(&self, _body: &Body, damage: &Damage) -> f32 {
+        damage.amount
+    }
+
+    fn died(&mut self, _body: &Body, _damage: &Damage, _fx: &mut Effects) {}
+
+    fn marks(&self, _body: &Body, _out: &mut Vec<Mark>) {}
+}
+
+/// Turns a body's velocity towards `desired`, so knocks and pulls wear off gradually.
+pub fn steer(body: &mut Body, desired: Vec2, accel: f32, dt: f32) {
+    body.vel += (desired - body.vel).clamp_length_max(accel * dt);
+}

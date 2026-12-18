@@ -3,7 +3,8 @@
 use glam::Vec2;
 
 use crate::arena::Arena;
-use crate::tuning::player as tune;
+use crate::game::Event;
+use crate::tuning::{player as tune, world as rules};
 
 /// Share of acceleration used to bleed sideways speed; below 1 the skater drifts and carves.
 const CARVE_GRIP: f32 = 0.6;
@@ -19,6 +20,10 @@ pub struct Player {
     pub aim: Vec2,
     pub dash_left: f32,
     pub cooldown_left: f32,
+    /// Seconds during which nothing can hurt.
+    pub invuln: f32,
+    /// Seconds left of a speed pulse.
+    pub boost: f32,
     dash_dir: Vec2,
 }
 
@@ -35,6 +40,8 @@ impl Player {
             aim: Vec2::NEG_Y,
             dash_left: 0.0,
             cooldown_left: 0.0,
+            invuln: 0.0,
+            boost: 0.0,
             dash_dir: Vec2::NEG_Y,
         }
     }
@@ -55,9 +62,43 @@ impl Player {
         true
     }
 
+    /// Knocks the skater away from `from`, unless still recovering from the last knock.
+    pub fn hurt(&mut self, from: Vec2, events: &mut Vec<Event>) {
+        if self.invuln > 0.0 {
+            return;
+        }
+        self.invuln = rules::HURT_INVULN_SECS;
+        self.vel += (self.pos - from).normalize_or(Vec2::Y) * rules::HURT_KNOCKBACK;
+        events.push(Event::PlayerHit { pos: self.pos });
+    }
+
+    /// The hover cushion at a drop: cancels movement towards `center` more the deeper the
+    /// skater is into the `cushion` around `rim`, and never lets them past the rim. Returns
+    /// the step that eases them back out.
+    pub fn hold_off(&mut self, center: Vec2, rim: f32, cushion: f32) -> Vec2 {
+        let offset = self.pos - center;
+        let distance = offset.length();
+        let depth = rim + cushion - distance;
+        if depth <= 0.0 {
+            return Vec2::ZERO;
+        }
+        let out = offset.normalize_or(Vec2::Y);
+        let inwards = (-self.vel.dot(out)).max(0.0);
+        self.vel += out * inwards * (depth / cushion).min(1.0);
+        // A dash can outrun the soft push, so the rim itself is solid.
+        out * (depth * 0.15).max(rim - distance)
+    }
+
     pub fn step(&mut self, dt: f32, move_dir: Vec2, arena: &Arena) {
         self.prev_pos = self.pos;
         self.cooldown_left = (self.cooldown_left - dt).max(0.0);
+        self.invuln = (self.invuln - dt).max(0.0);
+        self.boost = (self.boost - dt).max(0.0);
+        let top = if self.boost > 0.0 {
+            tune::MAX_SPEED * rules::BOOST_SPEED
+        } else {
+            tune::MAX_SPEED
+        };
         let wish = move_dir.clamp_length_max(1.0);
         let dashing = self.dash_left > 0.0;
         if dashing {
@@ -65,12 +106,8 @@ impl Player {
             self.vel = self.dash_dir * tune::DASH_SPEED;
         } else if let Some(heading) = wish.try_normalize() {
             // Turning must not add speed: only momentum from a kick may exceed the maximum.
-            let limit = tune::MAX_SPEED.max(self.vel.length() - tune::ACCEL * dt);
-            let along = approach(
-                self.vel.dot(heading),
-                wish.length() * tune::MAX_SPEED,
-                tune::ACCEL * dt,
-            );
+            let limit = top.max(self.vel.length() - tune::ACCEL * dt);
+            let along = approach(self.vel.dot(heading), wish.length() * top, tune::ACCEL * dt);
             let across = self.vel - heading * self.vel.dot(heading);
             let grip = tune::ACCEL * CARVE_GRIP * dt;
             let across = across.normalize_or_zero() * (across.length() - grip).max(0.0);
@@ -82,7 +119,7 @@ impl Player {
         self.pos = arena.slide(self.pos, &mut self.vel, dt, tune::RADIUS);
         if dashing && self.dash_left <= 0.0 {
             // Without this the dash's speed carries on and more than doubles its length.
-            self.vel = self.vel.clamp_length_max(tune::MAX_SPEED);
+            self.vel = self.vel.clamp_length_max(top);
         }
     }
 }

@@ -1,0 +1,12 @@
+// Loose things fall in. The skater is held off by a hover cushion.
+(
+    id: "chasm",
+    name: "Cracked Chasm",
+    behavior_id: "chasm",
+    tags: [],
+    radius: 2.2,
+    body: (floor: true),
+    look: Pit,
+    color: Some("#2B2438"),
+    params: {"cushion": 0.6},
+)

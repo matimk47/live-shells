@@ -1,12 +1,17 @@
 //! Shell views: the orbiting clip, shells in the arena, contact shadows and recall preview.
-//! Behaviour hooks arrive in Phase 2.
+//! Each kind of shell has its own colour, size and silhouette.
+
+use std::f32::consts::FRAC_PI_2;
+use std::sync::Arc;
 
 use bevy::prelude::*;
 use sim::shell::ShellState;
 use sim::tuning::shell as tune;
 
+use crate::GameContent;
+use crate::entities::rock;
 use crate::session::Session;
-use crate::style::Style;
+use crate::style::{Style, Tints};
 
 /// Visual size is a little generous for reading from a couch.
 const VISUAL_RADIUS: f32 = tune::RADIUS * 1.15;
@@ -22,6 +27,11 @@ struct ShellView {
     index: usize,
     /// Position relative to the skater, eased while the shell orbits.
     offset: Vec2,
+    /// Size from the shell's mass.
+    size: f32,
+    /// Ordinary and next-to-fire looks.
+    normal: Handle<StandardMaterial>,
+    bright: Handle<StandardMaterial>,
 }
 
 #[derive(Component)]
@@ -48,36 +58,85 @@ fn configure_lines(mut store: ResMut<GizmoConfigStore>) {
 fn match_clip(
     mut commands: Commands,
     session: Res<Session>,
+    content: Res<GameContent>,
     style: Res<Style>,
+    mut tints: ResMut<Tints>,
     mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
     views: Query<Entity, Or<(With<ShellView>, With<ContactShadow>)>>,
-    mut built: Local<usize>,
+    mut built: Local<Vec<Arc<str>>>,
 ) {
-    let size = session.game.shells.len();
-    if *built == size {
+    let kits = &session.game.kits;
+    if built.iter().eq(kits.iter().map(|k| &k.id)) {
         return;
     }
-    *built = size;
+    *built = kits.iter().map(|k| k.id.clone()).collect();
     for view in &views {
         commands.entity(view).despawn();
     }
-    let core = meshes.add(Sphere::new(VISUAL_RADIUS));
     let disc = meshes.add(Circle::new(VISUAL_RADIUS * 0.9));
-    for index in 0..size {
-        commands.spawn((
-            ShellView {
-                index,
-                offset: Vec2::ZERO,
-            },
-            Mesh3d(core.clone()),
-            MeshMaterial3d(style.shell.clone()),
-            Transform::default(),
-        ));
+    for (index, (kit, shell)) in kits.iter().zip(&session.game.shells).enumerate() {
+        let normal = kit.color.map_or_else(
+            || style.shell.clone(),
+            |rgb| tints.get(&mut materials, rgb, 7),
+        );
+        let bright = kit.color.map_or_else(
+            || style.shell_next.clone(),
+            |rgb| tints.get(&mut materials, rgb, 14),
+        );
+        let behavior = content
+            .0
+            .shell_def(&kit.id)
+            .map_or("", |def| def.behavior_id.as_str());
+        let ball = Mesh::from(Sphere::new(VISUAL_RADIUS));
+        let core = match behavior {
+            "heavy_slug" => rock(VISUAL_RADIUS, 7),
+            // A cut gem.
+            "prism" => Sphere::new(VISUAL_RADIUS * 1.15)
+                .mesh()
+                .ico(0)
+                .expect("no subdivision is always valid")
+                .with_duplicated_vertices()
+                .with_computed_flat_normals(),
+            "arc" => ball.scaled_by(Vec3::new(1.2, 0.55, 1.2)),
+            _ => ball,
+        };
+        // A band marks the shells that act on things around them.
+        let band = match behavior {
+            "tether" => Some((0.0, VISUAL_RADIUS * 1.25)),
+            "vortex" => Some((FRAC_PI_2 * 0.35, VISUAL_RADIUS * 1.55)),
+            _ => None,
+        };
+        let size = shell.stats.mass.clamp(0.5, 4.0).powf(0.22);
+        let view = commands
+            .spawn((
+                ShellView {
+                    index,
+                    offset: Vec2::ZERO,
+                    size,
+                    normal: normal.clone(),
+                    bright,
+                },
+                Mesh3d(meshes.add(core)),
+                MeshMaterial3d(normal.clone()),
+                Transform::default(),
+            ))
+            .id();
+        if let Some((tilt, radius)) = band {
+            let ring = commands
+                .spawn((
+                    Mesh3d(meshes.add(Torus::new(radius - 0.05, radius + 0.03))),
+                    MeshMaterial3d(normal.clone()),
+                    Transform::from_rotation(Quat::from_rotation_z(tilt)),
+                ))
+                .id();
+            commands.entity(view).add_child(ring);
+        }
         commands.spawn((
             ContactShadow { index },
             Mesh3d(disc.clone()),
             MeshMaterial3d(style.contact_shadow.clone()),
-            Transform::from_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+            Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
         ));
     }
 }
@@ -142,7 +201,7 @@ fn animate(
             _ => HOVER,
         };
         transform.translation = Vec3::new(position.x, height, position.y);
-        transform.scale = Vec3::splat(scale);
+        transform.scale = Vec3::splat(scale * view.size);
         placed[view.index] = position;
 
         material.0 = if shell.supercharged || shell.overdrive {
@@ -150,9 +209,9 @@ fn animate(
         } else if matches!(shell.state, ShellState::Recalling) {
             style.recall.clone()
         } else if is_next {
-            style.shell_next.clone()
+            view.bright.clone()
         } else {
-            style.shell.clone()
+            view.normal.clone()
         };
     }
     for (shadow, mut transform) in &mut shadows {

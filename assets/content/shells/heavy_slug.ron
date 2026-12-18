@@ -1,0 +1,12 @@
+// Barely bounces, hits like a boulder.
+(
+    id: "heavy_slug",
+    name: "Heavy Slug",
+    behavior_id: "heavy_slug",
+    tags: [heavy],
+    speed_scale: 0.8,
+    damage: 2.0,
+    mass: 4.0,
+    max_bounces: 1,
+    color: Some("#7A8CFF"),
+)

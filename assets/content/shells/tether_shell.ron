@@ -1,0 +1,13 @@
+// Strings a wire to the next shell fired; recalling drags it across the arena.
+(
+    id: "tether_shell",
+    name: "Tether",
+    behavior_id: "tether",
+    tags: [bouncy, conductive],
+    speed_scale: 1.0,
+    damage: 1.0,
+    mass: 1.0,
+    max_bounces: 3,
+    color: Some("#8CFF6B"),
+    params: {"beam_damage": 1.0, "shock_power": 1.0},
+)

@@ -1,0 +1,11 @@
+// Cut the glowing knot to drop a slab `reach` metres along the trap's facing.
+(
+    id: "rope_trap",
+    name: "Stake and Rope Trap",
+    behavior_id: "rope_trap",
+    tags: [breakable],
+    radius: 0.45,
+    look: Knot,
+    color: Some("#F2E863"),
+    params: {"reach": 4.0, "slab_radius": 2.0, "fall_secs": 0.5, "damage": 3.0},
+)

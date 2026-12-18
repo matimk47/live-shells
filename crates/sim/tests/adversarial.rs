@@ -352,7 +352,7 @@ fn practice_dummies_sway_clear_of_geometry_and_the_entrance() {
         // Longer than one full sway cycle.
         for _ in 0..(8.0 / DT) as usize {
             game.step(&Input::default(), DT, &mut events);
-            for target in &game.targets {
+            for target in game.world.bodies() {
                 assert!(
                     depth(&game.arena, target.pos, target.radius) == 0.0,
                     "{}: dummy inside geometry at {}",

@@ -1,9 +1,9 @@
-//! Schema and loader for the `.ron` files under `assets/content/`.
+//! Schema, loader and validator for the `.ron` files under `assets/content/`.
 //!
 //! Every file holds one definition. New files are picked up automatically.
-//! Cross-reference, colour and weight validation arrives in Phase 2.
 
 mod schema;
+pub mod validate;
 
 use std::fmt;
 use std::fs;
@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::de::DeserializeOwned;
 
 pub use schema::*;
+pub use validate::parse_hex;
 
 /// All definitions, each list ordered by file name.
 #[derive(Debug, Default)]
@@ -21,9 +22,9 @@ pub struct Content {
     pub stamps: Vec<StampDefinition>,
     pub shells: Vec<ShellDefinition>,
     pub mods: Vec<ModDefinition>,
-    pub hazards: Vec<HazardDefinition>,
-    pub enemies: Vec<EnemyDefinition>,
-    pub wardens: Vec<WardenDefinition>,
+    pub hazards: Vec<EntityDefinition>,
+    pub enemies: Vec<EntityDefinition>,
+    pub wardens: Vec<EntityDefinition>,
 }
 
 #[derive(Debug)]

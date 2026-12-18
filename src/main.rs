@@ -2,8 +2,7 @@ mod arena;
 mod audio;
 mod camera;
 mod diagnostics;
-mod enemies;
-mod hazards;
+mod entities;
 mod input;
 mod persistence;
 mod player;
@@ -19,7 +18,7 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{MonitorSelection, WindowMode};
-use sim::content::Content;
+use sim::registry::Catalog;
 
 use crate::session::{DEFAULT_SHAPE, Demo, Session};
 
@@ -29,7 +28,7 @@ const SCREENSHOT_AT_SECS: f32 = 2.25;
 const SMOKE_STEPS: u64 = 7_200;
 
 #[derive(Resource)]
-pub struct GameContent(pub Content);
+pub struct GameContent(pub Catalog);
 
 #[derive(Default)]
 struct Args {
@@ -81,16 +80,20 @@ fn content_root() -> PathBuf {
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/content"))
 }
 
-fn smoke_test(content: &Content) -> AppExit {
-    for shape in &content.shapes {
-        if let Err(message) = sim::script::smoke_run(shape, SMOKE_STEPS) {
-            eprintln!("smoke test failed: {message}");
-            return AppExit::error();
-        }
+fn smoke_test(catalog: &Catalog) -> AppExit {
+    let content = &catalog.content;
+    let shapes = content
+        .shapes
+        .iter()
+        .try_for_each(|shape| sim::script::smoke_run(catalog, shape, SMOKE_STEPS));
+    if let Err(message) = shapes.and_then(|()| sim::script::smoke_pedestals(catalog, SMOKE_STEPS)) {
+        eprintln!("smoke test failed: {message}");
+        return AppExit::error();
     }
     println!(
-        "smoke test passed: content parsed, {} shapes simulated",
-        content.shapes.len()
+        "smoke test passed: content valid, {} shapes and {} pedestals simulated",
+        content.shapes.len(),
+        content.shells.len() + content.mods.len()
     );
     AppExit::Success
 }
@@ -112,21 +115,24 @@ fn main() -> AppExit {
             return AppExit::error();
         }
     };
-    let content = match Content::load(&content_root()) {
-        Ok(content) => content,
-        Err(error) => {
-            eprintln!("content error: {error}");
+    let catalog = match Catalog::load(&content_root()) {
+        Ok(catalog) => catalog,
+        Err(problems) => {
+            for problem in problems {
+                eprintln!("content error: {problem}");
+            }
             return AppExit::error();
         }
     };
     if args.smoke_test {
-        return smoke_test(&content);
+        return smoke_test(&catalog);
     }
-    let Some(shape) = content.shapes.iter().find(|s| s.id == DEFAULT_SHAPE) else {
+    let shapes = &catalog.content.shapes;
+    let Some(shape) = shapes.iter().find(|s| s.id == DEFAULT_SHAPE) else {
         eprintln!("content error: no shape called {DEFAULT_SHAPE:?}");
         return AppExit::error();
     };
-    let session = Session::new(shape);
+    let session = Session::new(shape, &catalog);
 
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -144,14 +150,14 @@ fn main() -> AppExit {
         }),
         ..default()
     }))
-    .insert_resource(GameContent(content))
+    .insert_resource(GameContent(catalog))
     .insert_resource(session)
     .add_plugins((
         session::plugin,
         style::plugin,
         input::plugin,
         arena::plugin,
-        enemies::plugin,
+        entities::plugin,
         player::plugin,
         shells::plugin,
         camera::plugin,

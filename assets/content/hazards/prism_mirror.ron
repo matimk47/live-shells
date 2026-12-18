@@ -1,0 +1,10 @@
+(
+    id: "prism_mirror",
+    name: "Angled Prism Mirror",
+    behavior_id: "inert",
+    tags: [reflector],
+    radius: 0.15,
+    body: (length: 3.0),
+    look: Mirror,
+    color: Some("#BFF3FF"),
+)

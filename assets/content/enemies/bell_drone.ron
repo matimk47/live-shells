@@ -1,0 +1,11 @@
+(
+    id: "bell_drone",
+    name: "Drifting Bell-Drone",
+    behavior_id: "bell_drone",
+    tags: [movable, breakable, conductive],
+    radius: 0.6,
+    body: (airborne: true),
+    look: Bell,
+    color: Some("#E8B04B"),
+    params: {"drift": 3.0},
+)

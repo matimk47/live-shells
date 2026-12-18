@@ -6,10 +6,12 @@
 use glam::Vec2;
 
 use crate::arena::Arena;
-use crate::collision::{Hit, reflect, segment_touches_circle, sweep_circle};
+use crate::collision::{closest_on_segment, reflect, segment_touches_circle};
+use crate::content::Tag;
+use crate::entity::{Cause, Damage, Outcome, Peer, Tags};
 use crate::game::Event;
-use crate::target::Target;
-use crate::tuning::{player, shell as tune};
+use crate::tuning::{player, shell as tune, world as rules};
+use crate::world::World;
 
 /// A shell that somehow flies this long is put to rest.
 const FLIGHT_FAILSAFE_SECS: f32 = 8.0;
@@ -23,8 +25,30 @@ pub const CAUGHT_SECS: f32 = 0.1;
 const GLIDE_DRAG: f32 = 6.0;
 const REST_SPEED: f32 = 0.25;
 const SUPERCHARGE_SPEED: f32 = 1.35;
-const BASE_DAMAGE: f32 = 1.0;
-const SUPERCHARGE_DAMAGE: f32 = 2.0;
+/// A supercharged flight hits this many times as hard.
+const OVERDRIVE_DAMAGE: f32 = 2.0;
+
+/// What makes one kind of shell differ from another in flight.
+#[derive(Debug, Clone, Copy)]
+pub struct ShellStats {
+    pub speed_scale: f32,
+    pub damage: f32,
+    pub mass: f32,
+    pub max_bounces: u32,
+    pub tags: Tags,
+}
+
+impl Default for ShellStats {
+    fn default() -> Self {
+        Self {
+            speed_scale: 1.0,
+            damage: 1.0,
+            mass: 1.0,
+            max_bounces: tune::MAX_BOUNCES,
+            tags: Tags::of(&[Tag::Bouncy]),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellState {
@@ -50,8 +74,13 @@ pub struct Shell {
     pub supercharged: bool,
     /// The current flight is boosted.
     pub overdrive: bool,
-    /// Targets already struck on this leg, so one pass counts once.
-    touched: Vec<usize>,
+    pub stats: ShellStats,
+    /// Extra damage picked up during this flight.
+    pub heat: f32,
+    /// Sideways velocity added to a recall for one step.
+    pub drift: Vec2,
+    /// Bodies already struck on this leg, so one pass counts once.
+    touched: Vec<u32>,
 }
 
 impl Default for Shell {
@@ -66,18 +95,23 @@ impl Default for Shell {
             bounces: 0,
             supercharged: false,
             overdrive: false,
+            stats: ShellStats::default(),
+            heat: 0.0,
+            drift: Vec2::ZERO,
             touched: Vec::new(),
         }
     }
 }
 
-/// What a shell needs from the world while it moves.
-pub struct World<'a> {
+/// What a shell needs from its surroundings while it moves.
+pub struct Flight<'a> {
     pub arena: &'a Arena,
-    pub targets: &'a mut [Target],
+    pub world: &'a mut World,
     pub player_pos: Vec2,
     pub flight_drag: f32,
     pub recall_end_speed: f32,
+    /// Slows every shell speed, for pedestal stages.
+    pub speed_scale: f32,
     pub events: &'a mut Vec<Event>,
 }
 
@@ -93,6 +127,25 @@ impl Shell {
     fn enter(&mut self, state: ShellState) {
         self.state = state;
         self.state_secs = 0.0;
+    }
+
+    /// Damage the next blow would do.
+    pub fn power(&self) -> f32 {
+        let boost = if self.overdrive {
+            OVERDRIVE_DAMAGE
+        } else {
+            1.0
+        };
+        self.stats.damage * boost + self.heat
+    }
+
+    pub fn peer(&self) -> Peer {
+        Peer {
+            state: self.state,
+            pos: self.pos,
+            prev_pos: self.prev_pos,
+            age: self.age,
+        }
     }
 
     /// Whether the shell is out in the arena, not orbiting or being caught.
@@ -112,10 +165,14 @@ impl Shell {
 
     /// Launches from `origin` (the player's centre, which is always open floor) and carries
     /// the shell out to the muzzle with collision, so it cannot start inside a wall.
-    pub fn fire(&mut self, index: usize, origin: Vec2, dir: Vec2, world: &mut World) {
+    pub fn fire(&mut self, index: usize, origin: Vec2, dir: Vec2, flight: &mut Flight) {
         self.overdrive = self.supercharged;
         self.supercharged = false;
+        self.heat = 0.0;
+        self.drift = Vec2::ZERO;
         let speed = tune::LAUNCH_SPEED
+            * self.stats.speed_scale
+            * flight.speed_scale
             * if self.overdrive {
                 SUPERCHARGE_SPEED
             } else {
@@ -128,11 +185,11 @@ impl Shell {
         self.age = 0.0;
         self.bounces = 0;
         self.touched.clear();
-        world.events.push(Event::Fired {
+        flight.events.push(Event::Fired {
             shell: index,
             supercharged: self.overdrive,
         });
-        self.travel(index, (player::RADIUS + tune::RADIUS) / speed, world);
+        self.travel(index, (player::RADIUS + tune::RADIUS) / speed, flight);
     }
 
     pub fn recall(&mut self) {
@@ -140,20 +197,20 @@ impl Shell {
         self.touched.clear();
     }
 
-    pub fn step(&mut self, index: usize, dt: f32, world: &mut World) {
+    pub fn step(&mut self, index: usize, dt: f32, flight: &mut Flight) {
         self.prev_pos = self.pos;
         self.state_secs += dt;
         self.age += dt;
         match self.state {
             ShellState::Idle => {
-                self.pos = world.player_pos;
+                self.pos = flight.player_pos;
                 self.prev_pos = self.pos;
             }
-            ShellState::Launched | ShellState::Flying => self.fly(index, dt, world),
-            ShellState::Sitting => self.glide(index, dt, world),
-            ShellState::Recalling => self.home(dt, world),
+            ShellState::Launched | ShellState::Flying => self.fly(index, dt, flight),
+            ShellState::Sitting => self.glide(index, dt, flight),
+            ShellState::Recalling => self.home(index, dt, flight),
             ShellState::Caught => {
-                self.pos = world.player_pos;
+                self.pos = flight.player_pos;
                 if self.state_secs >= CAUGHT_SECS {
                     self.enter(ShellState::Idle);
                 }
@@ -161,59 +218,80 @@ impl Shell {
         }
     }
 
-    fn fly(&mut self, index: usize, dt: f32, world: &mut World) {
+    fn fly(&mut self, index: usize, dt: f32, flight: &mut Flight) {
         // Past its last bounce a shell brakes hard, but stays live until it is slow so it
         // cannot pass through a target at speed.
-        let drag = if self.bounces >= tune::MAX_BOUNCES {
+        let drag = if self.bounces >= self.stats.max_bounces {
             GLIDE_DRAG
         } else {
-            world.flight_drag
+            flight.flight_drag
         };
         self.vel *= (-drag * dt).exp();
-        self.travel(index, dt, world);
+        self.travel(index, dt, flight);
         if matches!(self.state, ShellState::Launched | ShellState::Flying) {
-            if self.vel.length() < tune::SETTLE_SPEED || self.age > FLIGHT_FAILSAFE_SECS {
-                self.settle(index, world);
+            if self.vel.length() < tune::SETTLE_SPEED * flight.speed_scale
+                || self.age > FLIGHT_FAILSAFE_SECS
+            {
+                self.settle(index, flight);
             } else if self.state == ShellState::Launched && self.age >= tune::RECALL_LOCKOUT_SECS {
                 self.enter(ShellState::Flying);
             }
         }
-        self.keep_in_bounds(index, world);
+        self.keep_in_bounds(index, flight);
     }
 
-    fn glide(&mut self, index: usize, dt: f32, world: &mut World) {
+    fn glide(&mut self, index: usize, dt: f32, flight: &mut Flight) {
         self.vel *= (-GLIDE_DRAG * dt).exp();
         if self.vel.length() < REST_SPEED {
             self.vel = Vec2::ZERO;
         }
-        self.travel(index, dt, world);
-        self.keep_in_bounds(index, world);
+        self.travel(index, dt, flight);
+        self.keep_in_bounds(index, flight);
     }
 
-    fn settle(&mut self, index: usize, world: &mut World) {
+    fn settle(&mut self, index: usize, flight: &mut Flight) {
         self.enter(ShellState::Sitting);
         self.overdrive = false;
-        world.events.push(Event::Settled { shell: index });
+        self.heat = 0.0;
+        flight.events.push(Event::Settled { shell: index });
     }
 
-    /// Moves along `vel` for `secs`, bouncing off geometry and, while flying, striking targets.
-    fn travel(&mut self, index: usize, secs: f32, world: &mut World) {
+    /// Moves along `vel` for `secs`, bouncing off geometry and, while flying, striking bodies.
+    fn travel(&mut self, index: usize, secs: f32, flight: &mut Flight) {
         let mut left = secs;
         for _ in 0..8 {
             let delta = self.vel * left;
-            let wall = world.arena.sweep(self.pos, delta, tune::RADIUS);
-            let struck = matches!(self.state, ShellState::Launched | ShellState::Flying)
-                .then(|| self.first_target(delta, world.targets))
+            let live = matches!(self.state, ShellState::Launched | ShellState::Flying);
+            let wall = flight.arena.sweep(self.pos, delta, tune::RADIUS);
+            let body = live
+                .then(|| {
+                    flight
+                        .world
+                        .first_hit(self.pos, delta, tune::RADIUS, &self.touched)
+                })
                 .flatten()
                 .filter(|&(_, hit)| wall.is_none_or(|w| hit.t < w.t));
 
-            if let Some((target, hit)) = struck {
-                self.touched.push(target);
-                // A shattered target is flown through; a survivor deflects the shell.
-                if !self.strike(target, world) {
+            if let Some((uid, hit)) = body {
+                self.touched.push(uid);
+                let mirror = flight
+                    .world
+                    .get(uid)
+                    .is_some_and(|e| e.body.tags.has(Tag::Reflector));
+                // A shattered body is flown through; anything else deflects the shell.
+                if self.strike(index, uid, hit.normal, flight) != Outcome::Destroyed {
                     self.pos = Arena::contact_point(self.pos, delta, hit);
                     self.vel = reflect(self.vel, hit.normal);
                     left *= 1.0 - hit.t;
+                    if mirror {
+                        // A mirror shot costs no bounce.
+                        self.touched.clear();
+                        flight.events.push(Event::Bounced {
+                            shell: index,
+                            pos: self.pos,
+                            speed: self.vel.length(),
+                        });
+                    }
                 }
                 continue;
             }
@@ -224,10 +302,10 @@ impl Shell {
             self.pos = Arena::contact_point(self.pos, delta, hit);
             self.vel = reflect(self.vel, hit.normal);
             left *= 1.0 - hit.t;
-            if matches!(self.state, ShellState::Launched | ShellState::Flying) {
+            if live {
                 self.bounces += 1;
                 self.touched.clear();
-                world.events.push(Event::Bounced {
+                flight.events.push(Event::Bounced {
                     shell: index,
                     pos: self.pos,
                     speed: self.vel.length(),
@@ -236,88 +314,101 @@ impl Shell {
         }
     }
 
-    fn first_target(&self, delta: Vec2, targets: &[Target]) -> Option<(usize, Hit)> {
-        targets
-            .iter()
-            .enumerate()
-            .filter(|(i, t)| t.alive() && !self.touched.contains(i))
-            .filter_map(|(i, t)| {
-                let hit = sweep_circle(self.pos, delta, t.pos, t.radius + tune::RADIUS)?;
-                Some((i, hit))
-            })
-            .min_by(|a, b| a.1.t.total_cmp(&b.1.t))
+    /// Delivers this shell's verbs to a body.
+    fn strike(&self, index: usize, uid: u32, side: Vec2, flight: &mut Flight) -> Outcome {
+        let push = self.vel * self.stats.mass * rules::SHELL_PUSH;
+        self.deliver(index, uid, side, push, flight)
     }
 
-    /// Damages a target; true if it shattered.
-    fn strike(&self, target: usize, world: &mut World) -> bool {
-        let damage = if self.overdrive {
-            SUPERCHARGE_DAMAGE
-        } else {
-            BASE_DAMAGE
+    fn deliver(
+        &self,
+        index: usize,
+        uid: u32,
+        side: Vec2,
+        push: Vec2,
+        flight: &mut Flight,
+    ) -> Outcome {
+        flight.world.apply_force(uid, push);
+        let damage = Damage {
+            amount: self.power(),
+            side,
+            tags: self.stats.tags,
+            cause: Cause::Shell,
         };
-        let victim = &mut world.targets[target];
-        let pos = victim.pos;
-        let shattered = victim.damage(damage);
-        world.events.push(if shattered {
-            Event::TargetDown { target, pos }
-        } else {
-            Event::TargetHit { target, pos }
-        });
-        shattered
+        let outcome = flight.world.apply_damage(uid, damage, flight.events);
+        if self.stats.tags.has(Tag::Conductive) {
+            flight.world.apply_shock(uid, 1.0, flight.events);
+        }
+        flight.events.push(Event::ShellHit { shell: index, uid });
+        outcome
     }
 
     /// Recall: straight at the player's current position, over walls, cutting through
     /// everything on the way.
-    fn home(&mut self, dt: f32, world: &mut World) {
+    fn home(&mut self, index: usize, dt: f32, flight: &mut Flight) {
         let ramp = (self.state_secs / RECALL_RAMP_SECS).min(1.0);
-        let speed =
-            tune::RECALL_START_SPEED + (world.recall_end_speed - tune::RECALL_START_SPEED) * ramp;
-        let offset = world.player_pos - self.pos;
+        let start = tune::RECALL_START_SPEED;
+        let speed = (start + (flight.recall_end_speed - start) * ramp) * flight.speed_scale;
+        let offset = flight.player_pos - self.pos;
         let distance = offset.length();
         let dir = offset.normalize_or_zero();
         let arrived = distance - speed * dt <= player::RADIUS + tune::RADIUS
             || self.state_secs > RECALL_FAILSAFE_SECS;
         let next = if arrived {
-            world.player_pos
+            flight.player_pos
         } else {
-            self.pos + dir * speed * dt
+            self.pos + (dir * speed + self.drift) * dt
         };
+        self.drift = Vec2::ZERO;
 
-        for target in 0..world.targets.len() {
-            let t = &world.targets[target];
-            // Test in the target's frame so a moving target cannot slip between steps.
-            let touched = t.alive()
-                && !self.touched.contains(&target)
-                && segment_touches_circle(
-                    self.pos - t.prev_pos,
-                    next - t.pos,
+        let crossed: Vec<(u32, Vec2, Vec2)> = flight
+            .world
+            .bodies()
+            // Panels are passed over like walls.
+            .filter(|b| b.solid() && b.ends().is_none() && !self.touched.contains(&b.uid))
+            // Test in the body's frame so a moving one cannot slip between steps.
+            .filter(|b| {
+                segment_touches_circle(
+                    self.pos - b.prev_pos,
+                    next - b.pos,
                     Vec2::ZERO,
-                    t.radius + tune::RADIUS,
-                );
-            if touched {
-                self.touched.push(target);
-                self.strike(target, world);
-            }
+                    b.radius + tune::RADIUS,
+                )
+            })
+            .map(|b| {
+                let side = (self.pos - b.pos).normalize_or(-dir);
+                // Knocked aside and dragged along.
+                let away =
+                    (b.pos - closest_on_segment(b.pos, self.pos, next)).normalize_or(dir.perp());
+                let shove = (away + dir * 0.35).normalize_or_zero();
+                (b.uid, side, shove)
+            })
+            .collect();
+        for (uid, side, shove) in crossed {
+            self.touched.push(uid);
+            let push = shove * speed * self.stats.mass * rules::SHELL_PUSH * 0.7;
+            self.deliver(index, uid, side, push, flight);
         }
 
         self.pos = next;
         self.vel = dir * speed;
         if arrived {
             self.overdrive = false;
+            self.heat = 0.0;
             self.enter(ShellState::Caught);
         }
     }
 
     /// No ammo is ever lost: anything outside the floor is put back at rest.
-    fn keep_in_bounds(&mut self, index: usize, world: &mut World) {
+    fn keep_in_bounds(&mut self, index: usize, flight: &mut Flight) {
         let inside = self.pos.is_finite()
-            && crate::collision::point_in_polygon(self.pos, &world.arena.boundary);
+            && crate::collision::point_in_polygon(self.pos, &flight.arena.boundary);
         if !inside {
-            self.pos = world.arena.recover(self.pos, tune::RADIUS);
+            self.pos = flight.arena.recover(self.pos, tune::RADIUS);
             self.prev_pos = self.pos;
             self.vel = Vec2::ZERO;
             self.enter(ShellState::Sitting);
-            world.events.push(Event::Recovered { shell: index });
+            flight.events.push(Event::Recovered { shell: index });
         }
     }
 }
