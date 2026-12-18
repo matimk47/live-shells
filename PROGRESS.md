@@ -5,7 +5,43 @@
 | 0: Bootstrap and audit | Done (2026-12-18) |
 | 1: Core graybox and physics tests | Done (2026-12-18); owner playtested: "works well" |
 | 2: Content registry and core verbs | Done (2026-12-18); owner playtested: "fine" |
-| 3–6 | Not started |
+| 3: Art, shaders and juice | **In progress**; see "Phase 3 handoff" below |
+| 4–6 | Not started |
+
+## Phase 3 handoff
+
+Branch `phase-3`. Keep it unmerged until Phase 3 is complete and the owner has playtested.
+
+Done (checked in one windowed `--demo` screenshot, not playtested):
+- Toon and floor shaders in `src/shading/` (WESL, embedded). Sand ripples, cracks, ponds with
+  foam and caustics. `Tonemapping::None`, so palette colours reach the screen exactly.
+- Palette easing on region change (`src/style.rs`), only unit-tested: there is one region.
+- Bevelled rim blocks, walls, pillars, rubble, boulders, canyon floor, pond pebbles
+  (`src/arena/mod.rs`, `src/mesh.rs`). Upright faces stay on the sim's collision lines.
+- Inverted-hull outlines, soft contact shadows, two shadow cascades at 4096.
+- Ponds are shape data (`water:` in the `.ron`, validated, at most 4). No effect on physics.
+
+Still to do (spec sections 3 and 9):
+- `src/vfx/` is still empty: shell ribbon trails, recall preview as ribbons (still gizmo lines
+  in `src/shells/mod.rs`), particles (dust on hard turns, sparks, debris, muzzle, catch),
+  spring scarf, drifting motes (`environment.motes`), swaying grass (`style.grass` is ready),
+  pond ripple rings (feed `GroundUniform::rings` and `marks.w`), 30–50 ms hitstop on
+  multi-kills and shatters (`Time<Virtual>::set_relative_speed`, counted down with
+  `Time<Real>`) and micro screen shake.
+  `mesh::Brush`, `Style::paint` and `Style::glow` are written for these; remove their
+  `#[allow(dead_code)]` once used.
+- Post: `Hdr` + `Bloom` with a threshold of 1.0, grain and vignette as a `FullscreenMaterial`
+  scheduled after tonemapping.
+- Pixel Mode toggle in the pause overlay: point the 3D camera's `RenderTarget` at a 640×360
+  image with nearest sampling, show it through a `Camera2d` marked `IsDefaultUiCamera` on
+  `RenderLayers::layer(1)`; `input::point` must then query `With<Camera3d>` and scale the cursor.
+- The skater is still the Phase 1 cylinder and sphere. README is not updated.
+
+Known flaws: pond shores and sand cracks show small square notches (try an integer hash or
+gradient noise in `ground.wesl`). The sandbox has not been looked at with the new art.
+
+Art references gathered earlier: chunky faceted rock stacks with light tops and cool shadows;
+tapered trails with a bright core; round dust puffs that grow and break into rings.
 
 ## What works
 

@@ -11,7 +11,8 @@ use sim::tuning::shell as tune;
 use crate::GameContent;
 use crate::entities::rock;
 use crate::session::Session;
-use crate::style::{Style, Tints};
+use crate::shading::Surface;
+use crate::style::{Style, Tints, outline};
 
 /// Visual size is a little generous for reading from a couch.
 const VISUAL_RADIUS: f32 = tune::RADIUS * 1.15;
@@ -30,8 +31,8 @@ struct ShellView {
     /// Size from the shell's mass.
     size: f32,
     /// Ordinary and next-to-fire looks.
-    normal: Handle<StandardMaterial>,
-    bright: Handle<StandardMaterial>,
+    normal: Handle<Surface>,
+    bright: Handle<Surface>,
 }
 
 #[derive(Component)]
@@ -62,7 +63,7 @@ fn match_clip(
     style: Res<Style>,
     mut tints: ResMut<Tints>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<Surface>>,
     views: Query<Entity, Or<(With<ShellView>, With<ContactShadow>)>>,
     mut built: Local<Vec<Arc<str>>>,
 ) {
@@ -117,11 +118,12 @@ fn match_clip(
                     normal: normal.clone(),
                     bright,
                 },
-                Mesh3d(meshes.add(core)),
                 MeshMaterial3d(normal.clone()),
                 Transform::default(),
             ))
             .id();
+        outline(&mut commands, &mut meshes, &style, view, &core);
+        commands.entity(view).insert(Mesh3d(meshes.add(core)));
         if let Some((tilt, radius)) = band {
             let ring = commands
                 .spawn((
@@ -147,11 +149,7 @@ fn animate(
     session: Res<Session>,
     style: Res<Style>,
     mut views: Query<
-        (
-            &mut ShellView,
-            &mut Transform,
-            &mut MeshMaterial3d<StandardMaterial>,
-        ),
+        (&mut ShellView, &mut Transform, &mut MeshMaterial3d<Surface>),
         Without<ContactShadow>,
     >,
     mut shadows: Query<(&ContactShadow, &mut Transform), Without<ShellView>>,

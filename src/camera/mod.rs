@@ -1,6 +1,7 @@
 //! Tilted telephoto camera: fits the clearing to the window, leans towards the aim and eases
 //! out when shells rest near the edges.
 
+use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::prelude::*;
 use sim::framing::{center_offset, required_distance};
 use sim::tuning::camera::{DISTANCE, FOV_Y_DEG, MAX_ZOOM_OUT, PITCH_DEG};
@@ -32,6 +33,8 @@ pub fn plugin(app: &mut App) {
 fn spawn(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
+        // Palette colours reach the screen exactly as the region file names them.
+        Tonemapping::None,
         Projection::from(PerspectiveProjection {
             fov: FOV_Y_DEG.to_radians(),
             ..default()

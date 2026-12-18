@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use super::{Content, EntityDefinition, Obstacle, Tag, Weighted};
+use super::{Content, EntityDefinition, MAX_PONDS, Obstacle, Tag, Weighted};
 use crate::registry::{Reader, Registry};
 
 /// No sane number in a content file is larger; beyond it, motion stops making sense.
@@ -267,6 +267,15 @@ fn shapes(problems: &mut Problems, content: &Content) {
         if !finite(&shape.entrance) || !shape.exits.iter().all(finite) {
             problems.add(&at, "the entrance or an exit is not a usable number");
         }
+        if shape.water.len() > MAX_PONDS {
+            problems.add(&at, format!("more than {MAX_PONDS} ponds"));
+        }
+        for pond in &shape.water {
+            problems.positive(&at, "pond radius", pond.radius);
+            if !finite(&pond.center) {
+                problems.add(&at, "a pond's centre is not a usable number");
+            }
+        }
         for obstacle in &shape.obstacles {
             match obstacle {
                 Obstacle::Pillar { center, radius } => {
@@ -330,6 +339,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::content::Pond;
 
     fn shipped() -> Content {
         Content::load(Path::new(concat!(
@@ -353,6 +363,20 @@ mod tests {
     #[test]
     fn shipped_content_is_valid() {
         assert_eq!(after(|_| {}), Vec::<String>::new());
+    }
+
+    #[test]
+    fn ponds_must_be_real_and_few() {
+        let problems = after(|c| {
+            let dry = Pond {
+                center: (0.0, f32::NAN),
+                radius: -1.0,
+            };
+            c.shapes[0].water = vec![dry; MAX_PONDS + 1];
+        });
+        for needle in ["pond radius", "pond's centre", "ponds"] {
+            assert!(reports(&problems, needle), "{needle}: {problems:?}");
+        }
     }
 
     #[test]

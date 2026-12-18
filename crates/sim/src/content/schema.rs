@@ -115,6 +115,19 @@ pub struct ShapeDefinition {
     pub obstacles: Vec<Obstacle>,
     pub entrance: Point,
     pub exits: Vec<Point>,
+    /// Shallow water painted on the floor. It looks wet and changes nothing.
+    #[serde(default)]
+    pub water: Vec<Pond>,
+}
+
+/// Most ponds a shape may have; the floor shader holds this many.
+pub const MAX_PONDS: usize = 4;
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Pond {
+    pub center: Point,
+    pub radius: f32,
 }
 
 #[derive(Debug, Clone, Deserialize)]

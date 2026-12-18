@@ -4,10 +4,12 @@ mod camera;
 mod diagnostics;
 mod entities;
 mod input;
+mod mesh;
 mod persistence;
 mod player;
 mod sandbox;
 mod session;
+mod shading;
 mod shells;
 mod style;
 mod ui;
@@ -154,6 +156,7 @@ fn main() -> AppExit {
     .insert_resource(session)
     .add_plugins((
         session::plugin,
+        shading::plugin,
         style::plugin,
         input::plugin,
         arena::plugin,

@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use sim::tuning::player as tune;
 
 use crate::session::Session;
+use crate::shading::Surface;
 use crate::style::{Style, Tints};
 
 /// Height of the aim dashes: the level shells fly at and the mouse points at.
@@ -76,7 +77,7 @@ fn studs(
     style: Res<Style>,
     mut tints: ResMut<Tints>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<Surface>>,
     view: Single<Entity, With<PlayerView>>,
     shown: Query<Entity, With<ModStud>>,
     mut built: Local<Vec<Arc<str>>>,

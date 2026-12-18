@@ -8,6 +8,7 @@ pub use models::rock;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use sim::content::Look;
 use sim::entity::{Body, Ink, Mark};
@@ -15,7 +16,8 @@ use sim::game::Event;
 
 use crate::GameContent;
 use crate::session::{Session, SimEvent};
-use crate::style::{Style, Tints};
+use crate::shading::Surface;
+use crate::style::{Style, Tints, outline};
 
 const FLASH_SECS: f32 = 0.1;
 /// How high airborne things float.
@@ -31,7 +33,7 @@ struct BodyView {
     kind: Arc<str>,
     /// The node lifted and tilted above the floor point.
     model: Entity,
-    parts: Vec<(Entity, Handle<StandardMaterial>)>,
+    parts: Vec<(Entity, Handle<Surface>)>,
     flash_left: f32,
     flashing: bool,
     /// Where it was drawn last, for rolling and hopping.
@@ -63,7 +65,7 @@ fn sync(
     style: Res<Style>,
     mut tints: ResMut<Tints>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut materials: ResMut<Assets<Surface>>,
     views: Query<(Entity, &BodyView)>,
     mut layout: Local<Option<u32>>,
 ) {
@@ -120,11 +122,16 @@ fn sync(
             .map(|part| {
                 let id = commands
                     .spawn((
-                        Mesh3d(meshes.add(part.mesh)),
                         MeshMaterial3d(part.material.clone()),
                         part.transform,
+                        Visibility::default(),
                     ))
                     .id();
+                // Ink and glints are details drawn on top of something already outlined.
+                if part.material != style.ink && part.material != style.flash {
+                    outline(&mut commands, &mut meshes, &style, id, &part.mesh);
+                }
+                commands.entity(id).insert(Mesh3d(meshes.add(part.mesh)));
                 commands.entity(model).add_child(id);
                 (id, part.material)
             })
@@ -148,13 +155,14 @@ fn sync(
         if body.airborne {
             let shadow = commands
                 .spawn((
-                    Mesh3d(meshes.add(Circle::new(body.radius * 0.8))),
+                    Mesh3d(meshes.add(Circle::new(body.radius * 1.15))),
                     MeshMaterial3d(style.contact_shadow.clone()),
                     Transform::from_xyz(0.0, 0.02, 0.0)
                         .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
                 ))
                 .id();
             commands.entity(root).add_child(shadow);
+            commands.entity(shadow).insert(NotShadowCaster);
         }
     }
 }
@@ -211,7 +219,7 @@ fn animate(
     mut events: MessageReader<SimEvent>,
     mut views: Query<(&mut BodyView, &mut Transform, &mut Visibility)>,
     mut models: Query<&mut Transform, Without<BodyView>>,
-    mut skins: Query<&mut MeshMaterial3d<StandardMaterial>>,
+    mut skins: Query<&mut MeshMaterial3d<Surface>>,
 ) {
     let struck: HashSet<u32> = events
         .read()
@@ -283,7 +291,7 @@ fn flyers(
     mut pool: Query<
         (
             &mut Mesh3d,
-            &mut MeshMaterial3d<StandardMaterial>,
+            &mut MeshMaterial3d<Surface>,
             &mut Transform,
             &mut Visibility,
         ),

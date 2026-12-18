@@ -18,6 +18,8 @@ pub struct Session {
     pub game: Game,
     /// Index into the loaded regions, for the palette.
     pub region: usize,
+    /// Shallow ponds as centre and radius. Only the view cares.
+    pub water: Vec<(Vec2, f32)>,
     /// Bumped whenever the arena or its contents are replaced, so views rebuild.
     pub layout: u32,
     /// In the practice clearing, which refills once cleared.
@@ -32,6 +34,7 @@ impl Session {
             game.load_shell(slot, catalog, STARTING_SHELL);
         }
         let mut session = Self::around(game);
+        session.water = ponds(shape);
         session.fill(shape, catalog);
         session
     }
@@ -50,6 +53,7 @@ impl Session {
         Self {
             game,
             region: 0,
+            water: Vec::new(),
             layout: 0,
             practice: false,
             refill: Default::default(),
@@ -78,6 +82,7 @@ impl Session {
             game.add_mod(catalog, &kit.id);
         }
         self.game = game;
+        self.water = ponds(shape);
         self.fill(shape, catalog);
         self.layout += 1;
     }
@@ -94,6 +99,14 @@ impl Session {
             self.layout += 1;
         }
     }
+}
+
+fn ponds(shape: &ShapeDefinition) -> Vec<(Vec2, f32)> {
+    shape
+        .water
+        .iter()
+        .map(|pond| (Vec2::new(pond.center.0, pond.center.1), pond.radius))
+        .collect()
 }
 
 /// Player intent gathered from devices since the last simulation step.

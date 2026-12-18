@@ -10,13 +10,14 @@ use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use sim::content::Look;
 
+use crate::shading::Surface;
 use crate::style::Style;
 
 /// What a part is painted with: the body's own colour or one of the shared materials.
 #[derive(Clone)]
 pub struct Part {
     pub mesh: Mesh,
-    pub material: Handle<StandardMaterial>,
+    pub material: Handle<Surface>,
     pub transform: Transform,
 }
 
@@ -27,7 +28,7 @@ pub struct Shape<'a> {
     /// Distinguishes one rock from the next.
     pub seed: u32,
     /// The body's colour.
-    pub main: Handle<StandardMaterial>,
+    pub main: Handle<Surface>,
     pub style: &'a Style,
     /// Half the angle a crab's shield covers.
     pub shield_arc: f32,
@@ -80,16 +81,11 @@ fn flat_disc(radius: f32) -> Mesh {
 struct Parts(Vec<Part>);
 
 impl Parts {
-    fn add(&mut self, mesh: impl Into<Mesh>, material: &Handle<StandardMaterial>, at: Vec3) {
+    fn add(&mut self, mesh: impl Into<Mesh>, material: &Handle<Surface>, at: Vec3) {
         self.turned(mesh, material, Transform::from_translation(at));
     }
 
-    fn turned(
-        &mut self,
-        mesh: impl Into<Mesh>,
-        material: &Handle<StandardMaterial>,
-        transform: Transform,
-    ) {
+    fn turned(&mut self, mesh: impl Into<Mesh>, material: &Handle<Surface>, transform: Transform) {
         self.0.push(Part {
             mesh: mesh.into(),
             material: material.clone(),
@@ -99,13 +95,7 @@ impl Parts {
 }
 
 /// A ring of small stones.
-fn stones(
-    parts: &mut Parts,
-    material: &Handle<StandardMaterial>,
-    ring: f32,
-    count: u32,
-    size: f32,
-) {
+fn stones(parts: &mut Parts, material: &Handle<Surface>, ring: f32, count: u32, size: f32) {
     for i in 0..count {
         let angle = i as f32 / count as f32 * TAU;
         let at = Vec3::new(angle.cos() * ring, size * 0.4, angle.sin() * ring);

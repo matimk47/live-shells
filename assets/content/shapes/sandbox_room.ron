@@ -12,4 +12,5 @@
     ],
     entrance: (0.0, 11.0),
     exits: [],
+    water: [(center: (9.5, 6.5), radius: 2.0)],
 )
