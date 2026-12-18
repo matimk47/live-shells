@@ -4,7 +4,7 @@
 |---|---|
 | 0: Bootstrap and audit | Done (2026-12-18) |
 | 1: Core graybox and physics tests | Done (2026-12-18); owner playtested: "works well" |
-| 2: Content registry and core verbs | Built (2026-12-18); waiting for the owner's playtest |
+| 2: Content registry and core verbs | Done (2026-12-18); owner playtested: "fine" |
 | 3–6 | Not started |
 
 ## What works
@@ -135,3 +135,6 @@ individually, so revisit them if they come up:
   pass rule. It may be too generous.
 - If the sticks ever move the mouse instead, Steam is applying its desktop layout; add the game
   to Steam as a non-Steam game.
+
+Phase 2 was called fine with no changes asked. Not mentioned individually: the Heavy Slug and
+Superheated Bounce tuning, the curved recall preview, the shimmer halo and the practice refill.
