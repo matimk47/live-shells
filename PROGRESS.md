@@ -3,7 +3,7 @@
 | Phase | Status |
 |---|---|
 | 0: Bootstrap and audit | Done (2026-12-18) |
-| 1: Core graybox and physics tests | Done (2026-12-18); feel not yet playtested |
+| 1: Core graybox and physics tests | Done (2026-12-18); owner playtested: "works well" |
 | 2: Content registry and core verbs | Next |
 | 3–6 | Not started |
 
@@ -88,12 +88,14 @@ Chosen during Phase 1, open to change:
   executable lives on the build image, so the fallback matters when launching it directly.
 - Phase 3 shaders should be embedded in the binary, for the same reason.
 
-## Needs a hands-on playtest
+## Playtest notes
 
-- Button, stick and trigger input from the real controller. Only device detection has been
-  observed. If the sticks move the mouse, Steam is applying its desktop layout; add the game
-  to Steam as a non-Steam game. The practice room shows the raw values.
+The owner reported that Phase 1 works well and asked for no changes. These were not mentioned
+individually, so revisit them if they come up:
+
 - Rumble on firing and Perfect Catch.
 - Skating feel, recall speed, aim assist strength (all adjustable in the practice room).
 - Holding full stick towards a returning shell always gives a Perfect Catch through the skate
   pass rule. It may be too generous.
+- If the sticks ever move the mouse instead, Steam is applying its desktop layout; add the game
+  to Steam as a non-Steam game.
