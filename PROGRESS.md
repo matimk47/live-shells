@@ -6,8 +6,34 @@
 | 1: Core graybox and physics tests | Done (2026-12-18); owner playtested: "works well" |
 | 2: Content registry and core verbs | Done (2026-12-18); owner playtested: "fine" |
 | 3: Art, shaders and juice | Done (2026-12-18); owner approved ("Its fine so lets continue") |
-| 4: Procedural audio | **In progress** |
-| 5–6 | Not started |
+| 4: Procedural audio | Done (2026-12-18); owner approved ("These are good") |
+| 5: Seamless world stitching, wardens and persistence | **In progress** |
+| 6 | Not started |
+
+## Phase 4 handoff
+
+Branch `phase-4` (branched from `phase-3` commit `c5a987b`; Phase 3 committed on `phase-3`, unmerged into `main` until requested).
+
+Done:
+- Pure-Rust real-time stereo DSP engine in `src/audio/dsp.rs` (zero external crates, zero audio files):
+  - Per-region pentatonic scale (`region.scale.root_hz` + 5 rising semitones) with a 2.4 s ascending streak progression across hits, destroys and Perfect Catches.
+  - Voices: `Fire` (180 -> 55 Hz sine drop + 15 ms band-passed click, brighter overtone on supercharged shots), `Karplus` (DC-removed Karplus-Strong plucked string/marimba burst for wall bounces and settles, scaled by impact speed), `FmBell` (2-operator FM bell with decaying modulation index for strikes, destroys, catches, Perfect Catches, deflections, recoveries and pickups), `Impact` (layered low-pass noise crunch + resonant body drop + optional shimmer for smashes, blasts, breaks and player hits), `RecallHum` (warm band-passed sweeping swell pitched to returning shell count), `Whoosh` (dash and chasm falls), and `Chord` (soothing pentatonic pad swell on `RoomCleared`).
+  - Adaptive ambient procedural music engine (`src/audio/music.rs`) replacing the static drone:
+    - Two slow, lower-register soundtracks focused on instruments that synthesize warmly in pure Rust: **Sunken Courtyard** (78 BPM, D major / Lydian) and **Amber Dusk** (84 BPM, A minor / Dorian).
+    - Instruments: detuned felt piano (with soft felt-hammer thump and natural partial decay), mellow wooden marimba, shimmering vibraphone, deep cello/sub-bass, dark low-passed chord wash, distant canyon air and deep felt drum pulse inside a large dark temple/hall reverb (28 ms pre-delay) with a gentle 4.8 kHz master warmth rolloff.
+    - Smooth real-time `tension` (`0.0` calm → `0.5` gentle pulse → `1.0` deep driving heartbeat) driven by alive foes, enemy shots, active shells and recent combat events.
+    - Alternates tracks across regions and transposes gently relative to D with the region's scale.
+  - Master bus: deterministic xorshift32 pitch humanization (±2–5%), equal-power stereo panning by arena-relative X, continuous stereo ping-pong canyon echo (`220 ms` L / `330 ms` R with warm low-pass cross-feedback), 32-voice cap with oldest-steal, smoothed gains and `tanh()` soft-clip limiter.
+  - Unit tests covering pentatonic tuning, limiter bounds across cues, canyon echo tail, voice-pool cap, ambient bed range and adaptive tension energy lift.
+- Bevy integration in `src/audio/mod.rs` using `AddAudioSource` + custom `Decodable` (`SynthStream` / `SynthDecoder`, 256-frame pull blocks):
+  - Wired into `src/main.rs`.
+  - Exposes `AudioMix` (`master`, `ambient`, `sfx`) ready for Phase 6 pause menu sliders; ducks gently while paused.
+  - Tracks `session.region` changes to glide ambient chords and retune cues live.
+  - Maps all `SimEvent` cues with a 30 ms per-shell bounce cooldown to prevent corner rattle.
+  - Graceful headless fallback: command queue is bounded to 64 events so hosts without an audio device never leak entities or memory.
+
+Open to verify during playtest:
+- Listen live in fullscreen with headphones/speakers: balance between ambient bed, bounce Karplus pings, recall hum, blast thuds, canyon echo tail and `RoomCleared` chord.
 
 ## Phase 3 handoff
 
