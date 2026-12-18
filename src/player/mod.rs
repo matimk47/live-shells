@@ -60,8 +60,9 @@ fn follow(
     let pos = player.prev_pos.lerp(player.pos, fixed.overstep_fraction());
     transform.translation = Vec3::new(pos.x, 0.0, pos.y);
     transform.look_to(Vec3::new(player.aim.x, 0.0, player.aim.y), Vec3::Y);
-    // Blinks while nothing can hurt.
-    let hidden = player.invuln > 0.0 && (time.elapsed_secs() * 12.0).sin() < -0.3;
+    // Blinks while recovering from a hit; a shimmer shows its own ring instead.
+    let hidden =
+        player.invuln > 0.0 && player.shimmer <= 0.0 && (time.elapsed_secs() * 12.0).sin() < -0.3;
     visibility.set_if_neq(if hidden {
         Visibility::Hidden
     } else {
@@ -133,6 +134,20 @@ fn ground_marks(
             at(dir * (start + 0.35)) + raise,
             faint,
         );
+    }
+
+    // A raised gold halo while a shimmer protects.
+    if game.player.shimmer > 0.0 {
+        for height in [0.5, 1.0] {
+            gizmos.circle(
+                Isometry3d::new(
+                    at(Vec2::ZERO) + Vec3::Y * height,
+                    Quat::from_rotation_x(std::f32::consts::FRAC_PI_2),
+                ),
+                tune::RADIUS + 0.3,
+                Color::srgb(1.0, 0.95, 0.7),
+            );
+        }
     }
 
     // A second ring while a catch's burst of speed lasts.

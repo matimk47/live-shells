@@ -22,6 +22,8 @@ pub struct Player {
     pub cooldown_left: f32,
     /// Seconds during which nothing can hurt.
     pub invuln: f32,
+    /// Seconds left of a collected shimmer's protection.
+    pub shimmer: f32,
     /// Seconds left of a speed pulse.
     pub boost: f32,
     dash_dir: Vec2,
@@ -41,6 +43,7 @@ impl Player {
             dash_left: 0.0,
             cooldown_left: 0.0,
             invuln: 0.0,
+            shimmer: 0.0,
             boost: 0.0,
             dash_dir: Vec2::NEG_Y,
         }
@@ -93,6 +96,7 @@ impl Player {
         self.prev_pos = self.pos;
         self.cooldown_left = (self.cooldown_left - dt).max(0.0);
         self.invuln = (self.invuln - dt).max(0.0);
+        self.shimmer = (self.shimmer - dt).max(0.0);
         self.boost = (self.boost - dt).max(0.0);
         let top = if self.boost > 0.0 {
             tune::MAX_SPEED * rules::BOOST_SPEED
@@ -120,6 +124,11 @@ impl Player {
         if dashing && self.dash_left <= 0.0 {
             // Without this the dash's speed carries on and more than doubles its length.
             self.vel = self.vel.clamp_length_max(top);
+        }
+        // Nothing should ever get here; if something does, the skater must not be lost.
+        if !(self.pos.is_finite() && self.vel.is_finite()) {
+            self.vel = Vec2::ZERO;
+            self.pos = arena.recover(self.prev_pos, tune::RADIUS);
         }
     }
 }

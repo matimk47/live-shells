@@ -3,7 +3,7 @@
 A relaxed, endless top-down shooter for the couch, built in Rust with Bevy. You fire a small
 clip of ricocheting shells and magnetically pull them back through whatever is in the way.
 
-Early development: a graybox with practice targets. See [PROGRESS.md](PROGRESS.md) for what
+Early development: a practice clearing with every shell, mod, hazard and enemy to try. See [PROGRESS.md](PROGRESS.md) for what
 works and [SPEC.md](SPEC.md) for the design.
 
 ## Run
@@ -28,6 +28,22 @@ cargo run -- --windowed    # in a window
 | Practice room | View | F1 |
 
 A dash follows the stick or your drift, so tapping A while standing still only times a catch.
+
+### Practice room
+
+The menu and readout are in the bottom left corner.
+
+| Action | Gamepad | Keyboard |
+|---|---|---|
+| Pick a row | D-pad up and down | Up and down arrows |
+| Change its value | D-pad left and right | Left and right arrows |
+| Spawn, load a shell, fit a mod | LB | T or Enter |
+| Clear the room | X | C |
+| Change clip size | Y | K |
+| Next or previous region | RB, L3 | ], [ |
+| Reload the room | R3 | R |
+
+To see every shell and mod demonstrate itself, set the pedestals row to All.
 
 ## Test
 

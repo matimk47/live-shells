@@ -25,6 +25,8 @@ pub const CAUGHT_SECS: f32 = 0.1;
 const GLIDE_DRAG: f32 = 6.0;
 const REST_SPEED: f32 = 0.25;
 const SUPERCHARGE_SPEED: f32 = 1.35;
+/// Wall bounces beyond a shell's own limit before one wedged in a gap is stopped dead.
+const WEDGED_BOUNCES: u32 = 8;
 /// A supercharged flight hits this many times as hard.
 const OVERDRIVE_DAMAGE: f32 = 2.0;
 
@@ -103,6 +105,12 @@ impl Default for Shell {
     }
 }
 
+/// How fast a recall has ramped up to after `secs`, before any stage slows it.
+pub(crate) fn recall_speed(secs: f32, end_speed: f32) -> f32 {
+    let ramp = (secs / RECALL_RAMP_SECS).min(1.0);
+    tune::RECALL_START_SPEED + (end_speed - tune::RECALL_START_SPEED) * ramp
+}
+
 /// What a shell needs from its surroundings while it moves.
 pub struct Flight<'a> {
     pub arena: &'a Arena,
@@ -163,16 +171,23 @@ impl Shell {
         ) && self.age >= tune::RECALL_LOCKOUT_SECS
     }
 
-    /// Launches from `origin` (the player's centre, which is always open floor) and carries
-    /// the shell out to the muzzle with collision, so it cannot start inside a wall.
-    pub fn fire(&mut self, index: usize, origin: Vec2, dir: Vec2, flight: &mut Flight) {
+    /// Starts a flight at `origin`, the player's centre, which is always open floor. Call
+    /// `leave_muzzle` next; hooks run in between, while the heading is still the one aimed.
+    pub fn launch(
+        &mut self,
+        index: usize,
+        origin: Vec2,
+        dir: Vec2,
+        speed_scale: f32,
+        events: &mut Vec<Event>,
+    ) {
         self.overdrive = self.supercharged;
         self.supercharged = false;
         self.heat = 0.0;
         self.drift = Vec2::ZERO;
         let speed = tune::LAUNCH_SPEED
             * self.stats.speed_scale
-            * flight.speed_scale
+            * speed_scale
             * if self.overdrive {
                 SUPERCHARGE_SPEED
             } else {
@@ -185,11 +200,19 @@ impl Shell {
         self.age = 0.0;
         self.bounces = 0;
         self.touched.clear();
-        flight.events.push(Event::Fired {
+        events.push(Event::Fired {
             shell: index,
             supercharged: self.overdrive,
         });
-        self.travel(index, (player::RADIUS + tune::RADIUS) / speed, flight);
+    }
+
+    /// Carries a launched shell out to the muzzle with collision, so it cannot start inside
+    /// a wall.
+    pub fn leave_muzzle(&mut self, index: usize, flight: &mut Flight) {
+        let speed = self.vel.length();
+        if speed > 0.0 {
+            self.travel(index, (player::RADIUS + tune::RADIUS) / speed, flight);
+        }
     }
 
     pub fn recall(&mut self) {
@@ -280,7 +303,9 @@ impl Shell {
                     .is_some_and(|e| e.body.tags.has(Tag::Reflector));
                 // A shattered body is flown through; anything else deflects the shell.
                 if self.strike(index, uid, hit.normal, flight) != Outcome::Destroyed {
-                    self.pos = Arena::contact_point(self.pos, delta, hit);
+                    let contact = Arena::contact_point(self.pos, delta, hit);
+                    // Easing off the body must not carry the shell into a wall behind it.
+                    self.pos = flight.arena.hold_to_floor(self.pos, contact, tune::RADIUS);
                     self.vel = reflect(self.vel, hit.normal);
                     left *= 1.0 - hit.t;
                     if mirror {
@@ -299,7 +324,8 @@ impl Shell {
                 self.pos += delta;
                 return;
             };
-            self.pos = Arena::contact_point(self.pos, delta, hit);
+            let contact = Arena::contact_point(self.pos, delta, hit);
+            self.pos = flight.arena.hold_to_floor(self.pos, contact, tune::RADIUS);
             self.vel = reflect(self.vel, hit.normal);
             left *= 1.0 - hit.t;
             if live {
@@ -310,6 +336,10 @@ impl Shell {
                     pos: self.pos,
                     speed: self.vel.length(),
                 });
+                if self.bounces >= self.stats.max_bounces + WEDGED_BOUNCES {
+                    self.vel = Vec2::ZERO;
+                    return;
+                }
             }
         }
     }
@@ -335,9 +365,13 @@ impl Shell {
             tags: self.stats.tags,
             cause: Cause::Shell,
         };
-        let outcome = flight.world.apply_damage(uid, damage, flight.events);
+        let mut outcome = flight.world.apply_damage(uid, damage, flight.events);
         if self.stats.tags.has(Tag::Conductive) {
             flight.world.apply_shock(uid, 1.0, flight.events);
+            // What the shock shattered is flown through, like what the blow did.
+            if flight.world.get(uid).is_none_or(|e| !e.body.alive()) {
+                outcome = Outcome::Destroyed;
+            }
         }
         flight.events.push(Event::ShellHit { shell: index, uid });
         outcome
@@ -346,9 +380,7 @@ impl Shell {
     /// Recall: straight at the player's current position, over walls, cutting through
     /// everything on the way.
     fn home(&mut self, index: usize, dt: f32, flight: &mut Flight) {
-        let ramp = (self.state_secs / RECALL_RAMP_SECS).min(1.0);
-        let start = tune::RECALL_START_SPEED;
-        let speed = (start + (flight.recall_end_speed - start) * ramp) * flight.speed_scale;
+        let speed = recall_speed(self.state_secs, flight.recall_end_speed) * flight.speed_scale;
         let offset = flight.player_pos - self.pos;
         let distance = offset.length();
         let dir = offset.normalize_or_zero();

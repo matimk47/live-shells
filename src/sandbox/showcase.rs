@@ -148,6 +148,9 @@ fn draw(showcase: Res<Showcase>, style: Res<Style>, mut gizmos: Gizmos) {
             }
         };
         ring(game.player.pos, 0.1, 0.6, Color::WHITE);
+        if game.player.boost > 0.0 {
+            ring(game.player.pos, 0.1, 1.1, style.recall_color);
+        }
         for body in game.world.bodies() {
             let tint = body.color.map_or(style.telegraph_color, color);
             ring(body.pos, 0.1, body.radius, tint);

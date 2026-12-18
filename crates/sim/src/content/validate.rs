@@ -5,6 +5,11 @@ use std::collections::BTreeSet;
 use super::{Content, EntityDefinition, Obstacle, Tag, Weighted};
 use crate::registry::{Reader, Registry};
 
+/// No sane number in a content file is larger; beyond it, motion stops making sense.
+pub const LARGEST: f32 = 1000.0;
+/// The most of one thing a single spawn may make.
+const LARGEST_CLUSTER: u32 = 16;
+
 /// `#RRGGBB` as three bytes.
 pub fn parse_hex(text: &str) -> Option<[u8; 3]> {
     let digits = text.strip_prefix('#')?;
@@ -91,14 +96,17 @@ impl Problems {
     }
 
     fn positive(&mut self, at: &str, name: &str, value: f32) {
-        if !(value.is_finite() && value > 0.0) {
-            self.add(at, format!("{name} must be above 0, not {value}"));
+        if !(value > 0.0 && value <= LARGEST) {
+            self.add(
+                at,
+                format!("{name} must be above 0 and at most {LARGEST}, not {value}"),
+            );
         }
     }
 
     fn at_least_zero(&mut self, at: &str, name: &str, value: f32) {
-        if !(value.is_finite() && value >= 0.0) {
-            self.add(at, format!("{name} must be 0 or more, not {value}"));
+        if !(0.0..=LARGEST).contains(&value) {
+            self.add(at, format!("{name} must be 0 to {LARGEST}, not {value}"));
         }
     }
 
@@ -236,24 +244,43 @@ fn regions(problems: &mut Problems, content: &Content) {
 }
 
 fn shapes(problems: &mut Problems, content: &Content) {
+    let finite = |&(x, y): &(f32, f32)| x.abs() <= LARGEST && y.abs() <= LARGEST;
     for shape in &content.shapes {
         let at = format!("shape `{}`", shape.id);
-        if shape.boundary.len() < 3 {
+        let outline = &shape.boundary;
+        if outline.len() < 3 {
             problems.add(&at, "the boundary needs at least three points");
+        } else if !outline.iter().all(finite) {
+            problems.add(&at, "the boundary has a point that is not a usable number");
+        } else {
+            // Twice the area, by the shoelace sum.
+            let next = outline.iter().cycle().skip(1);
+            let area: f32 = outline
+                .iter()
+                .zip(next)
+                .map(|(a, b)| a.0 * b.1 - b.0 * a.1)
+                .sum();
+            if area.abs() < 2.0 {
+                problems.add(&at, "the boundary encloses no floor");
+            }
         }
-        if !shape
-            .boundary
-            .iter()
-            .all(|p| p.0.is_finite() && p.1.is_finite())
-        {
-            problems.add(&at, "the boundary has a non-finite point");
+        if !finite(&shape.entrance) || !shape.exits.iter().all(finite) {
+            problems.add(&at, "the entrance or an exit is not a usable number");
         }
         for obstacle in &shape.obstacles {
             match obstacle {
-                Obstacle::Pillar { radius, .. } => problems.positive(&at, "pillar radius", *radius),
+                Obstacle::Pillar { center, radius } => {
+                    problems.positive(&at, "pillar radius", *radius);
+                    if !finite(center) {
+                        problems.add(&at, "a pillar's centre is not a usable number");
+                    }
+                }
                 Obstacle::Wall { points } => {
                     if points.len() < 2 {
                         problems.add(&at, "a wall needs at least two points");
+                    }
+                    if !points.iter().all(finite) {
+                        problems.add(&at, "a wall has a point that is not a usable number");
                     }
                 }
             }
@@ -280,8 +307,8 @@ fn entity(problems: &mut Problems, at: &str, def: &EntityDefinition) {
     problems.at_least_zero(at, "body.drag", def.body.drag);
     problems.at_least_zero(at, "body.length", def.body.length);
     problems.colour(at, "color", def.color.as_deref());
-    if def.cluster == 0 {
-        problems.add(at, "cluster must be at least 1");
+    if !(1..=LARGEST_CLUSTER).contains(&def.cluster) {
+        problems.add(at, format!("cluster must be 1 to {LARGEST_CLUSTER}"));
     }
     let explosive = def.tags.contains(&Tag::Explosive);
     match def.body.blast {

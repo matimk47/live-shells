@@ -196,7 +196,7 @@ fn crab_armour_stops_light_shots_from_the_front_only() {
         1.0,
         "from behind"
     );
-    assert_eq!(shot_at("heavy_slug", Vec2::Y).0, 0.0, "a heavy blow");
+    assert_eq!(shot_at("heavy_slug", Vec2::Y).0, 1.0, "a heavy blow");
 }
 
 #[test]
@@ -512,7 +512,7 @@ fn superheated_bounce_speeds_up_and_sharpens_the_first_bounce_only() {
         for event in step(&mut game, Input::default()) {
             if let Event::Bounced { speed, .. } = event {
                 speeds.push((speed, game.shells[0].vel.length()));
-                assert_eq!(game.shells[0].power(), 1.5);
+                assert_eq!(game.shells[0].power(), 2.0);
             }
         }
     }
@@ -637,7 +637,11 @@ fn every_pedestal_demonstrates_its_item() {
     shows(&c, "superheated_bounce", |g, _| {
         g.shells.iter().any(|s| s.heat > 0.0)
     });
-    shows(&c, "wide_catch", |g, _| g.player.boost > 0.0);
+    let mut caught_perfectly = false;
+    shows(&c, "wide_catch", |g, e| {
+        caught_perfectly |= e.iter().any(|e| matches!(e, Event::PerfectCatch { .. }));
+        caught_perfectly && g.player.boost > 0.0
+    });
     shows(&c, "catch_shockwave", |g, _| {
         has_ring(&g.marks(), Ink::Shimmer)
     });
@@ -724,4 +728,165 @@ fn new_files_need_no_code() {
     assert!(fired.iter().any(|e| matches!(e, Event::Fired { .. })));
     assert!(game.shells[0].vel.length() > shell::LAUNCH_SPEED);
     assert!(game.player.pos.distance(Vec2::new(0.0, 8.0)) < player::RADIUS);
+}
+
+#[test]
+fn cover_stops_enemy_shots_and_the_telegraph_shows_it() {
+    let c = catalog();
+    let mut game = room();
+    game.player.invuln = 0.0;
+    place(&mut game, &c, "stone_sentinel", 0.0, -6.0);
+    place(&mut game, &c, "stone_boulder", 0.0, 2.0);
+    let mut line_end = None;
+    let mut hit = false;
+    for _ in 0..(8.0 * STEP_HZ) as u32 {
+        let events = step(&mut game, Input::default());
+        hit |= events.iter().any(|e| matches!(e, Event::PlayerHit { .. }));
+        for mark in game.marks() {
+            if let Mark::Line {
+                b,
+                ink: Ink::Telegraph,
+                ..
+            } = mark
+            {
+                line_end = Some(b.y);
+            }
+        }
+    }
+    assert!(!hit, "the boulder is in the way");
+    let end = line_end.expect("the sentinel still aims");
+    assert!(
+        end < 1.5,
+        "the line should stop at the boulder, not at {end}"
+    );
+}
+
+#[test]
+fn walkers_go_round_a_chasm_but_a_knock_sends_them_in() {
+    let c = catalog();
+    let mut game = room();
+    place(&mut game, &c, "chasm", 0.0, 0.0);
+    let crab = place(&mut game, &c, "shield_crab", 0.0, -5.0);
+    let bot = place(&mut game, &c, "pebble_bot", 0.5, -6.5);
+    let events = run(&mut game, 10.0);
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Fell { .. })),
+        "they walked in: {events:?}"
+    );
+    for uid in [crab, bot] {
+        let y = body(&game, uid).unwrap().pos.y;
+        assert!(
+            y > 2.0,
+            "should have walked round to the skater, is at y = {y}"
+        );
+    }
+    // Towards the pit from wherever it got to.
+    let towards = -body(&game, crab).unwrap().pos.normalize();
+    game.world.apply_force(crab, towards * 80.0);
+    let events = run(&mut game, 1.0);
+    assert!(events.iter().any(|e| matches!(e, Event::Fell { .. })));
+    assert!(body(&game, crab).is_none());
+}
+
+#[test]
+fn the_preview_lights_over_a_vent_and_bends_with_curved_recall() {
+    let c = catalog();
+    let mut game = room();
+    rest(&mut game, 0, 0.0, -8.0);
+    let line = |game: &Game| game.recall_preview().next().unwrap();
+    assert!(!line(&game).hot);
+    place(&mut game, &c, "thermal_vent", 0.0, 0.0);
+    assert!(
+        line(&game).hot,
+        "recalling through a vent charges the shell"
+    );
+
+    game.add_mod(&c, "curved_recall");
+    game.player.vel = Vec2::X * 10.0;
+    let path = line(&game).path;
+    let widest = path.iter().fold(0.0f32, |w, p| w.max(p.x));
+    assert!(widest > 0.5, "the preview should swing out: {widest}");
+    assert_eq!(path.last(), Some(&game.player.pos));
+}
+
+#[test]
+fn prism_shards_carry_a_superheat() {
+    let c = catalog();
+    let mut game = room();
+    game.load_shell(0, &c, "prism_shell");
+    game.add_mod(&c, "superheated_bounce");
+    fire(&mut game, 1.0, 0.0);
+    for _ in 0..200 {
+        step(&mut game, Input::default());
+        if let Some(shard) = game.world.shards.first() {
+            assert_eq!(shard.damage, 2.0);
+            return;
+        }
+    }
+    panic!("no split");
+}
+
+#[test]
+fn a_beam_slices_shots() {
+    let mut game = room();
+    let mut events = Vec::new();
+    let shot = sim::world::Shot::new(Vec2::new(0.0, 0.0), Vec2::ZERO);
+    game.world.shots.push(shot);
+    game.world
+        .slice_shots(Vec2::new(-3.0, 0.1), Vec2::new(3.0, 0.1), 0.1, &mut events);
+    assert!(game.world.shots.is_empty());
+    assert!(matches!(events[..], [Event::ShotBroken { .. }]));
+}
+
+#[test]
+fn a_refill_keeps_clear_of_the_skater_and_leaves_pickups() {
+    let c = catalog();
+    let shape = c.content.shapes.iter().find(|s| s.id == "wide_basin");
+    let shape = shape.unwrap();
+    // Stand where each foe starts, in turn.
+    for at in [(9.0, -1.0), (-10.0, -6.0), (-3.0, -3.0), (0.0, -9.0)] {
+        let mut game = Game::from_shape(shape);
+        game.player.pos = Vec2::from(at);
+        game.world.pickups.push(sim::world::Pickup {
+            pos: Vec2::new(0.0, 5.0),
+            left: 8.0,
+        });
+        let mut refill = sim::practice::Refill::default();
+        assert!(!refill.step(&mut game, &c, DT, true));
+        let refilled = (0..(4.0 * STEP_HZ) as u32).any(|_| refill.step(&mut game, &c, DT, false));
+        assert!(refilled);
+        assert_eq!(game.world.pickups.len(), 1);
+        for body in game.world.bodies() {
+            let gap = body.pos.distance(game.player.pos);
+            assert!(
+                gap > 4.0,
+                "{} is {gap} from the skater at {at:?}",
+                body.kind
+            );
+        }
+    }
+}
+
+#[test]
+fn falls_and_hits_leave_something_to_see() {
+    let c = catalog();
+    let mut game = room();
+    place(&mut game, &c, "chasm", 0.0, 0.0);
+    let boulder = place(&mut game, &c, "stone_boulder", 0.0, -4.0);
+    game.world.apply_force(boulder, Vec2::Y * 60.0);
+    let fell = (0..200).any(|_| {
+        step(&mut game, Input::default())
+            .iter()
+            .any(|e| matches!(e, Event::Fell { .. }))
+    });
+    assert!(fell && has_ring(&game.marks(), Ink::Shimmer));
+
+    game.player.invuln = 0.0;
+    let near = game.player.pos - Vec2::Y;
+    game.world
+        .shots
+        .push(sim::world::Shot::new(near, Vec2::Y * 10.0));
+    let events = run(&mut game, 0.1);
+    assert!(events.iter().any(|e| matches!(e, Event::PlayerHit { .. })));
+    assert!(has_ring(&game.marks(), Ink::Warning));
 }

@@ -112,6 +112,7 @@ impl Hooks for Tether {
             return;
         }
         let (a, b) = (cast.shell.pos, other.pos);
+        cast.world.slice_shots(a, b, 0.1, cast.events);
         let crossed: Vec<(u32, Vec2)> = cast
             .world
             .bodies()

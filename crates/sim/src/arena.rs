@@ -88,7 +88,8 @@ impl Arena {
             let Some(hit) = self.sweep(pos, delta, radius) else {
                 return pos + delta;
             };
-            pos += delta * hit.t + hit.normal * SKIN;
+            let next = Self::contact_point(pos, delta, hit);
+            pos = self.hold_to_floor(pos, next, radius);
             delta *= 1.0 - hit.t;
             delta -= hit.normal * delta.dot(hit.normal).min(0.0);
             *velocity -= hit.normal * velocity.dot(hit.normal).min(0.0);
@@ -99,6 +100,17 @@ impl Arena {
     /// Position just off a surface after touching it `hit.t` of the way along `delta`.
     pub fn contact_point(from: Vec2, delta: Vec2, hit: Hit) -> Vec2 {
         from + delta * hit.t + hit.normal * SKIN
+    }
+
+    /// `next`, unless that would take a circle off the open floor it is on at `from`. Easing
+    /// off one wall of a very sharp corner can otherwise step into the other, a little
+    /// further every time.
+    pub fn hold_to_floor(&self, from: Vec2, next: Vec2, radius: f32) -> Vec2 {
+        if self.is_free(next, radius) || !self.is_free(from, radius) {
+            next
+        } else {
+            from
+        }
     }
 
     /// Whether a circle lies wholly in open floor.

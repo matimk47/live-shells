@@ -67,6 +67,15 @@ impl Behavior for Chasm {
         }
     }
 
+    /// A lane the skater fits through, so a drop can never seal off a corner.
+    fn clearance(&self) -> f32 {
+        player::RADIUS * 2.0 + 0.2
+    }
+
+    fn drop_radius(&self, body: &Body) -> Option<f32> {
+        Some(body.radius)
+    }
+
     fn marks(&self, body: &Body, out: &mut Vec<Mark>) {
         if self.near {
             out.push(Mark::Ring {
@@ -95,7 +104,8 @@ impl Vent {
         let period = params.positive("period_secs");
         Box::new(Self {
             period,
-            puff: params.within("puff_secs", 0.05, period),
+            // There must be a lull, which is when the shells it has charged are forgotten.
+            puff: params.within("puff_secs", 0.05, (period - 0.1).max(0.05)),
             boost: params.positive("shell_boost"),
             stun: params.positive("stun_secs"),
             clock: 0.0,
@@ -133,6 +143,10 @@ impl Behavior for Vent {
                 fx.stuns.push((other.uid, self.stun));
             }
         }
+    }
+
+    fn stirs_shells(&self) -> bool {
+        true
     }
 
     fn marks(&self, body: &Body, out: &mut Vec<Mark>) {

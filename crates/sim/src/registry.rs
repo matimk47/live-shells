@@ -7,6 +7,7 @@ use std::path::Path;
 use glam::Vec2;
 
 use crate::behaviors::{enemies, hazards, mods, shells};
+use crate::content::validate::LARGEST;
 use crate::content::{
     Content, EntityDefinition, ModDefinition, Params, ShellDefinition, parse_hex, validate,
 };
@@ -34,10 +35,10 @@ impl<'a> Reader<'a> {
     pub fn need(&mut self, name: &'static str) -> f32 {
         self.read.push(name);
         match self.params.get(name) {
-            Some(&value) if value.is_finite() => value,
+            Some(&value) if value.abs() <= LARGEST => value,
             Some(value) => {
                 self.problems
-                    .push(format!("param `{name}` is not finite: {value}"));
+                    .push(format!("param `{name}` is not a usable number: {value}"));
                 1.0
             }
             None => {

@@ -187,8 +187,21 @@ pub struct Seen {
     pub tags: Tags,
     pub pos: Vec2,
     pub radius: f32,
+    /// The two ends, for a panel.
+    pub ends: Option<[Vec2; 2]>,
     pub airborne: bool,
+    pub floor: bool,
     pub foe: bool,
+}
+
+impl Seen {
+    /// First contact of a point moving from `from` by `delta`.
+    pub fn sweep(&self, from: Vec2, delta: Vec2) -> Option<Hit> {
+        match self.ends {
+            Some([a, b]) => sweep_capsule(from, delta, a, b, self.radius),
+            None => sweep_circle(from, delta, self.pos, self.radius),
+        }
+    }
 }
 
 /// What a behaviour can see of a shell.
@@ -216,6 +229,8 @@ pub struct Senses<'a> {
     pub arena: &'a Arena,
     pub others: &'a [Seen],
     pub shells: &'a [Peer],
+    /// Centre and radius of every open drop.
+    pub drops: &'a [(Vec2, f32)],
 }
 
 /// Changes a behaviour asks the world to make after it has had its turn.
@@ -273,6 +288,21 @@ pub trait Behavior: Debug + Send + Sync {
     fn died(&mut self, _body: &Body, _damage: &Damage, _fx: &mut Effects) {}
 
     fn marks(&self, _body: &Body, _out: &mut Vec<Mark>) {}
+
+    /// Extra room to leave between this and any wall when it is placed.
+    fn clearance(&self) -> f32 {
+        0.0
+    }
+
+    /// The radius of the drop this opens in the floor, which walkers steer around.
+    fn drop_radius(&self, _body: &Body) -> Option<f32> {
+        None
+    }
+
+    /// Whether a shell passing over it sets something off, so recall previews light up.
+    fn stirs_shells(&self) -> bool {
+        false
+    }
 }
 
 /// Turns a body's velocity towards `desired`, so knocks and pulls wear off gradually.

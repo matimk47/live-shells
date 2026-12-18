@@ -4,17 +4,25 @@
 |---|---|
 | 0: Bootstrap and audit | Done (2026-12-18) |
 | 1: Core graybox and physics tests | Done (2026-12-18); owner playtested: "works well" |
-| 2: Content registry and core verbs | Next |
+| 2: Content registry and core verbs | Built (2026-12-18); waiting for the owner's playtest |
 | 3–6 | Not started |
 
 ## What works
 
 - Hover-skate movement, dash, aim with gentle assist; gamepad and keyboard/mouse.
 - A 3 or 4 shell orbiting clip: ricochets, settling, recall with preview rays, Perfect Catch.
-- Swept collision against outlines (concave too), angled walls, pillars and dummy targets.
-- Practice dummies, a placeholder pause overlay, and the F1 practice room with live region,
-  tuning, clip and target controls and a device readout.
-- Camera fits the clearing to any window shape, leans with the aim and eases out slightly.
+- Swept collision against outlines (concave too), angled walls, pillars and bodies.
+- Tags and verbs: every hazard and enemy is a body that reacts only to its tags, so any shell
+  works on any of them.
+- Six shells, four frame mods, six hazards and four enemies, all defined in `.ron` files and
+  checked on startup. A new file that reuses a behaviour needs no code.
+- A practice clearing with every hazard and enemy, which refills 3 s after the foes are gone.
+- The F1 practice room: spawn anything, load any shell, fit any mod, watch each item's
+  pedestal demonstration, switch region and adjust tuning.
+- A placeholder pause overlay. Camera fits the clearing to any window shape.
+
+Not there yet: audio (Phase 4), final art (Phase 3), health and shields, wardens and clearing
+generation (Phase 5).
 
 ## Running
 
@@ -25,6 +33,7 @@ cargo run -- --smoke-test               # parse content and simulate play, no wi
 cargo run -- --demo --screenshot /tmp/frame.png   # scripted player, save a frame, exit
 cargo run -- --exit-after 5             # close after N seconds
 cargo test
+FUZZ_RUNS=600 cargo test -p sim --test robustness   # ten times the usual random play
 ```
 
 ## Host audit
@@ -55,9 +64,13 @@ Usage after Phase 1: about 5 GB. When full, run `cargo clean`. To grow it: unmou
 ## Layout
 
 - `crates/sim`: all gameplay logic, window-free. It must not depend on Bevy.
+  - `world.rs`: bodies, shots, shards, blasts and the verbs.
+  - `behaviors/`: what each `behavior_id` does. `registry.rs` is where they are listed.
+  - `pedestal.rs`: the small stages that demonstrate shells and mods.
+  - `practice.rs`: the practice clearing's layout and refill.
 - `src/`: turns devices into `sim::game::Input`, steps the sim at 120 Hz and draws it.
-- `assets/content/`: one example per category, plus the practice room's shape. References are
-  not validated until Phase 2.
+  `entities/` draws bodies; `sandbox/` is the practice room.
+- `assets/content/`: regions, shapes, stamps, shells, mods, hazards, enemies and wardens.
 
 ## Decisions that refine the spec
 
@@ -66,6 +79,7 @@ Agreed with the owner:
 - Holding recall shows the preview rays; releasing recalls. A quick tap still feels immediate.
 - 14–18 m is a clearing's half-width; half-depth stays at 13 m or less so it fits the locked
   camera. The default window is borderless fullscreen.
+- Shapes for new things are modelled from image references.
 
 Chosen during Phase 1, open to change:
 
@@ -73,7 +87,7 @@ Chosen during Phase 1, open to change:
 - Recall is not buffered, unlike fire and dash: a deferred recall would swallow a shot as soon
   as the 0.18 s lockout ended.
 - Shells fire in fixed slot order.
-- A flying shell deflects off a target that survives and passes through one that shatters.
+- A flying shell deflects off a body that survives and passes through one that shatters.
 - After its fourth bounce a shell brakes hard but can still strike until it drops below 5 m/s.
 - Perfect Catch: a tap from 0.17 s before to 0.05 s after arrival, or a skate pass (at least
   85% of top speed, within about 16° of head-on). Taps during a recall that miss lock out
@@ -87,6 +101,28 @@ Chosen during Phase 1, open to change:
 - Content is read from `assets/` beside the executable, else from the source tree. The
   executable lives on the build image, so the fallback matters when launching it directly.
 - Phase 3 shaders should be embedded in the binary, for the same reason.
+
+Chosen during Phase 2, open to change:
+
+- Bouncing off a mirror costs a shell none of its bounces.
+- A "bounce" for Prism, Arc and Superheated means a wall or mirror, not a body.
+- Prism's three shards are the shell itself and two splinters, so no ammo is ever split away.
+- Heavy Slug does 1 damage with a mass of 6, so a crab survives the first hit and is sent
+  flying. It gets through the crab's armour.
+- Superheated Bounce adds a whole point of damage, enough to matter against 2 health.
+- Enemy shots are stopped by anything solid on the floor, and pass under airborne drones.
+  Moving shells, shards and the tether beam break them.
+- Walkers steer round chasms; anything knocked hard enough still goes over.
+- A chasm is placed with a skater-wide lane between it and any wall.
+- The Bell-Drone's "shield-charge" is 2 s of protection until shields exist in Phase 5.
+- The practice clearing refills with nothing closer than 6 m to the skater.
+
+## Open items
+
+- Wardens are loaded and can be spawned, but stand still and cannot be damaged until Phase 5.
+  Their `behavior_id` and params are not validated yet.
+- Stamps are not checked against the spec's 3.2 m minimum gap. The Phase 5 generator needs it.
+- Models are placeholders. Phase 3 owns the art.
 
 ## Playtest notes
 

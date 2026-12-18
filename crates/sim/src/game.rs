@@ -13,7 +13,7 @@ use crate::entity::{Behavior, Body, Mark, Peer, Tags};
 use crate::hooks::{Cast, Hooks};
 use crate::player::Player;
 use crate::registry::Catalog;
-use crate::shell::{Flight, Shell, ShellState};
+use crate::shell::{Flight, Shell, ShellState, recall_speed};
 use crate::tuning::{input as buffer, player, shell, world as rules};
 use crate::world::World;
 
@@ -85,11 +85,11 @@ pub enum Event {
 }
 
 /// The path a recall would cut right now.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct PreviewLine {
-    pub from: Vec2,
-    pub to: Vec2,
-    /// Whether something would be struck on the way.
+    /// From the shell to the skater; straight unless a mod bends recalls.
+    pub path: Vec<Vec2>,
+    /// Whether something would be struck or set off on the way.
     pub hot: bool,
 }
 
@@ -228,7 +228,9 @@ impl Game {
         facing: Vec2,
     ) -> Option<u32> {
         let (mut body, mind) = catalog.entity(id, pos)?;
-        body.pos = self.arena.recover(pos, body.radius);
+        // A panel needs its whole length on the floor, and a drop a lane round it.
+        let room = body.radius + body.half_length + mind.clearance();
+        body.pos = self.arena.recover(pos, room);
         body.prev_pos = body.pos;
         body.facing = facing.normalize_or(Vec2::Y);
         Some(self.world.spawn(body, mind))
@@ -273,7 +275,7 @@ impl Game {
 
     /// Empties the clearing and stands the skater at `pos`, keeping the loadout.
     pub fn reset_play(&mut self, pos: Vec2) {
-        self.world = World::default();
+        self.world.clear();
         self.player = Player::new(pos);
         for shell in &mut self.shells {
             let stats = shell.stats;
@@ -309,23 +311,50 @@ impl Game {
     }
 
     pub fn recall_preview(&self) -> impl Iterator<Item = PreviewLine> + '_ {
+        self.shells.iter().filter(|s| s.can_recall()).map(|s| {
+            let path = self.recall_path(s.pos);
+            let hot = self.world.entities.iter().any(|e| {
+                let body = &e.body;
+                // Recall passes over panels as it does over walls.
+                body.alive()
+                    && body.ends().is_none()
+                    && (!body.floor || e.mind.stirs_shells())
+                    && path
+                        .windows(2)
+                        .any(|leg| body.touches_segment(leg[0], leg[1], shell::RADIUS))
+            });
+            PreviewLine { path, hot }
+        })
+    }
+
+    /// Where a shell resting at `from` would travel if recalled now, supposing the skater
+    /// kept this heading without moving on.
+    fn recall_path(&self, from: Vec2) -> Vec<Vec2> {
+        const DT: f32 = 1.0 / 60.0;
+        const STEPS: u32 = 150;
         let to = self.player.pos;
-        self.shells
-            .iter()
-            .filter(|s| s.can_recall())
-            .map(move |s| PreviewLine {
-                from: s.pos,
-                to,
-                hot: self
-                    .world
-                    .bodies()
-                    // Recall passes over panels as it does over walls.
-                    .any(|b| {
-                        b.solid()
-                            && b.ends().is_none()
-                            && b.touches_segment(s.pos, to, shell::RADIUS)
-                    }),
-            })
+        let drift = |at: Vec2| -> Vec2 {
+            self.mods
+                .iter()
+                .map(|m| m.hooks.recall_drift(at, to, self.player.vel))
+                .sum()
+        };
+        if drift(from) == Vec2::ZERO {
+            return vec![from, to];
+        }
+        let mut path = vec![from];
+        let mut at = from;
+        for step in 1..STEPS {
+            let speed = recall_speed(step as f32 * DT, self.tunables.recall_end_speed)
+                * self.tunables.speed_scale;
+            if at.distance(to) - speed * DT <= player::RADIUS + shell::RADIUS {
+                break;
+            }
+            at += ((to - at).normalize_or_zero() * speed + drift(at)) * DT;
+            path.push(at);
+        }
+        path.push(to);
+        path
     }
 
     /// Everything to be drawn on the floor this frame.
@@ -417,7 +446,8 @@ impl Game {
         self.shells.iter().map(Shell::peer).collect()
     }
 
-    /// Runs one hook for a shell: its own behaviour first, then every mod's.
+    /// Runs one hook for a shell: every mod's first, then its own behaviour, so that sees
+    /// what they changed (a superheat carries into prism shards).
     fn hook(
         &mut self,
         index: usize,
@@ -434,10 +464,10 @@ impl Game {
             arena: &self.arena,
             events,
         };
-        run(self.kits[index].hooks.as_mut(), &mut cast);
         for kit in &mut self.mods {
             run(kit.hooks.as_mut(), &mut cast);
         }
+        run(self.kits[index].hooks.as_mut(), &mut cast);
     }
 
     /// Turns what a shell reported since `start` into hook calls.
@@ -477,18 +507,21 @@ impl Game {
     fn fire(&mut self, index: usize, events: &mut Vec<Event>) {
         let dir = self.shot_direction();
         let start = events.len();
+        let speed_scale = self.tunables.speed_scale;
+        self.shells[index].launch(index, self.player.pos, dir, speed_scale, events);
+        // Hooks hear of the shot before it can bounce, with the skater's motion as it was
+        // when the trigger was pulled.
+        self.hook(index, events, |h, cast| h.on_fire(cast));
         let mut flight = Flight {
             arena: &self.arena,
             world: &mut self.world,
             player_pos: self.player.pos,
             flight_drag: self.tunables.flight_drag,
             recall_end_speed: self.tunables.recall_end_speed,
-            speed_scale: self.tunables.speed_scale,
+            speed_scale,
             events,
         };
-        self.shells[index].fire(index, self.player.pos, dir, &mut flight);
-        // Hooks see the skater's motion as it was when the trigger was pulled.
-        self.hook(index, events, |h, cast| h.on_fire(cast));
+        self.shells[index].leave_muzzle(index, &mut flight);
         self.dispatch(index, start, events);
         self.player.vel -= dir * RECOIL_SPEED;
         self.next = (index + 1) % self.shells.len();

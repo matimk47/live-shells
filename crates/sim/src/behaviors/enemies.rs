@@ -15,6 +15,28 @@ const SENTINEL_LOCK_SECS: f32 = 0.25;
 /// Pebble-bots this close count as one herd.
 const HERD_RANGE: f32 = 6.0;
 const HERD_SPACING: f32 = 1.1;
+/// Walkers start to turn away this far outside a drop's rim.
+const DROP_BERTH: f32 = 0.8;
+
+/// Bends a walker's chosen velocity round any drop ahead. Only its own legs are steered: a
+/// knock still carries it over the edge.
+fn around_drops(drops: &[(Vec2, f32)], pos: Vec2, wish: Vec2) -> Vec2 {
+    drops.iter().fold(wish, |wish, &(center, radius)| {
+        let offset = pos - center;
+        let out = offset.normalize_or(Vec2::Y);
+        let inwards = -wish.dot(out);
+        if offset.length() >= radius + DROP_BERTH || inwards <= 0.0 {
+            return wish;
+        }
+        // Walk round the rim rather than stop dead against it.
+        let side = if out.perp().dot(wish) < 0.0 {
+            -out.perp()
+        } else {
+            out.perp()
+        };
+        (wish + (out + side) * inwards).clamp_length_max(wish.length())
+    })
+}
 
 /// Stands still or sways, and reforms after being broken.
 #[derive(Debug)]
@@ -68,28 +90,35 @@ impl Sentinel {
 impl Behavior for Sentinel {
     fn step(&mut self, body: &mut Body, senses: &Senses, fx: &mut Effects) {
         let towards = senses.player_pos - body.pos;
-        let Some(left) = self.aiming else {
+        if self.aiming.is_none() {
             self.wait -= senses.dt;
-            if self.wait <= 0.0
-                && towards.length() <= SENTINEL_RANGE
-                && senses.arena.line_clear(body.pos, senses.player_pos)
+            if self.wait > 0.0
+                || towards.length() > SENTINEL_RANGE
+                || !senses.arena.line_clear(body.pos, senses.player_pos)
             {
-                self.aiming = Some(self.telegraph);
-                body.facing = towards.normalize_or(body.facing);
+                return;
             }
-            return;
-        };
-        let left = left - senses.dt;
+            body.facing = towards.normalize_or(body.facing);
+        }
+        let left = self.aiming.map_or(self.telegraph, |left| left - senses.dt);
         if left > SENTINEL_LOCK_SECS {
             body.facing = towards.normalize_or(body.facing);
         }
         let muzzle = body.pos + body.facing * (body.radius + 0.3);
         let reach = body.facing * 40.0;
+        // The line ends where the shot would, so cover can be seen to work.
+        let cover = senses
+            .others
+            .iter()
+            .filter(|o| o.uid != body.uid && !o.floor && !o.airborne)
+            .filter_map(|o| o.sweep(muzzle, reach));
         let end = senses
             .arena
             .sweep(muzzle, reach, 0.0)
-            .map_or(muzzle + reach, |hit| muzzle + reach * hit.t);
-        self.line = (muzzle, end);
+            .into_iter()
+            .chain(cover)
+            .fold(1.0f32, |end, hit| end.min(hit.t));
+        self.line = (muzzle, muzzle + reach * end);
         if left <= 0.0 {
             fx.shots
                 .push(Shot::new(muzzle, body.facing * self.shot_speed));
@@ -144,12 +173,13 @@ impl Behavior for ShieldCrab {
             .angle_to(towards.normalize_or(body.facing))
             .clamp(-most, most);
         body.facing = Vec2::from_angle(turn).rotate(body.facing).normalize();
-        let desired = if towards.length() > body.radius + 0.5 {
+        let wish = if towards.length() > body.radius + 0.5 {
             body.facing * self.speed
         } else {
             Vec2::ZERO
         };
-        steer(body, desired, 6.0, senses.dt);
+        let wish = around_drops(senses.drops, body.pos, wish);
+        steer(body, wish, 6.0, senses.dt);
     }
 
     /// Light blows on the front glance off. Heavy things, blasts and crushing get through.
@@ -243,8 +273,9 @@ impl Behavior for PebbleBot {
             Vec2::ZERO
         };
         let chase = (senses.player_pos - body.pos).normalize_or_zero();
-        let desired = (chase + together + apart).clamp_length_max(1.0) * self.speed;
-        steer(body, desired, 5.0, senses.dt);
+        let wish = (chase + together + apart).clamp_length_max(1.0) * self.speed;
+        let wish = around_drops(senses.drops, body.pos, wish);
+        steer(body, wish, 5.0, senses.dt);
         body.facing = chase;
     }
 }

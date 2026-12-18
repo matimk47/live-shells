@@ -132,6 +132,15 @@ impl World {
         self.last_uid
     }
 
+    /// Empties the clearing. Ids are never used again, as shells and wires remember the
+    /// ones they have struck.
+    pub fn clear(&mut self) {
+        *self = Self {
+            last_uid: self.last_uid,
+            ..Self::default()
+        };
+    }
+
     pub fn get(&self, uid: u32) -> Option<&Entity> {
         self.entities.iter().find(|e| e.body.uid == uid)
     }
@@ -244,51 +253,77 @@ impl World {
 
     /// Stuns and hurts anything `conductive`, arcing on to conductive neighbours.
     pub fn apply_shock(&mut self, uid: u32, power: f32, events: &mut Vec<Event>) {
-        let Some(e) = self.get_mut(uid) else {
+        if !self.charge(uid) {
             return;
+        }
+        // Spread a ring at a time, so each body takes the shortest route's strength however
+        // the bodies happen to be ordered.
+        let mut ring = vec![uid];
+        let mut power = power;
+        while !ring.is_empty() {
+            let onward = power * tune::SHOCK_FALLOFF;
+            let mut next = Vec::new();
+            for uid in ring {
+                let Some(e) = self.get_mut(uid) else {
+                    continue;
+                };
+                e.body.stun = e.body.stun.max(tune::SHOCK_STUN_SECS * power);
+                let from = e.body.pos;
+                // Neighbours are found first, as the damage may destroy this body.
+                if onward >= tune::SHOCK_MIN_POWER {
+                    let near: Vec<(u32, Vec2)> = self
+                        .bodies()
+                        .filter(|b| b.pos.distance(from) <= tune::SHOCK_RANGE)
+                        .map(|b| (b.uid, b.pos))
+                        .collect();
+                    for (other, at) in near {
+                        if self.charge(other) {
+                            let mark = Mark::Line {
+                                a: from,
+                                b: at,
+                                ink: Ink::Wire,
+                            };
+                            self.flashes.push(Flash::new(mark, 0.2));
+                            next.push(other);
+                        }
+                    }
+                }
+                let damage = Damage {
+                    amount: power,
+                    side: Vec2::ZERO,
+                    tags: Tags::of(&[Tag::Conductive]),
+                    cause: Cause::Shock,
+                };
+                self.apply_damage(uid, damage, events);
+            }
+            ring = next;
+            power = onward;
+        }
+    }
+
+    /// Marks a conductive body as carrying a shock, unless it already is.
+    fn charge(&mut self, uid: u32) -> bool {
+        let Some(e) = self.get_mut(uid) else {
+            return false;
         };
         let body = &mut e.body;
         if !body.tags.has(Tag::Conductive) || body.shock_cooldown > 0.0 {
-            return;
+            return false;
         }
         body.shock_cooldown = tune::SHOCK_COOLDOWN_SECS;
-        body.stun = body.stun.max(tune::SHOCK_STUN_SECS * power);
-        let from = body.pos;
-        self.apply_damage(
-            uid,
-            Damage {
-                amount: power,
-                side: Vec2::ZERO,
-                tags: Tags::of(&[Tag::Conductive]),
-                cause: Cause::Shock,
-            },
-            events,
-        );
-        let next = power * tune::SHOCK_FALLOFF;
-        if next < tune::SHOCK_MIN_POWER {
-            return;
-        }
-        let neighbours: Vec<(u32, Vec2)> = self
-            .bodies()
-            .filter(|b| {
-                b.uid != uid
-                    && b.tags.has(Tag::Conductive)
-                    && b.shock_cooldown <= 0.0
-                    && b.pos.distance(from) <= tune::SHOCK_RANGE
-            })
-            .map(|b| (b.uid, b.pos))
-            .collect();
-        for (other, at) in neighbours {
-            self.flashes.push(Flash::new(
-                Mark::Line {
-                    a: from,
-                    b: at,
-                    ink: Ink::Wire,
-                },
-                0.2,
-            ));
-            self.apply_shock(other, next, events);
-        }
+        true
+    }
+
+    /// Breaks shots lying across a beam or a splinter's path.
+    pub fn slice_shots(&mut self, a: Vec2, b: Vec2, reach: f32, events: &mut Vec<Event>) {
+        self.shots.retain(|shot| {
+            let sliced =
+                segments_distance(a, b, shot.prev_pos, shot.pos) <= reach + tune::SHOT_RADIUS;
+            if sliced {
+                events.push(Event::ShotBroken { pos: shot.pos });
+            }
+            !sliced
+        });
     }
 
     /// The first solid body a moving circle reaches, skipping those listed.
@@ -340,6 +375,7 @@ impl World {
         shells: &mut [Shell],
         events: &mut Vec<Event>,
     ) {
+        let start = events.len();
         let fx = self.think(dt, time, arena, player, shells);
         self.apply_effects(fx, arena, player, shells, events);
         self.move_bodies(dt, arena);
@@ -348,6 +384,18 @@ impl World {
         self.step_shots(dt, arena, player, shells, events);
         self.step_shards(dt, arena, events);
         self.step_impacts(dt, player, shells, events);
+        if events[start..]
+            .iter()
+            .any(|e| matches!(e, Event::PlayerHit { .. }))
+        {
+            // Tells a hit apart from a shimmer at a glance.
+            let mark = Mark::Ring {
+                center: player.pos,
+                radius: player_tune::RADIUS * 2.2,
+                ink: Ink::Warning,
+            };
+            self.flashes.push(Flash::new(mark, 0.35));
+        }
         self.flashes.retain_mut(|f| {
             f.left -= dt;
             f.left > 0.0
@@ -356,6 +404,7 @@ impl World {
             p.left -= dt;
             let taken = p.pos.distance(player.pos) <= player_tune::RADIUS + tune::PICKUP_RADIUS;
             if taken {
+                player.shimmer = tune::SHIMMER_SECS;
                 player.invuln = player.invuln.max(tune::SHIMMER_SECS);
                 events.push(Event::Collected { pos: p.pos });
             }
@@ -385,9 +434,17 @@ impl World {
                 tags: b.tags,
                 pos: b.pos,
                 radius: b.radius,
+                ends: b.ends(),
                 airborne: b.airborne,
+                floor: b.floor,
                 foe: b.foe,
             })
+            .collect();
+        let drops: Vec<(Vec2, f32)> = self
+            .entities
+            .iter()
+            .filter(|e| e.body.alive())
+            .filter_map(|e| Some((e.body.pos, e.mind.drop_radius(&e.body)?)))
             .collect();
         let peers: Vec<Peer> = shells.iter().map(Shell::peer).collect();
         let senses = Senses {
@@ -398,6 +455,7 @@ impl World {
             arena,
             others: &others,
             shells: &peers,
+            drops: &drops,
         };
         let mut fx = Effects::default();
         for e in &mut self.entities {
@@ -443,7 +501,17 @@ impl World {
                 && e.body.alive()
             {
                 e.body.dead = true;
-                events.push(Event::Fell { pos: e.body.pos });
+                let (center, size) = (e.body.pos, e.body.radius);
+                events.push(Event::Fell { pos: center });
+                // Two rings where it went over, so it does not just vanish.
+                for grow in [1.0, 1.8] {
+                    let mark = Mark::Ring {
+                        center,
+                        radius: size * grow,
+                        ink: Ink::Shimmer,
+                    };
+                    self.flashes.push(Flash::new(mark, 0.35));
+                }
             }
         }
         for (index, factor) in fx.boosts.drain(..) {
@@ -479,7 +547,8 @@ impl World {
             let delta = body.vel * dt;
             match arena.sweep(body.pos, delta, body.radius) {
                 Some(hit) => {
-                    body.pos = Arena::contact_point(body.pos, delta, hit);
+                    let contact = Arena::contact_point(body.pos, delta, hit);
+                    body.pos = arena.hold_to_floor(body.pos, contact, body.radius);
                     bounces.push((body.uid, hit.normal));
                 }
                 None => body.pos += delta,
@@ -621,7 +690,16 @@ impl World {
                 shot.pos = Arena::contact_point(shot.pos, delta, hit);
                 shot.vel = reflect(shot.vel, hit.normal);
                 shot.friendly = true;
-            } else if arena.sweep(shot.pos, delta, tune::SHOT_RADIUS).is_some() {
+            } else if arena.sweep(shot.pos, delta, tune::SHOT_RADIUS).is_some()
+                // Cover works: anything solid standing on the floor stops a shot. A turned
+                // shot is left to strike foes below.
+                || self.bodies().any(|b| {
+                    b.solid()
+                        && !b.airborne
+                        && !(shot.friendly && b.foe)
+                        && b.sweep(shot.pos, delta, tune::SHOT_RADIUS).is_some()
+                })
+            {
                 return false;
             } else {
                 shot.pos += delta;
@@ -695,6 +773,7 @@ impl World {
             } else {
                 shard.pos += delta;
             }
+            self.slice_shots(shard.prev_pos, shard.pos, tune::SHARD_RADIUS, events);
             shard.left > 0.0
         });
         self.shards.append(&mut shards);

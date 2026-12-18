@@ -204,7 +204,7 @@ fn animate(
         transform.scale = Vec3::splat(scale * view.size);
         placed[view.index] = position;
 
-        material.0 = if shell.supercharged || shell.overdrive {
+        material.0 = if shell.supercharged || shell.overdrive || shell.heat > 0.0 {
             style.gold.clone()
         } else if matches!(shell.state, ShellState::Recalling) {
             style.recall.clone()
@@ -236,13 +236,16 @@ fn preview(
         .player
         .prev_pos
         .lerp(game.player.pos, fixed.overstep_fraction());
-    for line in game.recall_preview() {
-        let from = Vec3::new(line.from.x, 0.06, line.from.y);
-        let to = Vec3::new(player.x, 0.06, player.y);
+    for mut line in game.recall_preview() {
+        // The far end follows the skater smoothly between steps.
+        if let Some(end) = line.path.last_mut() {
+            *end = player;
+        }
+        let points = line.path.into_iter().map(|p| Vec3::new(p.x, 0.06, p.y));
         if line.hot {
-            hot.line(from, to, style.recall_color);
+            hot.linestrip(points, style.recall_color);
         } else {
-            gizmos.line(from, to, style.recall_color.with_alpha(0.65));
+            gizmos.linestrip(points, style.recall_color.with_alpha(0.65));
         }
     }
 }

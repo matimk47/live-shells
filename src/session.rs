@@ -13,9 +13,6 @@ pub const SANDBOX_SHAPE: &str = "sandbox_room";
 /// What every slot holds at the start.
 const STARTING_SHELL: &str = "kinetic_standard";
 
-/// How long a cleared practice clearing stays empty before it refills.
-const REFILL_SECS: f32 = 3.0;
-
 #[derive(Resource)]
 pub struct Session {
     pub game: Game,
@@ -25,7 +22,7 @@ pub struct Session {
     pub layout: u32,
     /// In the practice clearing, which refills once cleared.
     practice: bool,
-    refill_in: Option<f32>,
+    refill: practice::Refill,
 }
 
 impl Session {
@@ -55,13 +52,13 @@ impl Session {
             region: 0,
             layout: 0,
             practice: false,
-            refill_in: None,
+            refill: Default::default(),
         }
     }
 
     fn fill(&mut self, shape: &ShapeDefinition, catalog: &Catalog) {
         self.practice = shape.id != SANDBOX_SHAPE;
-        self.refill_in = None;
+        self.refill = Default::default();
         if self.practice {
             practice::lay_out(&mut self.game, catalog);
         } else {
@@ -87,24 +84,15 @@ impl Session {
 
     /// Removes everything from the clearing.
     pub fn clear(&mut self) {
-        self.game.world = Default::default();
-        self.refill_in = None;
+        self.game.world.clear();
+        self.refill = Default::default();
         self.layout += 1;
     }
 
     fn refill(&mut self, dt: f32, cleared: bool, catalog: &Catalog) {
-        if cleared && self.practice {
-            self.refill_in = Some(REFILL_SECS);
+        if self.practice && self.refill.step(&mut self.game, catalog, dt, cleared) {
+            self.layout += 1;
         }
-        let Some(left) = self.refill_in else {
-            return;
-        };
-        if left > dt {
-            self.refill_in = Some(left - dt);
-            return;
-        }
-        self.clear();
-        practice::lay_out(&mut self.game, catalog);
     }
 }
 

@@ -3,5 +3,5 @@
     name: "Superheated Bounce",
     behavior_id: "superheated_bounce",
     color: Some("#FF5A36"),
-    params: {"speed_boost": 1.25, "damage_bonus": 0.5},
+    params: {"speed_boost": 1.25, "damage_bonus": 1.0},
 )

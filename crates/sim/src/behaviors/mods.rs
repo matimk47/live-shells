@@ -29,11 +29,15 @@ impl CurvedRecall {
 
 impl Hooks for CurvedRecall {
     fn on_recall_tick(&mut self, cast: &mut Cast, _dt: f32) {
-        let towards = cast.player.pos - cast.shell.pos;
+        cast.shell.drift = self.recall_drift(cast.shell.pos, cast.player.pos, cast.player.vel);
+    }
+
+    fn recall_drift(&self, shell: Vec2, player: Vec2, player_vel: Vec2) -> Vec2 {
+        let towards = player - shell;
         let along = towards.normalize_or_zero();
-        let sideways = cast.player.vel - along * cast.player.vel.dot(along);
+        let sideways = player_vel - along * player_vel.dot(along);
         // The swing fades out close in, so the shell still arrives.
-        cast.shell.drift = sideways * self.curve * (towards.length() / 6.0).min(1.0);
+        sideways * self.curve * (towards.length() / 6.0).min(1.0)
     }
 
     fn demo_behavior(&self, stage: &mut Stage) -> Input {
@@ -116,7 +120,14 @@ impl Hooks for WideCatch {
             stage.set(Vec2::new(-2.5, 2.5));
         }
         let mut input = stage.script(&[(0.3, Vec2::new(0.3, -1.0))], &[1.7]);
-        if stage.between(2.1, 2.7) {
+        // Tap as the shell closes in, which is the Perfect Catch.
+        let me = stage.game.player.pos;
+        input.dash = stage
+            .game
+            .shells
+            .iter()
+            .any(|s| s.state == ShellState::Recalling && s.pos.distance(me) < 3.0);
+        if stage.between(2.2, 2.8) {
             input.move_dir = Vec2::X;
         }
         input

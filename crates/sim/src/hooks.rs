@@ -4,6 +4,8 @@
 
 use std::fmt::Debug;
 
+use glam::Vec2;
+
 use crate::arena::Arena;
 use crate::entity::{Mark, Peer};
 use crate::game::{Event, Input};
@@ -31,6 +33,10 @@ pub trait Hooks: Debug + Send + Sync {
     fn on_settle(&mut self, _cast: &mut Cast) {}
     fn on_recall_start(&mut self, _cast: &mut Cast) {}
     fn on_recall_tick(&mut self, _cast: &mut Cast, _dt: f32) {}
+    /// Sideways velocity a recall picks up at `shell`, which the preview also follows.
+    fn recall_drift(&self, _shell: Vec2, _player: Vec2, _player_vel: Vec2) -> Vec2 {
+        Vec2::ZERO
+    }
     fn on_catch(&mut self, _cast: &mut Cast, _perfect: bool) {}
     fn on_tick(&mut self, _cast: &mut Cast, _dt: f32) {}
     fn on_room_clear(&mut self, _player: &mut Player, _world: &mut World) {}
