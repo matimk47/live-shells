@@ -163,6 +163,7 @@ fn main() -> AppExit {
         entities::plugin,
         player::plugin,
         shells::plugin,
+        vfx::plugin,
         camera::plugin,
         ui::plugin,
         sandbox::plugin,

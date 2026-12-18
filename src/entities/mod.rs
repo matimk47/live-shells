@@ -17,7 +17,7 @@ use sim::game::Event;
 use crate::GameContent;
 use crate::session::{Session, SimEvent};
 use crate::shading::Surface;
-use crate::style::{Style, Tints, outline};
+use crate::style::{Style, Tints};
 
 const FLASH_SECS: f32 = 0.1;
 /// How high airborne things float.
@@ -122,16 +122,12 @@ fn sync(
             .map(|part| {
                 let id = commands
                     .spawn((
+                        Mesh3d(meshes.add(part.mesh)),
                         MeshMaterial3d(part.material.clone()),
                         part.transform,
                         Visibility::default(),
                     ))
                     .id();
-                // Ink and glints are details drawn on top of something already outlined.
-                if part.material != style.ink && part.material != style.flash {
-                    outline(&mut commands, &mut meshes, &style, id, &part.mesh);
-                }
-                commands.entity(id).insert(Mesh3d(meshes.add(part.mesh)));
                 commands.entity(model).add_child(id);
                 (id, part.material)
             })

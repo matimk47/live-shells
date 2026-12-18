@@ -3,8 +3,7 @@
 A relaxed, endless top-down shooter for the couch, built in Rust with Bevy. You fire a small
 clip of ricocheting shells and magnetically pull them back through whatever is in the way.
 
-Early development: a practice clearing with every shell, mod, hazard and enemy to try. See [PROGRESS.md](PROGRESS.md) for what
-works and [SPEC.md](SPEC.md) for the design.
+Early development: a sunlit architectural practice clearing with every shell, mod, hazard and enemy to try, rendered with procedural PBR shaders, ribbons, particles, hitstop, shake and an optional 640×360 Pixel Mode. See [PROGRESS.md](PROGRESS.md) for what works and [SPEC.md](SPEC.md) for the design.
 
 ## Run
 
@@ -24,7 +23,7 @@ cargo run -- --windowed    # in a window
 | Fire | RT | Left click |
 | Recall (hold to preview, release to pull) | LT | Right click |
 | Dash, and Perfect Catch tap | A | Space |
-| Pause (then View / Q to quit) | Start | Esc |
+| Pause (then Y / P for Pixel Mode, View / Q to quit) | Start | Esc |
 | Practice room | View | F1 |
 
 A dash follows the stick or your drift, so tapping A while standing still only times a catch.

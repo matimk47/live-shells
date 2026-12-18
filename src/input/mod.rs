@@ -10,6 +10,7 @@ use sim::aim::radial_deadzone;
 use sim::game::Event;
 use sim::tuning::input::STICK_DEADZONE;
 
+use crate::camera::PixelMode;
 use crate::session::{Intent, Session, SimEvent};
 
 /// Height of the plane the mouse points at, matching the shells' hover.
@@ -72,20 +73,27 @@ fn follow_pad(pads: Query<(Entity, &Gamepad)>, mut active: ResMut<ActivePad>) {
 /// Projects the cursor onto the ground; moving it hands aim to the mouse.
 fn point(
     window: Query<&Window, With<PrimaryWindow>>,
-    camera: Query<(&Camera, &GlobalTransform)>,
+    camera: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
+    pixel_mode: Res<PixelMode>,
     mut pointer: ResMut<Pointer>,
     mut source: ResMut<AimSource>,
     mut last: Local<Option<Vec2>>,
 ) {
-    let Some(cursor) = window.single().ok().and_then(Window::cursor_position) else {
+    let Ok(win) = window.single() else {
+        return;
+    };
+    let Some(cursor) = win.cursor_position() else {
         return;
     };
     if last.is_some_and(|previous| previous != cursor) {
         source.set_if_neq(AimSource::Mouse);
     }
     *last = Some(cursor);
+    let Some(mapped) = pixel_mode.map_cursor(cursor, Vec2::new(win.width(), win.height())) else {
+        return;
+    };
     pointer.0 = camera.single().ok().and_then(|(camera, transform)| {
-        let ray = camera.viewport_to_world(transform, cursor).ok()?;
+        let ray = camera.viewport_to_world(transform, mapped).ok()?;
         let hit = ray.plane_intersection_point(
             Vec3::new(0.0, AIM_HEIGHT, 0.0),
             InfinitePlane3d::new(Vec3::Y),

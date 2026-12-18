@@ -12,7 +12,7 @@ use crate::GameContent;
 use crate::entities::rock;
 use crate::session::Session;
 use crate::shading::Surface;
-use crate::style::{Style, Tints, outline};
+use crate::style::{Style, Tints};
 
 /// Visual size is a little generous for reading from a couch.
 const VISUAL_RADIUS: f32 = tune::RADIUS * 1.15;
@@ -40,20 +40,14 @@ struct ContactShadow {
     index: usize,
 }
 
-/// Preview rays that cross something are drawn heavier.
-#[derive(Default, Reflect, GizmoConfigGroup)]
-struct HotLines;
-
 pub fn plugin(app: &mut App) {
-    app.init_gizmo_group::<HotLines>()
-        .add_systems(Startup, configure_lines)
-        .add_systems(Update, (match_clip, animate, preview).chain());
+    app.add_systems(Startup, configure_lines)
+        .add_systems(Update, (match_clip, animate).chain());
 }
 
 fn configure_lines(mut store: ResMut<GizmoConfigStore>) {
     // Hairlines vanish from couch distance on a high-resolution screen.
     store.config_mut::<DefaultGizmoConfigGroup>().0.line.width = 3.0;
-    store.config_mut::<HotLines>().0.line.width = 7.0;
 }
 
 fn match_clip(
@@ -118,12 +112,21 @@ fn match_clip(
                     normal: normal.clone(),
                     bright,
                 },
+                Mesh3d(meshes.add(core)),
                 MeshMaterial3d(normal.clone()),
                 Transform::default(),
             ))
             .id();
-        outline(&mut commands, &mut meshes, &style, view, &core);
-        commands.entity(view).insert(Mesh3d(meshes.add(core)));
+        // Sleek fine brass collar around every precision shell.
+        if behavior != "tether" && behavior != "vortex" {
+            let collar = commands
+                .spawn((
+                    Mesh3d(meshes.add(Torus::new(VISUAL_RADIUS * 0.96, VISUAL_RADIUS * 1.07))),
+                    MeshMaterial3d(style.brass.clone()),
+                ))
+                .id();
+            commands.entity(view).add_child(collar);
+        }
         if let Some((tilt, radius)) = band {
             let ring = commands
                 .spawn((
@@ -215,35 +218,6 @@ fn animate(
     for (shadow, mut transform) in &mut shadows {
         if let Some(position) = placed.get(shadow.index) {
             transform.translation = Vec3::new(position.x, 0.02, position.y);
-        }
-    }
-}
-
-fn preview(
-    fixed: Res<Time<Fixed>>,
-    session: Res<Session>,
-    style: Res<Style>,
-    mut gizmos: Gizmos,
-    mut hot: Gizmos<HotLines>,
-) {
-    let game = &session.game;
-    if !game.recall_held {
-        return;
-    }
-    let player = game
-        .player
-        .prev_pos
-        .lerp(game.player.pos, fixed.overstep_fraction());
-    for mut line in game.recall_preview() {
-        // The far end follows the skater smoothly between steps.
-        if let Some(end) = line.path.last_mut() {
-            *end = player;
-        }
-        let points = line.path.into_iter().map(|p| Vec3::new(p.x, 0.06, p.y));
-        if line.hot {
-            hot.linestrip(points, style.recall_color);
-        } else {
-            gizmos.linestrip(points, style.recall_color.with_alpha(0.65));
         }
     }
 }

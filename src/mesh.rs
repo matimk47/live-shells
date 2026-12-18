@@ -1,10 +1,8 @@
-//! Procedural meshes: blocks with cut top edges, outline shells, a brush for flat strips and
-//! sprites, and the soft disc under floating things.
-
-use std::collections::HashMap;
+//! Procedural meshes: blocks with cut top edges, a brush for flat strips and sprites, and the
+//! soft disc under floating things.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
+use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
@@ -103,75 +101,8 @@ pub fn scatter(seed: u32) -> f32 {
     ((x ^ (x >> 16)) >> 8) as f32 / (1 << 24) as f32
 }
 
-/// The mesh grown outwards by about `width`. Drawn with its front faces culled, it shows as a
-/// thin rim around the original.
-pub fn hull(mesh: &Mesh, width: f32) -> Option<Mesh> {
-    let Some(VertexAttributeValues::Float32x3(positions)) =
-        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
-    else {
-        return None;
-    };
-    let indices: Vec<u32> = match mesh.indices() {
-        Some(indices) => indices.iter().map(|i| i as u32).collect(),
-        None => (0..positions.len() as u32).collect(),
-    };
-    // Faceted meshes repeat their corners, so vertices are matched by where they are.
-    let key = |p: [f32; 3]| p.map(|v| (v * 1_000.0).round() as i32);
-    let mut corners: HashMap<[i32; 3], Vec<Vec3>> = HashMap::new();
-    for triangle in indices.as_chunks::<3>().0 {
-        let [a, b, c] = [0, 1, 2].map(|i| Vec3::from_array(positions[triangle[i] as usize]));
-        let normal = (b - a).cross(c - a).normalize_or_zero();
-        if normal == Vec3::ZERO {
-            continue;
-        }
-        for &index in triangle {
-            let faces = corners.entry(key(positions[index as usize])).or_default();
-            // Two triangles of one flat face count once.
-            if !faces.iter().any(|n| n.dot(normal) > 0.999) {
-                faces.push(normal);
-            }
-        }
-    }
-    let grown: Vec<[f32; 3]> = positions
-        .iter()
-        .map(|&p| {
-            let Some(faces) = corners.get(&key(p)) else {
-                return p;
-            };
-            let out = faces.iter().copied().sum::<Vec3>().normalize_or_zero();
-            // Sharp corners need to travel further to move every face by the width.
-            let squarest = faces.iter().map(|n| n.dot(out)).fold(1.0, f32::min);
-            (Vec3::from_array(p) + out * width / squarest.max(0.45)).to_array()
-        })
-        .collect();
-    let normals: Vec<[f32; 3]> = positions
-        .iter()
-        .map(|p| {
-            corners.get(&key(*p)).map_or([0.0, 1.0, 0.0], |faces| {
-                faces
-                    .iter()
-                    .copied()
-                    .sum::<Vec3>()
-                    .normalize_or(Vec3::Y)
-                    .to_array()
-            })
-        })
-        .collect();
-    Some(
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, grown)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_indices(Indices::U32(indices)),
-    )
-}
-
 /// Coloured triangles rebuilt every frame: ribbons, dust, sparks and grass blades.
 #[derive(Default)]
-// Phase 3 handoff: for the ribbons, particles and scarf still to be written.
-#[allow(dead_code)]
 pub struct Brush {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
@@ -179,7 +110,6 @@ pub struct Brush {
     indices: Vec<u32>,
 }
 
-#[allow(dead_code)]
 impl Brush {
     pub fn clear(&mut self) {
         self.positions.clear();
@@ -325,7 +255,8 @@ mod tests {
     use super::*;
 
     fn points(mesh: &Mesh) -> Vec<Vec3> {
-        let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(p)) =
+            mesh.attribute(Mesh::ATTRIBUTE_POSITION)
         else {
             panic!("no positions");
         };
@@ -333,7 +264,8 @@ mod tests {
     }
 
     fn normals(mesh: &Mesh) -> Vec<Vec3> {
-        let Some(VertexAttributeValues::Float32x3(n)) = mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
+        let Some(bevy::mesh::VertexAttributeValues::Float32x3(n)) =
+            mesh.attribute(Mesh::ATTRIBUTE_NORMAL)
         else {
             panic!("no normals");
         };
@@ -374,17 +306,6 @@ mod tests {
             assert!(reach <= 1.0 + 1e-5);
             if p.y == 2.0 {
                 assert!((reach - 0.75).abs() < 1e-5, "{p}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_hull_moves_every_face_out_by_the_width() {
-        let cube = Mesh::from(Cuboid::new(1.0, 1.0, 1.0));
-        let grown = hull(&cube, 0.1).unwrap();
-        for p in points(&grown) {
-            for v in p.to_array() {
-                assert!((v.abs() - 0.6).abs() < 1e-4, "{p}");
             }
         }
     }

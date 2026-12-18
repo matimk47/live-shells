@@ -1,1 +1,22 @@
-//! Shaders, ribbons, particles, hitstop, screen shake (Phase 3).
+//! Visual effects, game feel and ambient motion: ribbon trails, recall preview ribbons,
+//! particles, pond ripples, hitstop, micro screen shake, drifting motes and swaying grass.
+
+mod clouds;
+mod foliage;
+mod juice;
+mod particles;
+mod ribbons;
+
+use bevy::prelude::*;
+
+pub use juice::Shake;
+
+pub fn plugin(app: &mut App) {
+    app.add_plugins((
+        clouds::plugin,
+        juice::plugin,
+        foliage::plugin,
+        ribbons::plugin,
+        particles::plugin,
+    ));
+}

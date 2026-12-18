@@ -5,43 +5,69 @@
 | 0: Bootstrap and audit | Done (2026-12-18) |
 | 1: Core graybox and physics tests | Done (2026-12-18); owner playtested: "works well" |
 | 2: Content registry and core verbs | Done (2026-12-18); owner playtested: "fine" |
-| 3: Art, shaders and juice | **In progress**; see "Phase 3 handoff" below |
-| 4–6 | Not started |
+| 3: Art, shaders and juice | Done (2026-12-18); owner approved ("Its fine so lets continue") |
+| 4: Procedural audio | **In progress** |
+| 5–6 | Not started |
 
 ## Phase 3 handoff
 
 Branch `phase-3`. Keep it unmerged until Phase 3 is complete and the owner has playtested.
 
-Done (checked in one windowed `--demo` screenshot, not playtested):
-- Toon and floor shaders in `src/shading/` (WESL, embedded). Sand ripples, cracks, ponds with
-  foam and caustics. `Tonemapping::None`, so palette colours reach the screen exactly.
-- Palette easing on region change (`src/style.rs`), only unit-tested: there is one region.
-- Bevelled rim blocks, walls, pillars, rubble, boulders, canyon floor, pond pebbles
-  (`src/arena/mod.rs`, `src/mesh.rs`). Upright faces stay on the sim's collision lines.
-- Inverted-hull outlines, soft contact shadows, two shadow cascades at 4096.
-- Ponds are shape data (`water:` in the `.ron`, validated, at most 4). No effect on physics.
+Done (checked in windowed `--demo` and `--sandbox` screenshots, not playtested):
+- Pivoted from cel-shading/outlines to **Architectural Sunlit Ruins (PBR)** with a tall
+  *Hades* / *Fez* / *Viewfinder*-inspired silhouette:
+  - Removed inverted-hull outlines and `toon.wesl`/`light.wesl`; `Surface` is now Bevy PBR
+    `StandardMaterial` with matte travertine, deep slate, brushed brass/bronze, glossy enamel
+    shells and reflective mirror glass.
+  - `Tonemapping::TonyMcMapface` + `DebandDither::Enabled` + cool `GlobalAmbientLight` fill +
+    dynamic `DistanceFog` anchored beyond the back wall so the courtyard stays crisp while the
+    sheer monolith plinth and distant spires dissolve into sunlit mist.
+  - `src/shading/ground.wesl`: PBR-lit travertine flagstones with mortar seams, subtle brass
+    inlay rings/axes, quintic gradient-noise wind-rippled sand (replacing sine-hash value noise
+    to remove square notches), hairline stone cracks, recessed basin curbs, soft organic water
+    caustics and ripple rings.
+  - Tall cutaway monolith plinth descending 24 m beneath the courtyard with horizontal belt
+    courses, carved vertical buttress pilasters, brass fascia trim, hanging vines, outer
+    stepped ledges, corner obelisks crowned with amber sanctuary braziers, ruined colonnade
+    lintels with draped cloth banners and hanging lanterns, planted terracotta urns, fluted
+    octagonal pillars, basin stepping stones/spouts, distant multi-tiered aqueducts, beacon
+    monoliths, radiating parapet causeway bridges and enclosing outer canyon citadel walls
+    (`src/arena/mod.rs`). Every upright collision face stays aligned with the sim.
+  - Resculpted all constructs, props, shells and the skater without cartoon googly eyes:
+    Bastion Construct (crab), Obelisk Turret, Suspended Bronze Chime, Shard Automaton, faceted
+    spire cluster, brass-banded monolith boulder, framed brass mirror, clean recessed chasm
+    shaft, sunken bronze vent grate, counterweight trap, and tall cloaked hover-skater
+    (`src/entities/models.rs`, `src/shells/mod.rs`, `src/player/mod.rs`).
+- `src/vfx/`:
+  - Tapered shell ribbon trails and ground-plane recall preview ribbons with animated chevrons
+    on hot lines (`ribbons.rs`, replacing gizmo preview lines in `src/shells/mod.rs`).
+  - Procedural particles (`particles.rs`): expanding dust puffs that hollow into rings, sparks,
+    debris chunks, muzzle flares, catch bursts, dash rings and drifting sunlit motes
+    (`environment.motes`).
+  - Procedural domain-warped fBM cloud sea shader (`src/shading/clouds.wesl`,
+    `src/vfx/clouds.rs`) with directional height-derivative self-shading, plinth contact mist
+    and seamless horizon fade — zero polygon intersections and zero red abyss background edges.
+  - Reactive swaying grass tufts (`foliage.rs`).
+  - Pond ripple rings feeding `GroundUniform::rings` and `marks.w`, 30–50 ms hitstop via
+    `Time<Virtual>::set_relative_speed` counted down with `Time<Real>`, and micro screen shake
+    (`juice.rs`).
+  - Spring-physics scarf ribbon on the skater (`src/player/mod.rs`).
+  - Removed `#[allow(dead_code)]` on `mesh::Brush`, `Style::paint` and `Style::glow`.
+- Post-processing (`src/camera/mod.rs`, `src/shading/post.wesl`): `Hdr`, `Msaa::Sample4`,
+  selective `Bloom` (threshold 1.05, additive), subtle edge `ChromaticAberration`, and `Film`
+  `FullscreenMaterial` scheduled after tonemapping (gentle micro-sharpening, filmic S-curve,
+  cool-shadow/warm-highlight split toning, selective vibrance, golden upper-left sun wash,
+  slate-tinted vignette and static film grain — tuned flicker-free after removing un-TAA'd
+  SSAO, jittery DoF, unordered FXAA and 60 Hz grain animation).
+- Pixel Mode toggle in the pause overlay (`P` / `Y`): renders `Camera3d` to a 640×360
+  nearest-neighbor image shown by a `Camera2d` (`IsDefaultUiCamera`, `RenderLayers::layer(1)`),
+  with letterbox-aware cursor mapping in `input::point` (unit-tested in `src/camera/mod.rs`).
 
-Still to do (spec sections 3 and 9):
-- `src/vfx/` is still empty: shell ribbon trails, recall preview as ribbons (still gizmo lines
-  in `src/shells/mod.rs`), particles (dust on hard turns, sparks, debris, muzzle, catch),
-  spring scarf, drifting motes (`environment.motes`), swaying grass (`style.grass` is ready),
-  pond ripple rings (feed `GroundUniform::rings` and `marks.w`), 30–50 ms hitstop on
-  multi-kills and shatters (`Time<Virtual>::set_relative_speed`, counted down with
-  `Time<Real>`) and micro screen shake.
-  `mesh::Brush`, `Style::paint` and `Style::glow` are written for these; remove their
-  `#[allow(dead_code)]` once used.
-- Post: `Hdr` + `Bloom` with a threshold of 1.0, grain and vignette as a `FullscreenMaterial`
-  scheduled after tonemapping.
-- Pixel Mode toggle in the pause overlay: point the 3D camera's `RenderTarget` at a 640×360
-  image with nearest sampling, show it through a `Camera2d` marked `IsDefaultUiCamera` on
-  `RenderLayers::layer(1)`; `input::point` must then query `With<Camera3d>` and scale the cursor.
-- The skater is still the Phase 1 cylinder and sphere. README is not updated.
-
-Known flaws: pond shores and sand cracks show small square notches (try an integer hash or
-gradient noise in `ground.wesl`). The sandbox has not been looked at with the new art.
-
-Art references gathered earlier: chunky faceted rock stacks with light tops and cool shadows;
-tapered trails with a bright core; round dust puffs that grow and break into rings.
+Open to verify during playtest:
+- Check the new PBR ruins, tall plinth, Pixel Mode toggle, recall preview contrast, scarf,
+  grass, pond ripples, hitstop and shake live in fullscreen with a controller.
+- `SPEC.md` section 3 still describes the earlier cel-shaded palette/outline aesthetic; update
+  the spec once the owner approves this direction.
 
 ## What works
 

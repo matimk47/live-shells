@@ -62,12 +62,12 @@ Every shell follows: `IDLE_ON_PLAYER` → `LAUNCHED` → `FLYING` → `SITTING` 
 
 ---
 
-## 3. Art Direction, Lighting & Shaders ("Sun-Bleached Geometric Oasis")
-**Style:** Crisp, matte, cel-shaded stylized top-down 2.5D/low-poly. No noisy photographic textures or hand-drawn pixel sprites—100% procedural beveled geometry, bold silhouettes, long directional shadows, and expressive WGSL shaders.
+## 3. Art Direction, Lighting & Shaders ("Architectural Sunlit Ruins")
+**Style:** Crisp, sunlit PBR top-down 2.5D architectural ruins inspired by *Hades*, *Fez*, and *Viewfinder*. Zero noisy photographic textures or hand-drawn pixel sprites—100% procedural beveled/monolithic geometry, brass inlays, tall cutaway plinths descending into a procedural cloud sea, long directional shadows, and expressive WGSL/WESL shaders.
 
 **Readability Contrast Rule:**
-- Environment/ground/walls = muted, matte, low-saturation warm tones.
-- Interactive elements (player, shells, enemies, hazards, telegraphs) = crisp, high-contrast saturated tones with bright emissive cores and subtle dark tinted outlines (never pure `#000000`; use deep indigo/slate `#1E1B2E`).
+- Environment/ground/walls = muted matte travertine, limestone, terracotta accents, and deep slate shadows.
+- Interactive elements (player, shells, enemies, hazards, telegraphs) = crisp, high-contrast saturated tones with glossy enamel/brass detail and bright emissive cores.
 
 **Initial 3 Region Palettes (Smoothly interpolated on Sanctum transitions):**
 1. **Region 1 — Sunlit Sandstone Canyon:**
@@ -78,11 +78,11 @@ Every shell follows: `IDLE_ON_PLAYER` → `LAUNCHED` → `FLYING` → `SITTING` 
    - Ground `#DCE0EA`, Basalt Walls `#3C4050`, Brass Trim `#C9A45C`, Shadows `#544B6E`, Lantern Amber `#FFB347`, Enemy Telegraph Rose `#F26C6C`.
 
 **Required Shaders & Procedural Visual Polish:**
-- **Stepped Toon / Cel Shading:** 2–3 hard light bands from one directional sun + clean top-edge bevel rim highlights on bounce walls.
+- **Sunlit PBR + Dynamic Distance Fog:** One strong directional sun with `Tonemapping::TonyMcMapface`, cool slate `GlobalAmbientLight` fill, and distance fog synced to the region mist color so the courtyard stays sharp while the sheer monolith plinth and distant aqueducts/citadel walls dissolve into sunlit mist.
 - **Long Directional Shadows + Contact Shadows:** Consistent crisp tinted shadows from walls/pillars/characters, plus soft vertical contact shadows beneath every hovering shell and airborne enemy so ground alignment is crystal clear.
-- **Procedural World-Space Ground Shader:** Subtle wind-rippled sand lines, faint Voronoi stone cracks, and animated white water caustics + concentric ripple rings when skating/shooting over shallow water.
-- **Diegetic VFX:** Tapered glowing ribbon trails behind shells, hairline Recall preview rays turning luminous when intersecting targets, flowing spring-physics scarf/cape on the player, drifting pollen/sand motes, reactive swaying grass tufts, subtle sand puffs on hard turns, and crisp 30–50ms hitstop + gentle micro screen-shake on multi-kills/shatters.
-- **Subtle Post-Processing:** Very light selective bloom (emissives only), delicate film grain, soft vignette. Keep an optional **Pixel Mode toggle** in the Pause menu rendering to a crisp `640×360` low-res target with nearest-neighbor upscaling (*A Short Hike* aesthetic).
+- **Procedural World-Space Ground & Cloud-Sea Shaders:** PBR ashlar travertine flagstones with mortar seams, brass inlays, compass medallion, quintic gradient-noise wind-rippled sand, hairline stone cracks, recessed basin curbs, soft organic water caustics, concentric ripple rings, and a seamless layered domain-warped fBM cloud sea surrounding the arena plinth.
+- **Diegetic VFX:** Tapered glowing ribbon trails behind shells, ground-plane Recall preview ribbons with animated chevrons on hot lines, flowing spring-physics scarf on the player, drifting pollen/sand motes, reactive swaying grass tufts, expanding dust puffs on hard turns/dashes/blasts, and crisp 30–50ms hitstop + gentle micro screen-shake on multi-kills/shatters.
+- **Post-Processing:** `Msaa::Sample4`, selective additive bloom (emissives only), subtle edge chromatic aberration, gentle unsharp mask, filmic S-curve, cool-shadow/warm-highlight split toning, selective vibrance, warm sun wash, slate-tinted vignette, and static fine film grain. Keep an optional **Pixel Mode toggle** in the Pause menu rendering to a crisp `640×360` low-res target with nearest-neighbor upscaling (*A Short Hike* aesthetic).
 
 ---
 
