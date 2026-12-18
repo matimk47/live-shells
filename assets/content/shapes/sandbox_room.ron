@@ -1,0 +1,15 @@
+// F1 practice room: angled walls for bank shots, pillars for cover. Not in any region pool.
+(
+    id: "sandbox_room",
+    boundary: [
+        (-15.0, -7.0), (-15.0, 7.0), (-11.0, 11.0), (11.0, 11.0),
+        (15.0, 7.0), (15.0, -7.0), (11.0, -11.0), (-11.0, -11.0),
+    ],
+    obstacles: [
+        Pillar(center: (0.0, -4.0), radius: 1.2),
+        Wall(points: [(-9.0, -3.0), (-5.0, 3.0)]),
+        Wall(points: [(5.0, 3.0), (9.0, -1.0), (9.0, -5.0)]),
+    ],
+    entrance: (0.0, 11.0),
+    exits: [],
+)

@@ -1,0 +1,9 @@
+(
+    id: "stone_sentinel",
+    name: "Stone Sentinel Turret",
+    behavior_id: "sentinel_turret",
+    tags: [breakable, heavy],
+    radius: 0.9,
+    health: 2.0,
+    params: {"telegraph_secs": 1.0, "shot_speed": 10.0, "cooldown_secs": 2.5},
+)

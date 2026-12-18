@@ -1,0 +1,8 @@
+(
+    id: "amber_crystal",
+    name: "Resonant Amber Crystal",
+    behavior_id: "resonant_crystal",
+    tags: [breakable, explosive],
+    radius: 0.7,
+    params: {"blast_radius": 3.5, "blast_force": 14.0},
+)

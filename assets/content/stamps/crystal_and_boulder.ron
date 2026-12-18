@@ -1,0 +1,8 @@
+(
+    id: "crystal_and_boulder",
+    footprint_radius: 3.0,
+    items: [
+        (hazard: "amber_crystal", offset: (-1.5, 0.0)),
+        (hazard: "stone_boulder", offset: (1.5, 0.0)),
+    ],
+)

@@ -1,0 +1,32 @@
+(
+    id: "sunlit_sandstone_canyon",
+    name: "Sunlit Sandstone Canyon",
+    palette: (
+        ground: "#E8D5B5",
+        wall: "#B86B4B",
+        wall_top: "#DF9F7A",
+        shadow: "#484A6A",
+        accent: "#FF7B54",
+        water: Some("#5BA4A4"),
+    ),
+    environment: (
+        ripple: 0.6,
+        cracks: 0.35,
+        friction: 1.0,
+        fog: 0.1,
+        sun_azimuth_deg: 135.0,
+        sun_elevation_deg: 35.0,
+        motes: 0.5,
+    ),
+    // D major pentatonic.
+    scale: (root_hz: 293.66, semitones: [0, 2, 4, 7, 9]),
+    pools: (
+        shapes: [(id: "wide_basin", weight: 1.0)],
+        stamps: [(id: "crystal_and_boulder", weight: 1.0)],
+        hazards: [(id: "amber_crystal", weight: 1.0), (id: "stone_boulder", weight: 1.0)],
+        enemies: [(id: "stone_sentinel", weight: 1.0)],
+        wardens: [(id: "bastion_crab", weight: 1.0)],
+        shells: [(id: "kinetic_standard", weight: 1.0)],
+        mods: [(id: "wide_catch", weight: 1.0)],
+    ),
+)

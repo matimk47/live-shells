@@ -1,0 +1,14 @@
+// Wider than deep so the whole floor fits the locked camera (see PROGRESS.md).
+(
+    id: "wide_basin",
+    boundary: [
+        (-16.0, -6.0), (-16.0, 6.0), (-10.0, 12.0), (10.0, 12.0),
+        (16.0, 6.0), (16.0, -6.0), (10.0, -12.0), (-10.0, -12.0),
+    ],
+    obstacles: [
+        Pillar(center: (-6.0, 0.0), radius: 1.4),
+        Pillar(center: (6.0, -2.0), radius: 1.4),
+    ],
+    entrance: (0.0, 12.0),
+    exits: [(-7.0, -12.0), (7.0, -12.0)],
+)
