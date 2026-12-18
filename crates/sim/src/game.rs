@@ -200,8 +200,12 @@ impl Game {
         if input.dash {
             self.dash_buffer = buffer::BUFFER_SECS;
             // The catch tap counts even while the dash itself is cooling down.
-            if self.catch.tap(self.time) {
-                self.upgrade_late_catches(events);
+            let returning = self
+                .shells
+                .iter()
+                .any(|s| matches!(s.state, ShellState::Recalling | ShellState::Caught));
+            if self.catch.tap(self.time, returning) {
+                self.upgrade_late_catches(dt, events);
             }
         }
         if let Some(aim) = input.aim.and_then(Vec2::try_normalize) {
@@ -227,7 +231,10 @@ impl Game {
         }
         self.step_shells(dt, events);
 
-        self.fire_buffer = (self.fire_buffer - dt).max(0.0);
+        // A press made just before a shell lands waits out the catch flash.
+        if !self.shells.iter().any(|s| s.state == ShellState::Caught) {
+            self.fire_buffer = (self.fire_buffer - dt).max(0.0);
+        }
         self.dash_buffer = (self.dash_buffer - dt).max(0.0);
     }
 
@@ -290,10 +297,11 @@ impl Game {
     }
 
     /// A tap that lands just after a shell arrives still counts.
-    fn upgrade_late_catches(&mut self, events: &mut Vec<Event>) {
+    fn upgrade_late_catches(&mut self, dt: f32, events: &mut Vec<Event>) {
         for (index, shell) in self.shells.iter_mut().enumerate() {
             if shell.state == ShellState::Caught
-                && shell.state_secs <= LATE_SECS
+                // Shells have not been advanced for this step yet.
+                && shell.state_secs + dt <= LATE_SECS
                 && !shell.supercharged
             {
                 shell.supercharged = true;

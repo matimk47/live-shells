@@ -19,7 +19,7 @@ const RECALL_FAILSAFE_SECS: f32 = 4.0;
 const RECALL_RAMP_SECS: f32 = 0.45;
 /// How long the catch flash lasts before the shell rejoins the orbit.
 pub const CAUGHT_SECS: f32 = 0.1;
-/// Drag on a shell that has stopped flying, so it eases to rest over a few metres.
+/// Drag on a shell that is coming to rest, so it eases to a stop over a few metres.
 const GLIDE_DRAG: f32 = 6.0;
 const REST_SPEED: f32 = 0.25;
 const SUPERCHARGE_SPEED: f32 = 1.35;
@@ -162,7 +162,14 @@ impl Shell {
     }
 
     fn fly(&mut self, index: usize, dt: f32, world: &mut World) {
-        self.vel *= (-world.flight_drag * dt).exp();
+        // Past its last bounce a shell brakes hard, but stays live until it is slow so it
+        // cannot pass through a target at speed.
+        let drag = if self.bounces >= tune::MAX_BOUNCES {
+            GLIDE_DRAG
+        } else {
+            world.flight_drag
+        };
+        self.vel *= (-drag * dt).exp();
         self.travel(index, dt, world);
         if matches!(self.state, ShellState::Launched | ShellState::Flying) {
             if self.vel.length() < tune::SETTLE_SPEED || self.age > FLIGHT_FAILSAFE_SECS {
@@ -225,9 +232,6 @@ impl Shell {
                     pos: self.pos,
                     speed: self.vel.length(),
                 });
-                if self.bounces >= tune::MAX_BOUNCES {
-                    self.settle(index, world);
-                }
             }
         }
     }

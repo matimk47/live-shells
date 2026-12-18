@@ -45,17 +45,20 @@ impl Arena {
         (0..n).map(move |i| [self.boundary[i], self.boundary[(i + 1) % n]])
     }
 
+    /// Corners of the outline's bounding box.
+    fn bounds(&self) -> (Vec2, Vec2) {
+        self.boundary
+            .iter()
+            .copied()
+            .map(|p| (p, p))
+            .reduce(|(min, max), (p, _)| (min.min(p), max.max(p)))
+            .unwrap_or_default()
+    }
+
     /// Centre of the outline's bounding box.
     pub fn center(&self) -> Vec2 {
-        let (min, max) = self.boundary.iter().fold(
-            (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN)),
-            |(min, max), &p| (min.min(p), max.max(p)),
-        );
-        if self.boundary.is_empty() {
-            Vec2::ZERO
-        } else {
-            (min + max) / 2.0
-        }
+        let (min, max) = self.bounds();
+        (min + max) / 2.0
     }
 
     /// First contact of a circle of `radius` moving from `from` by `delta`.
@@ -117,7 +120,13 @@ impl Arena {
     /// The nearest open spot to `pos`, searched outwards in rings. Used as a failsafe so a
     /// shell or body is never lost or trapped.
     pub fn recover(&self, pos: Vec2, radius: f32) -> Vec2 {
-        let start = if pos.is_finite() { pos } else { self.center() };
+        // Starting inside the bounding box keeps even a wildly wrong position within reach.
+        let (min, max) = self.bounds();
+        let start = if pos.is_finite() {
+            pos.clamp(min, max)
+        } else {
+            self.center()
+        };
         if self.is_free(start, radius) {
             return start;
         }

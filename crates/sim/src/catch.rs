@@ -24,14 +24,23 @@ impl Default for CatchWindow {
 }
 
 impl CatchWindow {
-    /// Registers a tap unless one is still locked out; true if it counted.
-    pub fn tap(&mut self, now: f32) -> bool {
-        let counted = now >= self.locked_until;
-        if counted {
-            self.tap_at = now;
+    /// Registers a tap; true if it counted.
+    ///
+    /// Only taps made while a shell is `returning` can start a lockout, so a dash made to move
+    /// never costs the next catch. Tapping again while locked out keeps it shut, so mashing
+    /// cannot cover every arrival.
+    pub fn tap(&mut self, now: f32, returning: bool) -> bool {
+        if now < self.locked_until {
+            if returning {
+                self.locked_until = self.locked_until.max(now + MISS_LOCKOUT_SECS);
+            }
+            return false;
+        }
+        self.tap_at = now;
+        if returning {
             self.locked_until = now + PERFECT_CATCH_SECS + MISS_LOCKOUT_SECS;
         }
-        counted
+        true
     }
 
     /// Whether the last counted tap makes a catch at `arrival` perfect.
@@ -52,7 +61,7 @@ mod tests {
     #[test]
     fn window_spans_the_locked_duration() {
         let mut window = CatchWindow::default();
-        window.tap(10.0);
+        window.tap(10.0, true);
         assert!(window.covers(10.0 + EARLY_SECS - 0.001));
         assert!(window.covers(10.0 - LATE_SECS + 0.001));
         assert!(!window.covers(10.0 + EARLY_SECS + 0.001));
@@ -62,11 +71,27 @@ mod tests {
     #[test]
     fn mashing_does_not_move_the_window_but_success_frees_the_next_tap() {
         let mut window = CatchWindow::default();
-        window.tap(1.0);
-        window.tap(1.3);
+        window.tap(1.0, true);
+        assert!(!window.tap(1.3, true));
         assert!(!window.covers(1.35), "second tap was inside the lockout");
         window.reward();
-        window.tap(1.3);
+        assert!(window.tap(1.3, true));
         assert!(window.covers(1.35));
+    }
+
+    #[test]
+    fn steady_mashing_never_counts_again() {
+        let mut window = CatchWindow::default();
+        window.tap(1.0, true);
+        for i in 1..40 {
+            assert!(!window.tap(1.0 + i as f32 * 0.25, true), "tap {i}");
+        }
+    }
+
+    #[test]
+    fn a_tap_with_nothing_returning_costs_nothing() {
+        let mut window = CatchWindow::default();
+        window.tap(1.0, false);
+        assert!(window.tap(1.2, true));
     }
 }

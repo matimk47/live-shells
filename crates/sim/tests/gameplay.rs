@@ -123,7 +123,8 @@ fn shell_settles_after_its_last_bounce_and_stays_inside() {
         .iter()
         .filter(|e| matches!(e, Event::Bounced { .. }))
         .count();
-    assert_eq!(bounces as u32, shell::MAX_BOUNCES);
+    // It may still touch a wall while braking after the last counted bounce.
+    assert!(bounces as u32 >= shell::MAX_BOUNCES, "{bounces}");
     let resting = &game.shells[0];
     assert_eq!(resting.state, ShellState::Sitting);
     assert_eq!(resting.vel, Vec2::ZERO);
@@ -205,9 +206,6 @@ fn tap_as_the_shell_arrives_is_a_perfect_catch_and_supercharges() {
     let mut game = game();
     recall_until_close(&mut game, 0.08);
     let mut events = press(&mut game, DASH_TAP);
-    // Undo the dash so the arrival time is unchanged.
-    game.player.vel = Vec2::ZERO;
-    game.player.dash_left = 0.0;
     events.extend(run(&mut game, Input::default(), 0.3));
     assert!(perfect(&events), "{events:?}");
     assert!(game.shells[0].supercharged);
@@ -346,4 +344,100 @@ fn skater_reaches_top_speed_then_glides_to_a_stop_in_a_quarter_second() {
     assert!(game.player.vel.length() > 0.0);
     run(&mut game, Input::default(), 0.1);
     assert_eq!(game.player.vel, Vec2::ZERO);
+}
+
+#[test]
+fn circling_the_stick_never_beats_top_speed() {
+    let mut game = Game::new(room(Vec2::splat(100.0)), Vec2::ZERO);
+    for rate in [1.0, 2.5, 3.0, 6.0] {
+        for step in 0..600 {
+            let skate = Input {
+                move_dir: Vec2::from_angle(step as f32 * DT * rate),
+                ..Input::default()
+            };
+            press(&mut game, skate);
+            let speed = game.player.vel.length();
+            assert!(speed <= player::MAX_SPEED + 1e-3, "{rate} rad/s: {speed}");
+        }
+    }
+}
+
+#[test]
+fn dash_length_is_not_stretched_by_leftover_speed() {
+    let mut game = Game::new(room(Vec2::splat(100.0)), Vec2::ZERO);
+    let skate = Input {
+        move_dir: Vec2::X,
+        ..Input::default()
+    };
+    press(
+        &mut game,
+        Input {
+            dash: true,
+            ..skate
+        },
+    );
+    run(&mut game, Input::default(), 0.6);
+    // 3.4 m of dash plus a normal quarter-second glide.
+    assert!(game.player.pos.x < 5.2, "{}", game.player.pos.x);
+}
+
+#[test]
+fn a_tap_from_standstill_catches_without_dashing() {
+    let mut game = game();
+    let events = press(&mut game, DASH_TAP);
+    run(&mut game, Input::default(), 0.3);
+    assert!(!events.contains(&Event::Dashed));
+    assert_eq!(game.player.pos, Vec2::ZERO);
+}
+
+#[test]
+fn mashing_through_a_long_recall_is_not_rewarded() {
+    let mut game = game();
+    press(&mut game, fire(Vec2::X));
+    run(&mut game, Input::default(), 1.5);
+    let mut events = press(&mut game, RECALL);
+    for step in 0..90 {
+        let tap = step % 12 == 0;
+        events.extend(press(
+            &mut game,
+            Input {
+                dash: tap,
+                ..Input::default()
+            },
+        ));
+    }
+    assert!(events.iter().any(|e| matches!(e, Event::Caught { .. })));
+    assert!(!perfect(&events), "{events:?}");
+}
+
+#[test]
+fn a_press_shortly_before_a_shell_lands_still_fires_it() {
+    let mut game = game();
+    for _ in 0..3 {
+        press(&mut game, fire(Vec2::X));
+    }
+    run(&mut game, Input::default(), 1.0);
+    press(&mut game, RECALL);
+    let close = player::RADIUS + shell::RADIUS + shell::RECALL_END_SPEED * 0.1;
+    while game
+        .shells
+        .iter()
+        .all(|s| s.pos.distance(game.player.pos) > close)
+    {
+        press(&mut game, Input::default());
+    }
+    let mut events = press(&mut game, fire(Vec2::X));
+    events.extend(run(&mut game, Input::default(), 0.3));
+    assert!(events.iter().any(|e| matches!(e, Event::Fired { .. })));
+}
+
+#[test]
+fn a_braking_shell_still_strikes_what_it_reaches() {
+    let mut game = game();
+    press(&mut game, fire(Vec2::X));
+    game.shells[0].bounces = shell::MAX_BOUNCES;
+    let ahead = game.shells[0].pos + Vec2::new(2.0, 0.0);
+    game.add_target(ahead, Vec2::ZERO);
+    let events = run(&mut game, Input::default(), 0.5);
+    assert!(events.iter().any(|e| matches!(e, Event::TargetHit { .. })));
 }

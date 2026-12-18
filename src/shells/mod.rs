@@ -20,6 +20,8 @@ const ORBIT_EASE: f32 = 18.0;
 #[derive(Component)]
 struct ShellView {
     index: usize,
+    /// Position relative to the skater, eased while the shell orbits.
+    offset: Vec2,
 }
 
 #[derive(Component)]
@@ -63,7 +65,10 @@ fn match_clip(
     let disc = meshes.add(Circle::new(VISUAL_RADIUS * 0.9));
     for index in 0..size {
         commands.spawn((
-            ShellView { index },
+            ShellView {
+                index,
+                offset: Vec2::ZERO,
+            },
             Mesh3d(core.clone()),
             MeshMaterial3d(style.shell.clone()),
             Transform::default(),
@@ -84,7 +89,7 @@ fn animate(
     style: Res<Style>,
     mut views: Query<
         (
-            &ShellView,
+            &mut ShellView,
             &mut Transform,
             &mut MeshMaterial3d<StandardMaterial>,
         ),
@@ -100,7 +105,7 @@ fn animate(
     let ease = 1.0 - (-ORBIT_EASE * time.delta_secs()).exp();
 
     let mut placed = vec![Vec2::ZERO; game.shells.len()];
-    for (view, mut transform, mut material) in &mut views {
+    for (mut view, mut transform, mut material) in &mut views {
         let Some(shell) = game.shells.get(view.index) else {
             continue;
         };
@@ -108,7 +113,7 @@ fn animate(
         let mut scale = 1.0;
         let position = match shell.state {
             ShellState::Idle | ShellState::Caught => {
-                let offset = if is_next {
+                let goal = if is_next {
                     game.player.aim * MUZZLE_DISTANCE
                 } else {
                     let turn = view.index as f32 / game.shells.len() as f32;
@@ -122,12 +127,15 @@ fn animate(
                 } else {
                     0.7
                 };
-                // Ease relative to the player so the clip never lags behind a fast skater.
-                let previous = Vec2::new(transform.translation.x, transform.translation.z);
-                let lag = (previous - player).clamp_length_max(ORBIT_RADIUS);
-                player + lag.lerp(offset, ease)
+                // Eased relative to the skater, so the clip never trails behind.
+                view.offset = view.offset.lerp(goal, ease);
+                player + view.offset
             }
-            _ => shell.prev_pos.lerp(shell.pos, alpha),
+            _ => {
+                let out = shell.prev_pos.lerp(shell.pos, alpha);
+                view.offset = (out - player).clamp_length_max(ORBIT_RADIUS);
+                out
+            }
         };
         let height = match shell.state {
             ShellState::Sitting => HOVER + (elapsed * 3.0 + view.index as f32).sin() * 0.08,

@@ -27,6 +27,8 @@ cargo run -- --windowed    # in a window
 | Pause (then View / Q to quit) | Start | Esc |
 | Practice room | View | F1 |
 
+A dash follows the stick or your drift, so tapping A while standing still only times a catch.
+
 ## Test
 
 ```sh

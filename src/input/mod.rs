@@ -17,6 +17,10 @@ const AIM_HEIGHT: f32 = 0.6;
 /// Triggers act early in their travel.
 const TRIGGER_PRESS: f32 = 0.35;
 const TRIGGER_RELEASE: f32 = 0.25;
+/// A stick pushed this far is deliberate rather than drift.
+const FIRM_PUSH: f32 = 0.5;
+/// Left-stick travel, after the deadzone, that hands aim to the gamepad.
+const CLAIMING_MOVE: f32 = 0.25;
 
 /// Which device currently owns the aim.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -26,6 +30,10 @@ pub enum AimSource {
     Gamepad,
 }
 
+/// The one gamepad being played with, so a spare left on the couch cannot interfere.
+#[derive(Resource, Default)]
+pub struct ActivePad(pub Option<Entity>);
+
 /// Where the mouse points on the ground plane.
 #[derive(Resource, Default)]
 pub struct Pointer(pub Option<Vec2>);
@@ -33,8 +41,32 @@ pub struct Pointer(pub Option<Vec2>);
 pub fn plugin(app: &mut App) {
     app.init_resource::<AimSource>()
         .init_resource::<Pointer>()
-        .add_systems(PreUpdate, (point, gather).chain().after(InputSystems))
+        .init_resource::<ActivePad>()
+        .add_systems(
+            PreUpdate,
+            (follow_pad, point, gather).chain().after(InputSystems),
+        )
         .add_systems(Update, (configure_triggers, rumble, cursor_visibility));
+}
+
+/// Any button press claims play. A firm stick push does too, while the current pad's sticks
+/// are centred.
+fn follow_pad(pads: Query<(Entity, &Gamepad)>, mut active: ResMut<ActivePad>) {
+    let firm =
+        |pad: &Gamepad| pad.left_stick().length().max(pad.right_stick().length()) > FIRM_PUSH;
+    let current = active.0.and_then(|id| pads.get(id).ok());
+    let claimant = pads
+        .iter()
+        .find(|(_, pad)| pad.digital().get_just_pressed().next().is_some())
+        .or_else(|| {
+            let idle = current.is_none_or(|(_, pad)| !firm(pad));
+            pads.iter().find(|(_, pad)| idle && firm(pad))
+        });
+    if let Some((id, _)) = claimant {
+        active.0 = Some(id);
+    } else if current.is_none() {
+        active.0 = pads.iter().next().map(|(id, _)| id);
+    }
 }
 
 /// Projects the cursor onto the ground; moving it hands aim to the mouse.
@@ -49,7 +81,7 @@ fn point(
         return;
     };
     if last.is_some_and(|previous| previous != cursor) {
-        *source = AimSource::Mouse;
+        source.set_if_neq(AimSource::Mouse);
     }
     *last = Some(cursor);
     pointer.0 = camera.single().ok().and_then(|(camera, transform)| {
@@ -67,18 +99,11 @@ fn stick(raw: Vec2) -> Vec2 {
     radial_deadzone(Vec2::new(raw.x, -raw.y), STICK_DEADZONE)
 }
 
-fn longer(a: Vec2, b: Vec2) -> Vec2 {
-    if b.length_squared() > a.length_squared() {
-        b
-    } else {
-        a
-    }
-}
-
 fn gather(
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     pads: Query<&Gamepad>,
+    active: Res<ActivePad>,
     pointer: Res<Pointer>,
     session: Res<Session>,
     mut source: ResMut<AimSource>,
@@ -87,16 +112,15 @@ fn gather(
     let mut pad_move = Vec2::ZERO;
     let mut pad_aim = Vec2::ZERO;
     let (mut fire, mut dash, mut held, mut released) = (false, false, false, false);
-    let mut pad_button = false;
-    for pad in &pads {
-        pad_move = longer(pad_move, stick(pad.left_stick()));
-        pad_aim = longer(pad_aim, stick(pad.right_stick()));
-        fire |= pad.just_pressed(GamepadButton::RightTrigger2);
-        dash |= pad.just_pressed(GamepadButton::South);
-        held |= pad.pressed(GamepadButton::LeftTrigger2);
-        released |= pad.just_released(GamepadButton::LeftTrigger2);
+    if let Some(pad) = active.0.and_then(|id| pads.get(id).ok()) {
+        pad_move = stick(pad.left_stick());
+        pad_aim = stick(pad.right_stick());
+        fire = pad.just_pressed(GamepadButton::RightTrigger2);
+        dash = pad.just_pressed(GamepadButton::South);
+        held = pad.pressed(GamepadButton::LeftTrigger2);
+        released = pad.just_released(GamepadButton::LeftTrigger2);
     }
-    pad_button |= fire || dash || held;
+    let pad_button = fire || dash || held;
 
     let axis = |negative: KeyCode, positive: KeyCode| {
         f32::from(keys.pressed(positive)) - f32::from(keys.pressed(negative))
@@ -107,10 +131,10 @@ fn gather(
     )
     .normalize_or_zero();
 
-    if pad_aim != Vec2::ZERO || pad_button {
-        *source = AimSource::Gamepad;
+    if pad_aim != Vec2::ZERO || pad_move.length() > CLAIMING_MOVE || pad_button {
+        source.set_if_neq(AimSource::Gamepad);
     } else if mouse.any_just_pressed([MouseButton::Left, MouseButton::Right]) {
-        *source = AimSource::Mouse;
+        source.set_if_neq(AimSource::Mouse);
     }
 
     fire |= mouse.just_pressed(MouseButton::Left);
@@ -193,13 +217,14 @@ mod tests {
             .init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<AimSource>()
             .init_resource::<Pointer>()
+            .init_resource::<ActivePad>()
             .init_resource::<Intent>()
             .insert_resource(Session {
                 game: Game::new(Arena::default(), Vec2::ZERO),
                 region: 0,
                 layout: 0,
             })
-            .add_systems(Update, gather);
+            .add_systems(Update, (follow_pad, gather).chain());
         app
     }
 
@@ -240,6 +265,47 @@ mod tests {
         pad.digital_mut().release(GamepadButton::LeftTrigger2);
         app.update();
 
+        let input = app.world().resource::<Intent>().0;
+        assert!(input.recall_released && !input.recall_held);
+    }
+
+    #[test]
+    fn moving_the_left_stick_takes_aim_from_the_mouse() {
+        let mut app = app();
+        let mut pad = Gamepad::default();
+        pad.analog_mut().set(GamepadAxis::LeftStickX, 1.0);
+        app.world_mut().spawn(pad);
+        app.update();
+
+        assert_eq!(*app.world().resource::<AimSource>(), AimSource::Gamepad);
+        assert_eq!(app.world().resource::<Intent>().0.aim, None);
+    }
+
+    #[test]
+    fn a_spare_pad_holding_recall_cannot_block_the_one_in_use() {
+        let mut app = app();
+        let mut spare = Gamepad::default();
+        spare.digital_mut().press(GamepadButton::LeftTrigger2);
+        let spare = app.world_mut().spawn(spare).id();
+        let used = app.world_mut().spawn(Gamepad::default()).id();
+        app.update();
+        // The spare's trigger stays squeezed while the other pad is picked up.
+        let set = |app: &mut App, id: Entity, change: fn(&mut Gamepad)| {
+            let mut entity = app.world_mut().entity_mut(id);
+            change(&mut entity.get_mut::<Gamepad>().unwrap());
+        };
+        set(&mut app, spare, |pad| pad.digital_mut().clear());
+        set(&mut app, used, |pad| {
+            pad.digital_mut().press(GamepadButton::LeftTrigger2);
+        });
+        app.update();
+        set(&mut app, used, |pad| {
+            pad.digital_mut().clear();
+            pad.digital_mut().release(GamepadButton::LeftTrigger2);
+        });
+        app.update();
+
+        assert_eq!(app.world().resource::<ActivePad>().0, Some(used));
         let input = app.world().resource::<Intent>().0;
         assert!(input.recall_released && !input.recall_held);
     }

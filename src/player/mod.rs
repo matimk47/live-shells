@@ -6,6 +6,9 @@ use sim::tuning::player as tune;
 use crate::session::Session;
 use crate::style::Style;
 
+/// Height of the aim dashes: the level shells fly at and the mouse points at.
+const AIM_HEIGHT: f32 = 0.6;
+
 #[derive(Component)]
 struct PlayerView;
 
@@ -70,7 +73,12 @@ fn ground_marks(
     let faint = style.shell_color.with_alpha(0.8);
     for dash in 0..4 {
         let start = 1.7 + dash as f32 * 0.8;
-        gizmos.line(at(dir * start), at(dir * (start + 0.35)), faint);
+        let raise = Vec3::Y * (AIM_HEIGHT - HEIGHT);
+        gizmos.line(
+            at(dir * start) + raise,
+            at(dir * (start + 0.35)) + raise,
+            faint,
+        );
     }
 
     // The ring refills as the dash recharges and vanishes when ready.

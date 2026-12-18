@@ -3,34 +3,41 @@
 | Phase | Status |
 |---|---|
 | 0: Bootstrap and audit | Done (2026-12-18) |
-| 1: Core graybox and physics tests | Not started |
-| 2–6 | Not started |
+| 1: Core graybox and physics tests | Done (2026-12-18); feel not yet playtested |
+| 2: Content registry and core verbs | Next |
+| 3–6 | Not started |
 
 ## What works
 
-- A window opens with a graybox of `wide_basin` in the Region 1 palette, one shadowed sun and the spec camera.
-- Verified on native Wayland and on X11 (`env -u WAYLAND_DISPLAY`), Vulkan on the RTX 4070 SUPER.
-- `.ron` files in every content category parse; errors name the file.
-- `cargo check`, `cargo test`, `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` are clean.
+- Hover-skate movement, dash, aim with gentle assist; gamepad and keyboard/mouse.
+- A 3 or 4 shell orbiting clip: ricochets, settling, recall with preview rays, Perfect Catch.
+- Swept collision against outlines (concave too), angled walls, pillars and dummy targets.
+- Practice dummies, a placeholder pause overlay, and the F1 practice room with live region,
+  tuning, clip and target controls and a device readout.
+- Camera fits the clearing to any window shape, leans with the aim and eases out slightly.
 
 ## Running
 
 ```sh
-cargo run                                  # the game
-cargo run -- --smoke-test                  # parse content, no window (simulation steps come in Phase 1)
-cargo run -- --screenshot /tmp/frame.png   # save one frame and exit
-cargo run -- --exit-after 5                # close after N seconds
-cargo test                                 # includes the sim crate
+cargo run                               # borderless fullscreen
+cargo run -- --windowed --sandbox       # start in the practice room
+cargo run -- --smoke-test               # parse content and simulate play, no window
+cargo run -- --demo --screenshot /tmp/frame.png   # scripted player, save a frame, exit
+cargo run -- --exit-after 5             # close after N seconds
+cargo test
 ```
 
 ## Host audit
 
-- Artix Linux (dinit), Hyprland on Wayland with XWayland.
+- Artix Linux (dinit), Hyprland on Wayland with XWayland. Wayland and X11 both verified,
+  Vulkan on the RTX 4070 SUPER.
 - rustc 1.100.1; Bevy 0.20.1 (needs 1.97.1 or newer). Verify APIs against
   `~/.cargo/registry/src/*/bevy*-0.20.1`; do not rely on memory of older Bevy.
 - Also resolved: wgpu 30, winit 0.30, gilrs 0.11, rodio 0.22, glam 0.33, ron 0.12.
 - Audio: PipeWire; the default output opened without warnings.
-- Gamepad: **none detected** (see open items).
+- Controller: Steam Controller (puck `28de:1304`). With it switched on and Steam running, the
+  game sees `Steam Virtual Gamepad`. This kernel's `hid_steam` also lists the puck, for use
+  with Steam closed (untried).
 
 ## Build storage (this machine)
 
@@ -42,40 +49,51 @@ The root disk was 98% full, so build output goes to a 25 GB ext4 image:
 - Selected by `.cargo/config.toml` (git-ignored)
 - The empty mount point is read-only, so builds fail if the image is not mounted.
 
-Usage after Phase 0 build, test and clippy: 2.9 GB. When full, run `cargo clean`.
-To grow it: unmount, `truncate -s 40G`, `e2fsck -f`, `resize2fs` on the image, mount.
+Usage after Phase 1: about 5 GB. When full, run `cargo clean`. To grow it: unmount,
+`truncate -s 40G`, `e2fsck -f`, `resize2fs` on the image, mount.
 
 ## Layout
 
-- `crates/sim`: window-free logic (tuning constants, content schema; collision, shell state
-  and world generation are stubs). It must not depend on Bevy.
-- `src/`: the Bevy game. Most modules are stubs labelled with their phase.
-- `assets/content/`: one example per category. References are not validated until Phase 2.
+- `crates/sim`: all gameplay logic, window-free. It must not depend on Bevy.
+- `src/`: turns devices into `sim::game::Input`, steps the sim at 120 Hz and draws it.
+- `assets/content/`: one example per category, plus the practice room's shape. References are
+  not validated until Phase 2.
 
-## Assumptions made
+## Decisions that refine the spec
 
-- `sim` is a separate crate so the compiler enforces the "testable without a window" rule.
-  Add `glam = "0.33"` there in Phase 1.
+Agreed with the owner:
+
+- Holding recall shows the preview rays; releasing recalls. A quick tap still feels immediate.
+- 14–18 m is a clearing's half-width; half-depth stays at 13 m or less so it fits the locked
+  camera. The default window is borderless fullscreen.
+
+Chosen during Phase 1, open to change:
+
+- Recall passes over walls and pillars, so it can never trap a shell.
+- Recall is not buffered, unlike fire and dash: a deferred recall would swallow a shot as soon
+  as the 0.18 s lockout ended.
+- Shells fire in fixed slot order.
+- A flying shell deflects off a target that survives and passes through one that shatters.
+- After its fourth bounce a shell brakes hard but can still strike until it drops below 5 m/s.
+- Perfect Catch: a tap from 0.17 s before to 0.05 s after arrival, or a skate pass (at least
+  85% of top speed, within about 16° of head-on). Taps during a recall that miss lock out
+  further taps, and mashing keeps them locked.
+- A dash follows the stick or the current drift. From a standstill, A only arms the catch.
+- Only the most recently used gamepad drives the skater.
+- The gamepad's View button also toggles the practice room. This is a development shortcut
+  that the spec does not ask for.
+- The camera eases out to 1.1× at most (the spec allows 1.2×).
 - Wayland and X11 are both enabled (Bevy 0.20 default).
 - Content is read from `assets/` beside the executable, else from the source tree. The
-  executable now lives on the build image, so the fallback matters when launching it directly.
+  executable lives on the build image, so the fallback matters when launching it directly.
 - Phase 3 shaders should be embedded in the binary, for the same reason.
 
-## Open items before or during Phase 1
+## Needs a hands-on playtest
 
-1. **The locked camera cannot frame the locked arena sizes.** At 54° pitch, 36° FOV and 34 m,
-   the screen shows about 29 m of ground depth (17.9 m beyond the look-at point, 11.0 m in
-   front), or 35 m at 1.2× zoom. A clearing of radius 14–18 m is 28–36 m deep. Proposed: treat
-   14–18 m as half-width, cap half-depth at 13 m, and aim about 3.4 m towards the viewer to
-   centre the frame.
-2. **Window shape.** A tiled, near-square window crops the arena's sides. Proposed: fit the
-   camera to the aspect ratio and default to borderless fullscreen.
-3. **Recall input.** The spec has LT recall shells and also show preview lines while held.
-   Proposed: press shows the preview, release recalls. Needs the owner's confirmation.
-4. **"Cleanly aligned skate pass"** (Perfect Catch) is undefined. Proposed: moving towards the
-   returning shell above a speed threshold. A missed dash tap should also have a short lockout,
-   so mashing cannot win the catch.
-5. **Controller.** The game saw no gamepad with a Steam Controller Puck plugged in and Steam
-   running (the controller may have been off). Without a virtual pad from Steam Input it can
-   appear as keyboard and mouse only. Check with the controller on, directly and as a
-   non-Steam game.
+- Button, stick and trigger input from the real controller. Only device detection has been
+  observed. If the sticks move the mouse, Steam is applying its desktop layout; add the game
+  to Steam as a non-Steam game. The practice room shows the raw values.
+- Rumble on firing and Perfect Catch.
+- Skating feel, recall speed, aim assist strength (all adjustable in the practice room).
+- Holding full stick towards a returning shell always gives a Perfect Catch through the skate
+  pass rule. It may be too generous.
