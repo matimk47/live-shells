@@ -10,7 +10,21 @@
 | 5: Seamless world stitching, wardens and persistence | Done (2026-12-19); owner approved ("Continue to the next phase") |
 | 6: Pause menu, polish and verification | Done (2026-12-19); owner approved ("Yeah it feels fine") |
 
-## Now: upgrades off the doors, demos in front
+## Now: the view on groups, doors that light up
+
+Asked for by the owner (2026-12-19), who found the lean towards a last foe very useful:
+
+- **The camera leans towards where the foes are thickest,** not only towards the last one. A
+  foe counts for far more the more others stand by it and the nearer it is, so a group beats a
+  straggler and two equal groups on opposite sides leave the view level. Minibosses as before.
+- **Doors light up instead of popping in:** after a beat, the lintel strip runs out, the floor
+  marks unroll, the veil pours down with sparks, the orb swells and the demo unfolds, each door
+  starting a moment after the last (about 1.5 s in all). Doors can be used from the start, and
+  ones found already open are not animated.
+- **Upgrades stay.** The owner wants to keep the idea, so the frame mods are not to be deleted.
+- Full gate passed (**187 tests**). Checked in a headless recording; not playtested.
+
+## Upgrades off the doors, demos in front
 
 Asked for by the owner (2026-12-19), after the pass below fixed the wrong door entry:
 
@@ -514,6 +528,8 @@ Chosen during Phase 2, open to change:
 
 - Shooting a door's pedestal does not equip its item. The spec allows it "while passing", but a
   stray ricochet in a cleared room would then pick a door by accident.
+- The owner wants to keep upgrades, but since they left the doors a run cannot get one. How one
+  should be offered without reading as a second Kinetic is open.
 - Doors can still offer plain Kinetic later in a run, where it replaces the oldest shell, which
   may be a better one.
 - Room changes use a curtain sweep, not the spec's stitched passages.

@@ -5,9 +5,16 @@ use glam::{Vec2, Vec3};
 
 use crate::world::World;
 
-/// What the player needs to see and may not: every miniboss still standing, else the last foe,
-/// else the open doors. Several points count as the spot between them.
-pub fn interest(world: &World, boss_room: bool, exits: &[Vec2]) -> Option<Vec2> {
+/// Foes closer to each other than this count towards one another as a group.
+const GROUP_REACH: f32 = 9.0;
+/// A foe this far from the skater counts for half as much as one beside them, before the
+/// group weighting.
+const HALF_PULL: f32 = 12.0;
+
+/// What the player needs to see and may not, with the skater at `from`: every miniboss still
+/// standing, else wherever the foes are thickest, else the open doors. Several minibosses or
+/// doors count as the spot between them.
+pub fn interest(world: &World, from: Vec2, boss_room: bool, exits: &[Vec2]) -> Option<Vec2> {
     let middle = |points: &[Vec2]| {
         (!points.is_empty()).then(|| points.iter().sum::<Vec2>() / points.len() as f32)
     };
@@ -17,9 +24,28 @@ pub fn interest(world: &World, boss_room: bool, exits: &[Vec2]) -> Option<Vec2> 
         .map(|b| b.pos)
         .collect();
     if !foes.is_empty() {
-        return middle(&foes).filter(|_| boss_room || foes.len() == 1);
+        return if boss_room {
+            middle(&foes)
+        } else {
+            Some(thickest(&foes, from))
+        };
     }
     middle(exits).filter(|_| world.cleared)
+}
+
+/// The heart of the foes. Each counts for far more the more of them stand by it and the nearer
+/// it is to the skater, so a group wins over a straggler. It slides as they move, so the view
+/// never jumps from one group to another.
+fn thickest(foes: &[Vec2], from: Vec2) -> Vec2 {
+    let (sum, total) = foes.iter().fold((Vec2::ZERO, 0.0), |(sum, total), &at| {
+        let company: f32 = foes
+            .iter()
+            .map(|other| (1.0 - at.distance(*other) / GROUP_REACH).max(0.0))
+            .sum();
+        let weight = (company * HALF_PULL / (HALF_PULL + at.distance(from))).powi(4);
+        (sum + at * weight, total + weight)
+    });
+    sum / total
 }
 
 /// How far to move the view off the skater at `from` to show `target`: half way there, so that
@@ -89,27 +115,46 @@ mod tests {
     }
 
     #[test]
-    fn the_view_seeks_the_last_foe_a_boss_or_the_open_doors() {
+    fn the_view_seeks_the_foes_a_boss_or_the_open_doors() {
         let exits = [Vec2::new(-10.0, -20.0), Vec2::new(10.0, -20.0)];
         let between_exits = Vec2::new(0.0, -20.0);
+        let skater = Vec2::ZERO;
         let mut world = World::default();
-        assert_eq!(interest(&world, false, &exits), None, "doors still shut");
+        let seek = |world: &World, boss| interest(world, skater, boss, &exits);
+        assert_eq!(seek(&world, false), None, "doors still shut");
 
         foe(&mut world, Vec2::new(4.0, 0.0));
         let second = foe(&mut world, Vec2::new(8.0, 2.0));
-        assert_eq!(interest(&world, false, &exits), None, "a fight, not a hunt");
-        assert_eq!(interest(&world, true, &exits), Some(Vec2::new(6.0, 1.0)));
+        let pair = seek(&world, false).unwrap();
+        assert!(pair.x > 4.0 && pair.x < 6.0, "leans to the nearer: {pair}");
+        assert_eq!(seek(&world, true), Some(Vec2::new(6.0, 1.0)));
 
         for e in &mut world.entities {
             e.body.dead |= e.body.uid == second;
         }
-        assert_eq!(interest(&world, false, &exits), Some(Vec2::new(4.0, 0.0)));
+        assert_eq!(seek(&world, false), Some(Vec2::new(4.0, 0.0)));
 
         world.clear();
         world.cleared = true;
-        assert_eq!(interest(&world, false, &exits), Some(between_exits));
-        assert_eq!(interest(&world, true, &exits), Some(between_exits));
-        assert_eq!(interest(&world, false, &[]), None);
+        assert_eq!(seek(&world, false), Some(between_exits));
+        assert_eq!(seek(&world, true), Some(between_exits));
+        assert_eq!(interest(&world, skater, false, &[]), None);
+    }
+
+    #[test]
+    fn a_group_outweighs_a_straggler_and_equal_groups_keep_the_view_level() {
+        let group = [(20.0, 0.0), (21.0, 1.0), (21.0, -1.0)].map(Vec2::from);
+        let with = |more: &[Vec2]| [&group[..], more].concat();
+
+        let straggler = thickest(&with(&[Vec2::new(-20.0, 0.0)]), Vec2::ZERO);
+        assert!(straggler.distance(group[0]) < 2.0, "{straggler}");
+        // Even one close enough to be on screen anyway does not hold the view.
+        let close = thickest(&with(&[Vec2::new(-5.0, 0.0)]), Vec2::ZERO);
+        assert!(close.x > 8.0, "{close}");
+
+        let mirrored = group.map(|p| -p);
+        let level = thickest(&with(&mirrored), Vec2::ZERO);
+        assert!(level.length() < 0.1, "{level}");
     }
 
     #[test]

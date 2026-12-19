@@ -1,5 +1,5 @@
 //! Tilted telephoto camera: follows the skater, leans towards the aim and towards what has to
-//! be seen (a miniboss, the last foe, the open doors), eases out when shells rest far off, adds
+//! be seen (a miniboss, the thick of the foes, the open doors), eases out when shells rest far off, adds
 //! micro shake, selective bloom, grain/vignette and the optional low-res looks: 640×360 Pixel
 //! Mode and 320×180 8-bit mode.
 
@@ -355,7 +355,7 @@ fn follow(
     }
     let seeking = if session.run.phase == RunPhase::Playing {
         let exits: Vec<Vec2> = session.run.archways.iter().map(|a| a.pos).collect();
-        interest(&game.world, session.run.is_warden, &exits)
+        interest(&game.world, player_pos, session.run.is_warden, &exits)
     } else {
         None
     };

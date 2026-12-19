@@ -1,6 +1,8 @@
 //! Exit archway gates, glowing floor threshold runners and floating reward emblems.
 //! Gates stay low and sit inside the north wall line so they read unmistakably from the
-//! tilted 54° camera.
+//! tilted 54° camera. When the last foe falls they light up one after another.
+
+use std::f32::consts::PI;
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
@@ -11,6 +13,7 @@ use crate::shading::{
     EditionKind, EditionMat, FxMat, FxMode, Surface, make_edition_mat, make_fx_mat,
 };
 use crate::style::Style;
+use crate::vfx::ParticleStore;
 
 /// Gate height stays compact above the 1.45 m rim wall so it never blends into colonnades.
 const POST_HEIGHT: f32 = 1.85;
@@ -18,6 +21,52 @@ const LINTEL_Y: f32 = 1.98;
 const ORB_BASE_Y: f32 = 1.05;
 /// Pull the gate forward inside the north wall face so the whole silhouette is visible.
 pub const INSIDE_OFFSET_Z: f32 = 0.55;
+
+/// A beat after the last foe falls, while the view swings towards the doors.
+const BEAT: f32 = 0.35;
+/// Seconds between one gate lighting and the next.
+const STAGGER: f32 = 0.18;
+/// When each part of a gate starts, after the gate's turn has come.
+const STRIP_AT: f32 = 0.0;
+const FLOOR_AT: f32 = 0.1;
+const VEIL_AT: f32 = 0.2;
+const ORB_AT: f32 = 0.35;
+/// The demonstration over the gate comes last, and takes this long to unfold.
+pub const STAGE_AT: f32 = 0.55;
+pub const STAGE_SECS: f32 = 0.45;
+
+/// Seconds from the clearing being won to the turn of the gate at `door`.
+pub fn gate_wait(door: usize) -> f32 {
+    BEAT + door as f32 * STAGGER
+}
+
+/// From 0 to 1 as `t` does, overshooting a little before it settles.
+pub fn pop(t: f32) -> f32 {
+    let u = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + u * u * (2.70158 * u + 1.70158)
+}
+
+/// A part of a gate's open look on its way in.
+#[derive(Component)]
+struct Arrive {
+    /// Seconds since this part's turn came: negative while it waits.
+    age: f32,
+    secs: f32,
+    motion: Motion,
+    /// The locked part it takes over from.
+    replaces: Option<Entity>,
+    /// Where sparks fly as it lands, and their colour.
+    splash: Option<(Vec2, Color)>,
+}
+
+#[derive(Clone, Copy)]
+enum Motion {
+    /// Stretches out from nothing along `axes`, holding still the point `pivot` away from its
+    /// resting place `rest`.
+    Grow { axes: Vec3, pivot: Vec3, rest: Vec3 },
+    /// Takes over at full size and swells once.
+    Swell,
+}
 
 #[derive(Component)]
 struct ArchView;
@@ -33,6 +82,8 @@ struct RewardHalo(f32);
 struct ArchLight {
     open: bool,
     phase: f32,
+    /// Seconds since the light began to come up: negative while it waits.
+    age: f32,
 }
 
 #[derive(Default)]
@@ -42,7 +93,7 @@ struct ArchState {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (rebuild, animate));
+    app.add_systems(Update, (rebuild, arrive, animate).chain());
 }
 
 fn hex_to_color(rgb: [u8; 3]) -> Color {
@@ -95,6 +146,8 @@ fn rebuild(
 ) {
     let open = session.game.world.cleared && !session.run.archways.is_empty();
     let moved = state.layout != Some(session.layout);
+    // Only doors opening before the player's eyes are animated, not ones found open.
+    let lighting = open && !state.open && !moved;
     if moved || state.open != open {
         for entity in &old_arch {
             commands.entity(entity).despawn();
@@ -149,87 +202,114 @@ fn rebuild(
                 Transform::from_xyz(0.0, LINTEL_Y, 0.0),
             ));
 
-            // Glowing front inlay strip along the lintel face (dim while locked, bright when open).
-            let inlay_strength = if open { 2.4 } else { 0.45 };
-            let inlay_mat = surfaces.add(StandardMaterial {
-                base_color: if open {
-                    theme_color
-                } else {
-                    Color::srgb(0.55, 0.52, 0.46)
-                },
-                emissive: LinearRgba::from(theme_color) * inlay_strength,
-                unlit: true,
-                ..default()
-            });
-            commands.entity(root).with_child((
-                Mesh3d(inlay_mesh.clone()),
-                MeshMaterial3d(inlay_mat),
-                Transform::from_xyz(0.0, LINTEL_Y, 0.40),
-                NotShadowCaster,
-            ));
-
-            // Ground threshold runner extending south into the playable floor.
-            let runner_color = if open {
-                theme_color.with_alpha(0.38)
+            // The parts that change between the locked look and the open one. Lighting spawns
+            // both, and each open part retires its locked twin as it arrives.
+            let looks: &[bool] = if lighting {
+                &[false, true]
+            } else if open {
+                &[true]
             } else {
-                theme_color.with_alpha(0.11)
+                &[false]
             };
-            let runner_mat = surfaces.add(StandardMaterial {
-                base_color: runner_color,
-                emissive: LinearRgba::from(theme_color) * if open { 1.35 } else { 0.18 },
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                ..default()
-            });
-            commands.entity(root).with_child((
-                Mesh3d(runner_mesh.clone()),
-                MeshMaterial3d(runner_mat),
-                Transform::from_xyz(0.0, 0.025, 1.25),
-                NotShadowCaster,
-            ));
+            let mut locked = Vec::new();
+            let mut lit_parts = Vec::new();
+            for &lit in looks {
+                // A twin on its way out sits a hair back, so that the two never flicker.
+                let sunk = if lighting && !lit { 0.006 } else { 0.0 };
 
-            // Twin angled floor chevrons pointing clearly through the gate exit.
-            let chev_strength = if open { 2.1 } else { 0.25 };
-            let chev_mat = surfaces.add(StandardMaterial {
-                base_color: theme_color.with_alpha(if open { 0.85 } else { 0.30 }),
-                emissive: LinearRgba::from(theme_color) * chev_strength,
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                ..default()
-            });
-            for (sx, rot) in [(-0.56_f32, 0.52), (0.56, -0.52)] {
-                commands.entity(root).with_child((
-                    Mesh3d(chevron_mesh.clone()),
-                    MeshMaterial3d(chev_mat.clone()),
-                    Transform::from_xyz(sx, 0.032, 1.55).with_rotation(Quat::from_rotation_y(rot)),
-                    NotShadowCaster,
+                // Glowing front inlay strip along the lintel face.
+                let inlay_mat = surfaces.add(StandardMaterial {
+                    base_color: if lit {
+                        theme_color
+                    } else {
+                        Color::srgb(0.55, 0.52, 0.46)
+                    },
+                    emissive: LinearRgba::from(theme_color) * if lit { 2.4 } else { 0.45 },
+                    unlit: true,
+                    ..default()
+                });
+                let inlay = commands
+                    .spawn((
+                        ChildOf(root),
+                        Mesh3d(inlay_mesh.clone()),
+                        MeshMaterial3d(inlay_mat),
+                        Transform::from_xyz(0.0, LINTEL_Y, 0.40 - sunk),
+                        NotShadowCaster,
+                    ))
+                    .id();
+
+                // Ground threshold runner extending south into the playable floor.
+                let runner_mat = surfaces.add(StandardMaterial {
+                    base_color: theme_color.with_alpha(if lit { 0.38 } else { 0.11 }),
+                    emissive: LinearRgba::from(theme_color) * if lit { 1.35 } else { 0.18 },
+                    alpha_mode: AlphaMode::Blend,
+                    unlit: true,
+                    ..default()
+                });
+                let runner = commands
+                    .spawn((
+                        ChildOf(root),
+                        Mesh3d(runner_mesh.clone()),
+                        MeshMaterial3d(runner_mat),
+                        Transform::from_xyz(0.0, 0.025 - sunk, 1.25),
+                        NotShadowCaster,
+                    ))
+                    .id();
+
+                // Twin angled floor chevrons pointing clearly through the gate exit.
+                let chev_mat = surfaces.add(StandardMaterial {
+                    base_color: theme_color.with_alpha(if lit { 0.85 } else { 0.30 }),
+                    emissive: LinearRgba::from(theme_color) * if lit { 2.1 } else { 0.25 },
+                    alpha_mode: AlphaMode::Blend,
+                    unlit: true,
+                    ..default()
+                });
+                let [left, right] = [(-0.56_f32, 0.52), (0.56, -0.52)].map(|(sx, rot)| {
+                    commands
+                        .spawn((
+                            ChildOf(root),
+                            Mesh3d(chevron_mesh.clone()),
+                            MeshMaterial3d(chev_mat.clone()),
+                            Transform::from_xyz(sx, 0.032 - sunk, 1.55)
+                                .with_rotation(Quat::from_rotation_y(rot)),
+                            NotShadowCaster,
+                        ))
+                        .id()
+                });
+
+                // Orb uses matching Balatro edition shader: dimmed preview while locked,
+                // blazing when open.
+                let orb_col = reward_color(&content, &arch.shell, style.shell_color);
+                let orb_mat = editions.add(make_edition_mat(
+                    if lit {
+                        orb_col
+                    } else {
+                        orb_col.mix(&Color::srgb(0.45, 0.48, 0.55), 0.48)
+                    },
+                    LinearRgba::from(orb_col) * if lit { 1.65 } else { 0.25 },
+                    0.15,
+                    0.60,
+                    reward_edition(&content, &arch.shell),
+                    if lit { 1.45 } else { 0.45 },
+                    phase * 0.4,
                 ));
-            }
+                let orb = commands
+                    .spawn((
+                        ChildOf(root),
+                        RewardOrb(phase),
+                        Mesh3d(orb_mesh.clone()),
+                        MeshMaterial3d(orb_mat),
+                        Transform::from_xyz(0.0, ORB_BASE_Y, 1.05),
+                    ))
+                    .id();
 
-            // Orb uses matching Balatro edition shader: dimmed preview while locked, blazing when open.
-            let orb_col = reward_color(&content, &arch.shell, style.shell_color);
-            let orb_kind = reward_edition(&content, &arch.shell);
-            let orb_intensity = if open { 1.45 } else { 0.45 };
-            let orb_emissive = if open { 1.65 } else { 0.25 };
-            let orb_mat = editions.add(make_edition_mat(
-                if open {
-                    orb_col
+                let spawned = [inlay, runner, left, right, orb];
+                if lit {
+                    lit_parts = spawned.to_vec();
                 } else {
-                    orb_col.mix(&Color::srgb(0.45, 0.48, 0.55), 0.48)
-                },
-                LinearRgba::from(orb_col) * orb_emissive,
-                0.15,
-                0.60,
-                orb_kind,
-                orb_intensity,
-                phase * 0.4,
-            ));
-            commands.entity(root).with_child((
-                RewardOrb(phase),
-                Mesh3d(orb_mesh.clone()),
-                MeshMaterial3d(orb_mat),
-                Transform::from_xyz(0.0, ORB_BASE_Y, 1.05),
-            ));
+                    locked = spawned.to_vec();
+                }
+            }
             commands.entity(root).with_child((
                 RewardHalo(phase),
                 Mesh3d(halo_mesh.clone()),
@@ -239,7 +319,15 @@ fn rebuild(
             ));
             // Dynamic exit gate beacon light (softly glows at night when locked, blazes when open).
             commands.entity(root).with_child((
-                ArchLight { open, phase },
+                ArchLight {
+                    open,
+                    phase,
+                    age: if lighting {
+                        -(gate_wait(i) + VEIL_AT)
+                    } else {
+                        f32::INFINITY
+                    },
+                },
                 PointLight {
                     color: theme_color,
                     intensity: 0.0,
@@ -267,13 +355,99 @@ fn rebuild(
                     phase,
                     1.15,
                 ));
-                commands.entity(root).with_child((
-                    Mesh3d(portal_mesh.clone()),
-                    MeshMaterial3d(veil),
-                    Transform::from_xyz(0.0, 0.92, 0.08),
-                    NotShadowCaster,
-                ));
+                let veil = commands
+                    .spawn((
+                        ChildOf(root),
+                        Mesh3d(portal_mesh.clone()),
+                        MeshMaterial3d(veil),
+                        Transform::from_xyz(0.0, 0.92, 0.08),
+                        NotShadowCaster,
+                    ))
+                    .id();
+
+                if lighting {
+                    let turn = gate_wait(i);
+                    let mut bring_in =
+                        |part: Entity, at: f32, secs: f32, motion, replaces, splash| {
+                            commands.entity(part).insert((
+                                Visibility::Hidden,
+                                Arrive {
+                                    age: -(turn + at),
+                                    secs,
+                                    motion,
+                                    replaces,
+                                    splash,
+                                },
+                            ));
+                        };
+                    let grow = |axes, pivot, rest| Motion::Grow { axes, pivot, rest };
+                    let [inlay, runner, left, right, orb] = [0, 1, 2, 3, 4].map(|k| lit_parts[k]);
+                    let strip = grow(Vec3::X, Vec3::ZERO, Vec3::new(0.0, LINTEL_Y, 0.40));
+                    bring_in(inlay, STRIP_AT, 0.25, strip, Some(locked[0]), None);
+                    // Unrolls from the gate into the room.
+                    let floor = grow(
+                        Vec3::Z,
+                        Vec3::new(0.0, 0.0, -1.175),
+                        Vec3::new(0.0, 0.025, 1.25),
+                    );
+                    bring_in(runner, FLOOR_AT, 0.35, floor, Some(locked[1]), None);
+                    for (part, old, sx) in [(left, locked[2], -0.56), (right, locked[3], 0.56)] {
+                        let arm = grow(Vec3::X, Vec3::ZERO, Vec3::new(sx, 0.032, 1.55));
+                        bring_in(part, FLOOR_AT + 0.25, 0.25, arm, Some(old), None);
+                    }
+                    // Pours down from the lintel.
+                    let pour = grow(
+                        Vec3::Y,
+                        Vec3::new(0.0, 0.86, 0.0),
+                        Vec3::new(0.0, 0.92, 0.08),
+                    );
+                    let foot = Vec2::new(arch.pos.x, arch.pos.y + INSIDE_OFFSET_Z + 0.3);
+                    bring_in(veil, VEIL_AT, 0.35, pour, None, Some((foot, theme_color)));
+                    bring_in(orb, ORB_AT, 0.4, Motion::Swell, Some(locked[4]), None);
+                }
             }
+        }
+    }
+}
+
+fn arrive(
+    mut commands: Commands,
+    time: Res<Time>,
+    mut particles: ResMut<ParticleStore>,
+    mut parts: Query<(Entity, &mut Arrive, &mut Transform, &mut Visibility)>,
+) {
+    for (entity, mut part, mut at, mut visibility) in &mut parts {
+        part.age += time.delta_secs();
+        if part.age < 0.0 {
+            continue;
+        }
+        visibility.set_if_neq(Visibility::Inherited);
+        let t = (part.age / part.secs).min(1.0);
+        match part.motion {
+            Motion::Grow { axes, pivot, rest } => {
+                // Never quite nothing: a flattened mesh has no normals to light.
+                let left = (1.0 - t).powi(3).min(0.999);
+                let scale = Vec3::ONE - axes * left;
+                at.scale = scale;
+                at.translation = rest + pivot * (Vec3::ONE - scale);
+            }
+            Motion::Swell => {
+                if let Some(old) = part.replaces.take() {
+                    commands.entity(old).try_despawn();
+                }
+                at.scale = Vec3::splat(1.0 + 0.45 * (t * PI).sin());
+            }
+        }
+        if t >= 1.0 {
+            if let Some(old) = part.replaces.take() {
+                commands.entity(old).try_despawn();
+            }
+            if let Some((foot, color)) = part.splash {
+                let glow = color.to_linear() * 2.0;
+                particles.sparks(foot, 16, 4.0, glow);
+                particles.ring(foot, 0.5, 2.6, 0.5, glow, true);
+            }
+            commands.entity(entity).remove::<Arrive>();
         }
     }
 }
@@ -283,7 +457,7 @@ fn animate(
     day_cycle: Res<crate::style::DayCycle>,
     mut orbs: Query<(&RewardOrb, &mut Transform), Without<RewardHalo>>,
     mut halos: Query<(&RewardHalo, &mut Transform), Without<RewardOrb>>,
-    mut lights: Query<(&ArchLight, &mut PointLight)>,
+    mut lights: Query<(&mut ArchLight, &mut PointLight)>,
 ) {
     let t = time.elapsed_secs();
     let lamp = day_cycle.lantern_factor(0.05);
@@ -295,12 +469,15 @@ fn animate(
         at.translation.y = ORB_BASE_Y + (t * 2.3 + halo.0).sin() * 0.14;
         at.rotation = Quat::from_rotation_z(t * 1.1 + halo.0) * Quat::from_rotation_x(1.1);
     }
-    for (arch_light, mut light) in &mut lights {
+    for (mut arch_light, mut light) in &mut lights {
+        arch_light.age += time.delta_secs();
         let pulse = 0.92 + 0.08 * (t * 3.1 + arch_light.phase).sin();
+        let locked = 70_000.0 * lamp;
         light.intensity = if arch_light.open {
-            (95_000.0 + 185_000.0 * lamp) * pulse
+            let up = (arch_light.age / 0.4).clamp(0.0, 1.0);
+            locked.lerp(95_000.0 + 185_000.0 * lamp, up) * pulse
         } else {
-            70_000.0 * lamp * pulse
+            locked * pulse
         };
     }
 }

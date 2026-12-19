@@ -11,7 +11,9 @@ use sim::pedestal::{Pedestal, STAGE_HALF};
 use sim::shell::{Shell, ShellState};
 
 use crate::GameContent;
-use crate::archways::{INSIDE_OFFSET_Z, reward_color, theme_color};
+use crate::archways::{
+    INSIDE_OFFSET_Z, STAGE_AT, STAGE_SECS, gate_wait, pop, reward_color, theme_color,
+};
 use crate::entities::draw_mark;
 use crate::session::Session;
 use crate::shading::OnTopMat;
@@ -43,12 +45,19 @@ struct Stage {
     shell: Handle<OnTopMat>,
     tails: Vec<VecDeque<Vec2>>,
     flashes: Vec<Flash>,
+    /// Seconds since the stage began to unfold: negative while it waits its turn.
+    age: f32,
 }
 
 impl Stage {
+    /// How far unfolded it is, 1 once it is all there.
+    fn grow(&self) -> f32 {
+        pop(self.age / STAGE_SECS)
+    }
+
     /// Where a point of the stage is in the room.
     fn place(&self, p: Vec2, height: f32) -> Vec3 {
-        self.centre + Vec3::new(p.x * SCALE, height, p.y * SCALE)
+        self.centre + Vec3::new(p.x * SCALE, height, p.y * SCALE) * self.grow()
     }
 }
 
@@ -72,9 +81,9 @@ struct Kit {
 #[derive(Default, Reflect, GizmoConfigGroup)]
 struct StageLines;
 
-/// The fixed scenery of a stage.
+/// The fixed scenery of a stage, by the stage's place in the list.
 #[derive(Component)]
-struct Backdrop;
+struct Backdrop(usize);
 
 /// One moving thing on a stage. Pieces are reused from frame to frame.
 #[derive(Component)]
@@ -124,6 +133,8 @@ fn arrange(
     if *built == Some((session.layout, open)) {
         return;
     }
+    // Only stages opening before the player's eyes unfold, not ones found open.
+    let lighting = open && *built == Some((session.layout, false));
     *built = Some((session.layout, open));
     for entity in &backdrops {
         commands.entity(entity).despawn();
@@ -145,7 +156,7 @@ fn arrange(
     );
     // Solid, so that the lines drawn over it are never sorted underneath.
     let backing = surfaces.add(flat(Color::srgb_u8(0x1C, 0x1F, 0x36)));
-    for arch in &session.run.archways {
+    for (door, arch) in session.run.archways.iter().enumerate() {
         let catalog = &content.0;
         let Some(pedestal) = Pedestal::shell(catalog, &arch.shell) else {
             continue;
@@ -153,14 +164,27 @@ fn arrange(
         let centre = Vec3::new(arch.pos.x, HEIGHT, arch.pos.y + INSIDE_OFFSET_Z - NORTH);
         let color = reward_color(&content, &arch.shell, style.shell_color);
         let rim = theme_color(arch.risky);
+        let age = if lighting {
+            -(gate_wait(door) + STAGE_AT)
+        } else {
+            f32::INFINITY
+        };
+        // Folded away until its turn.
+        let hidden = if lighting {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        };
         commands.spawn((
-            Backdrop,
+            Backdrop(stages.0.len()),
+            hidden,
             Mesh3d(disc.clone()),
             MeshMaterial3d(backing.clone()),
             Transform::from_translation(centre - Vec3::Y * 0.08),
         ));
         commands.spawn((
-            Backdrop,
+            Backdrop(stages.0.len()),
+            hidden,
             Mesh3d(rim_mesh.clone()),
             MeshMaterial3d(surfaces.add(flat(rim))),
             Transform::from_translation(centre),
@@ -173,6 +197,7 @@ fn arrange(
             centre,
             color,
             rim,
+            age,
         });
     }
 }
@@ -226,7 +251,7 @@ fn boosted(shell: &Shell) -> bool {
 fn draw(
     mut commands: Commands,
     time: Res<Time>,
-    stages: Res<Stages>,
+    mut stages: ResMut<Stages>,
     style: Res<Style>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut surfaces: ResMut<Assets<OnTopMat>>,
@@ -239,6 +264,7 @@ fn draw(
         ),
         With<Piece>,
     >,
+    mut backdrops: Query<(&Backdrop, &mut Transform, &mut Visibility), Without<Piece>>,
     mut pool: Local<Vec<Entity>>,
     mut kit: Local<Option<Kit>>,
     mut gizmos: Gizmos<StageLines>,
@@ -257,13 +283,29 @@ fn draw(
 
     let lie = Quat::from_rotation_x(FRAC_PI_2);
     let mut wanted: Vec<(Handle<Mesh>, Handle<OnTopMat>, Transform)> = Vec::new();
+    for stage in &mut stages.0 {
+        stage.age += time.delta_secs();
+    }
+    for (backdrop, mut at, mut visibility) in &mut backdrops {
+        let Some(grow) = stages.0.get(backdrop.0).map(Stage::grow) else {
+            continue;
+        };
+        if grow > 0.0 {
+            at.scale = Vec3::splat(grow);
+            visibility.set_if_neq(Visibility::Inherited);
+        }
+    }
     for stage in &stages.0 {
+        let grow = stage.grow();
+        if grow <= 0.0 {
+            continue;
+        }
         let game = stage.pedestal.game();
         let mut piece = |mesh: &Handle<Mesh>, material: &Handle<OnTopMat>, at: Vec3, size: Vec3| {
             wanted.push((
                 mesh.clone(),
                 material.clone(),
-                Transform::from_translation(at).with_scale(size),
+                Transform::from_translation(at).with_scale(size * grow),
             ));
         };
 
@@ -297,7 +339,7 @@ fn draw(
         if player.boost > 0.0 {
             gizmos.circle(
                 Isometry3d::new(stage.place(player.pos, 0.05), lie),
-                1.1 * SCALE,
+                1.1 * SCALE * grow,
                 stage.color,
             );
         }
@@ -371,12 +413,12 @@ fn draw(
             let t = flash.age / FLASH_SECS;
             gizmos.circle(
                 Isometry3d::new(stage.place(flash.at, 0.2), lie),
-                flash.radius * SCALE * (0.35 + 0.65 * t),
+                flash.radius * SCALE * grow * (0.35 + 0.65 * t),
                 flash.color.with_alpha(1.0 - t),
             );
         }
         for mark in game.marks() {
-            draw_mark(&mut gizmos, mark, &style, SCALE, |p, height| {
+            draw_mark(&mut gizmos, mark, &style, SCALE * grow, |p, height| {
                 stage.place(p, height)
             });
         }

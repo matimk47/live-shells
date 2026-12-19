@@ -13,6 +13,7 @@ use bevy::prelude::*;
 
 pub use glow::Glows;
 pub use juice::Shake;
+pub use particles::ParticleStore;
 
 pub fn plugin(app: &mut App) {
     app.add_plugins((

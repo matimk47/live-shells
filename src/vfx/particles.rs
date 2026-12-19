@@ -49,7 +49,7 @@ struct Mote {
 }
 
 #[derive(Resource, Default)]
-struct ParticleStore {
+pub struct ParticleStore {
     items: Vec<Particle>,
     motes: Vec<Mote>,
     seed: u32,
@@ -88,7 +88,7 @@ impl ParticleStore {
         });
     }
 
-    fn ring(&mut self, pos: Vec2, start: f32, end: f32, life: f32, col: LinearRgba, add: bool) {
+    pub fn ring(&mut self, pos: Vec2, start: f32, end: f32, life: f32, col: LinearRgba, add: bool) {
         self.push(Particle {
             kind: Kind::Ring,
             pos: Vec3::new(pos.x, 0.08, pos.y),
@@ -102,7 +102,7 @@ impl ParticleStore {
         });
     }
 
-    fn sparks(&mut self, pos: Vec2, count: usize, speed: f32, col: LinearRgba) {
+    pub fn sparks(&mut self, pos: Vec2, count: usize, speed: f32, col: LinearRgba) {
         for _ in 0..count {
             let angle = self.rand() * std::f32::consts::TAU;
             let spd = speed * (0.45 + self.rand() * 0.75);
