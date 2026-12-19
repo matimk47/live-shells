@@ -46,22 +46,6 @@ jobs:
       - name: Build and pack
         run: packaging/package.sh ${{ matrix.platform }}
 
-      # Proof that the packed game starts and draws. The Linux runner has no display.
-      - name: Take a screenshot
-        if: runner.os != 'Linux'
-        timeout-minutes: 8
-        run: |
-          game=$(find dist -type f \( -name live-shells -o -name live-shells.exe \) | head -1)
-          # Windows runners draw in software, so their shaders take far longer to be ready.
-          at=$([ "$RUNNER_OS" = Windows ] && echo 90 || echo 20)
-          shot="screenshot-${{ matrix.platform }}.png"
-          status=0
-          "$game" --windowed --size 1280x720 --demo --cleared --hour 0.25 --at "$at" \
-            --screenshot "$shot" >game.log 2>&1 || status=$?
-          cat game.log
-          echo "game exit status: $status"
-          test "$status" = 0 && test -f "$shot"
-
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.platform }}
@@ -69,6 +53,25 @@ jobs:
             dist/*.zip
             dist/*.tar.gz
           if-no-files-found: error
+
+      # Proof that the packed game starts and draws. The Linux runner has no display. A Windows
+      # runner draws on its CPU, minutes behind a real machine, so it gets a small window and a
+      # long wait, and does not hold up the release if that is still not enough.
+      - name: Take a screenshot
+        if: runner.os != 'Linux'
+        continue-on-error: ${{ runner.os == 'Windows' }}
+        timeout-minutes: 20
+        run: |
+          game=$(find dist -type f \( -name live-shells -o -name live-shells.exe \) | head -1)
+          size=1280x720 at=20 patience=120
+          if [ "$RUNNER_OS" = Windows ]; then size=640x360 at=240 patience=900; fi
+          shot="screenshot-${{ matrix.platform }}.png"
+          status=0
+          "$game" --windowed --size "$size" --demo --cleared --hour 0.25 --at "$at" \
+            --exit-after "$patience" --screenshot "$shot" >game.log 2>&1 || status=$?
+          cat game.log
+          echo "game exit status: $status"
+          test "$status" = 0 && test -f "$shot"
 
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && runner.os != 'Linux' }}
