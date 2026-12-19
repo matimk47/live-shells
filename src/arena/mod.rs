@@ -175,28 +175,57 @@ fn faceted(mesh: Mesh) -> Mesh {
     mesh.with_duplicated_vertices().with_computed_flat_normals()
 }
 
+/// Meshes gathered by the material they wear.
+type Welds<M> = Vec<(Handle<M>, Mesh)>;
+
+/// Adds `mesh`, moved to `at`, to whatever already wears `material`. Arena materials are
+/// flat colour, so positions and normals are all a mesh needs.
+fn weld<M: Asset>(welds: &mut Welds<M>, mesh: Mesh, material: &Handle<M>, at: Transform) {
+    let mut mesh = mesh.with_duplicated_vertices();
+    mesh.remove_attribute(Mesh::ATTRIBUTE_UV_0);
+    let mesh = mesh.transformed_by(at);
+    match welds.iter_mut().find(|(other, _)| other == material) {
+        Some((_, whole)) => whole
+            .merge(&mesh)
+            .expect("every part has positions and normals only"),
+        None => welds.push((material.clone(), mesh)),
+    }
+}
+
+/// Spawns the arena. What never moves is welded into one mesh for each material, since the
+/// renderer's cost each frame grows with the number of meshes.
 struct Builder<'a, 'w, 's> {
     commands: &'a mut Commands<'w, 's>,
     meshes: &'a mut Assets<Mesh>,
+    surfaces: Welds<Surface>,
+    stones: Welds<StoneMat>,
 }
 
 impl Builder<'_, '_, '_> {
     fn add(&mut self, mesh: Mesh, material: &Handle<Surface>, transform: Transform) {
-        self.commands.spawn((
-            ArenaPart,
-            Mesh3d(self.meshes.add(mesh)),
-            MeshMaterial3d(material.clone()),
-            transform,
-        ));
+        weld(&mut self.surfaces, mesh, material, transform);
     }
 
     fn add_stone(&mut self, mesh: Mesh, material: &Handle<StoneMat>, transform: Transform) {
-        self.commands.spawn((
-            ArenaPart,
-            Mesh3d(self.meshes.add(mesh)),
-            MeshMaterial3d(material.clone()),
-            transform,
-        ));
+        weld(&mut self.stones, mesh, material, transform);
+    }
+
+    /// Spawns what was welded.
+    fn finish(self) {
+        for (material, mesh) in self.surfaces {
+            self.commands.spawn((
+                ArenaPart,
+                Mesh3d(self.meshes.add(mesh)),
+                MeshMaterial3d(material),
+            ));
+        }
+        for (material, mesh) in self.stones {
+            self.commands.spawn((
+                ArenaPart,
+                Mesh3d(self.meshes.add(mesh)),
+                MeshMaterial3d(material),
+            ));
+        }
     }
 
     fn stone_block_at(
@@ -353,13 +382,17 @@ impl Builder<'_, '_, '_> {
                 Visibility::default(),
             ))
             .id();
+        // An island drifts as one piece.
+        let mut welded = Welds::new();
         for (mesh, material, transform) in parts {
+            weld(&mut welded, mesh, &material, transform);
+        }
+        for (material, mesh) in welded {
             let child = self
                 .commands
                 .spawn((
                     Mesh3d(self.meshes.add(mesh)),
                     MeshMaterial3d(material),
-                    transform,
                     NotShadowCaster,
                 ))
                 .id();
@@ -1303,6 +1336,8 @@ fn rebuild(
     let mut build = Builder {
         commands: &mut commands,
         meshes: &mut meshes,
+        surfaces: Welds::new(),
+        stones: Welds::new(),
     };
     rim(&mut build, arena, &style);
     for wall in arena.walls.iter().filter(|w| w.alive) {
@@ -1474,6 +1509,7 @@ fn rebuild(
             );
         }
     }
+    build.finish();
 }
 
 fn drift_islands(time: Res<Time>, mut islands: Query<(&Drift, &mut Transform)>) {

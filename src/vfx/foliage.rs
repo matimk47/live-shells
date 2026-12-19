@@ -15,6 +15,9 @@ use crate::style::{DayCycle, Style};
 /// Only what could be on screen is rebuilt each frame.
 const REACH: Vec2 = Vec2::new(30.0, 24.0);
 const FIREFLIES: usize = 90;
+/// The garden is rebuilt a slice at a time, one slice a frame, to keep each frame's upload
+/// small. Sway is slow enough that nobody sees a plant move at a quarter of the frame rate.
+const SLICES: usize = 4;
 /// Screen right and screen up for a sprite facing the camera.
 const FACING: [Vec3; 2] = [Vec3::X, Vec3::new(0.0, 0.59, -0.81)];
 const FLAT: [Vec3; 2] = [Vec3::X, Vec3::Z];
@@ -47,13 +50,9 @@ struct Garden {
     built: Option<(u32, u32)>,
 }
 
-/// The two meshes rebuilt every frame: lit leaves, and things that shine.
+/// For each slice: lit leaves, things that shine, and their halos.
 #[derive(Resource)]
-struct GardenMeshes {
-    leaves: Handle<Mesh>,
-    bright: Handle<Mesh>,
-    halos: Handle<Mesh>,
-}
+struct GardenMeshes([[Handle<Mesh>; 3]; SLICES]);
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Garden>()
@@ -80,25 +79,20 @@ fn setup(
         cull_mode: None,
         ..default()
     });
-    let mut layer = |material: Handle<StandardMaterial>| {
+    let mut layer = |material: &Handle<StandardMaterial>| {
         let mesh = meshes.add(Brush::default().mesh());
         commands.spawn((
             Mesh3d(mesh.clone()),
-            MeshMaterial3d(material),
+            MeshMaterial3d(material.clone()),
             NotShadowCaster,
-            // The mesh spans the room and changes every frame.
+            // The mesh spans the room and keeps changing.
             bevy::camera::visibility::NoFrustumCulling,
         ));
         mesh
     };
-    let leaves = layer(leaf_material);
-    let bright = layer(bright_material);
-    let halos = layer(style.glow.clone());
-    commands.insert_resource(GardenMeshes {
-        leaves,
-        bright,
-        halos,
-    });
+    let slices =
+        std::array::from_fn(|_| [&leaf_material, &bright_material, &style.glow].map(&mut layer));
+    commands.insert_resource(GardenMeshes(slices));
 }
 
 /// A repeatable stream of values in `0..1`.
@@ -283,13 +277,15 @@ fn draw(
     mut garden: ResMut<Garden>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut brushes: Local<[Brush; 3]>,
+    mut turn: Local<usize>,
+    mut drawn: Local<[f32; SLICES]>,
 ) {
     let key = (session.layout, session.game.arena.version);
-    if garden.built != Some(key) {
+    let fresh = garden.built != Some(key);
+    if fresh {
         garden.built = Some(key);
         grow(&mut garden, &session);
     }
-    let dt = time.delta_secs();
     let now = time.elapsed_secs();
     let game = &session.game;
     let focus = game.player.pos;
@@ -321,70 +317,73 @@ fn draw(
         glow: times(glow, 1.1 + night * 1.6),
     };
 
-    for brush in brushes.iter_mut() {
-        brush.clear();
-    }
-    let [leaves, bright, halos] = &mut *brushes;
-    let ease = 1.0 - (-7.0 * dt).exp();
-    for plant in &mut garden.plants {
-        let off = (plant.pos - focus).abs();
-        if off.x > REACH.x || off.y > REACH.y {
-            continue;
+    // A new garden is drawn whole, so nothing of the last one lingers.
+    let slices = if fresh { 0..SLICES } else { *turn..*turn + 1 };
+    *turn = (*turn + 1) % SLICES;
+    // Fireflies are brighter as the light goes.
+    let strength = 0.35 + night * 0.9;
+    for slice in slices {
+        for brush in brushes.iter_mut() {
+            brush.clear();
         }
-        let mut push = Vec2::ZERO;
-        if !matches!(plant.kind, Kind::Lily | Kind::Leaf) {
-            for &(pos, reach) in &movers {
-                let delta = plant.pos - pos;
-                let distance = delta.length();
-                if distance < reach {
-                    push += delta.normalize_or(Vec2::X) * (1.0 - distance / reach) * 0.6;
+        let [leaves, bright, halos] = &mut *brushes;
+        let ease = 1.0 - (-7.0 * (now - drawn[slice])).exp();
+        drawn[slice] = now;
+        for plant in garden.plants.iter_mut().skip(slice).step_by(SLICES) {
+            let off = (plant.pos - focus).abs();
+            if off.x > REACH.x || off.y > REACH.y {
+                continue;
+            }
+            let mut push = Vec2::ZERO;
+            if !matches!(plant.kind, Kind::Lily | Kind::Leaf) {
+                for &(pos, reach) in &movers {
+                    let delta = plant.pos - pos;
+                    let distance = delta.length();
+                    if distance < reach {
+                        push += delta.normalize_or(Vec2::X) * (1.0 - distance / reach) * 0.6;
+                    }
                 }
             }
+            plant.bend = plant.bend.lerp(push.clamp_length_max(0.5), ease);
+            let phase = plant.seed as f32 * 0.013;
+            let gust = (now * 1.5 - plant.pos.x * 0.34 - plant.pos.y * 0.2).sin() * 0.09
+                + (now * 3.3 + phase).sin() * 0.025;
+            let sway = Vec2::new(0.8, 0.6) * gust + plant.bend;
+            draw_plant(plant, sway, now, &paint, leaves, bright, halos);
         }
-        plant.bend = plant.bend.lerp(push.clamp_length_max(0.5), ease);
-        let phase = plant.seed as f32 * 0.013;
-        let gust = (now * 1.5 - plant.pos.x * 0.34 - plant.pos.y * 0.2).sin() * 0.09
-            + (now * 3.3 + phase).sin() * 0.025;
-        let sway = Vec2::new(0.8, 0.6) * gust + plant.bend;
-        draw_plant(plant, sway, now, &paint, leaves, bright, halos);
-    }
 
-    // Fireflies, brighter as the light goes.
-    let strength = 0.35 + night * 0.9;
-    if !garden.haunts.is_empty() {
-        for i in 0..FIREFLIES {
-            let seed = 31_000 + i as u32 * 7;
-            let home = garden.haunts[i % garden.haunts.len()];
-            let turn = now * (0.25 + scatter(seed) * 0.4) + scatter(seed + 1) * TAU;
-            let at =
-                home + Vec2::new(turn.cos(), (turn * 1.3).sin()) * (0.5 + scatter(seed + 2) * 1.8);
-            let height = 0.5 + scatter(seed + 3) * 1.1 + (now * 1.7 + turn).sin() * 0.18;
-            let blink =
-                0.55 + 0.45 * (now * (1.4 + scatter(seed + 4)) + scatter(seed + 5) * TAU).sin();
-            let spot = Vec3::new(at.x, height, at.y);
-            bright.disc(
-                spot,
-                FACING,
-                0.028,
-                6,
-                times(glow, 3.0 * blink * strength + 0.4),
-            );
-            halos.disc(
-                spot,
-                FACING,
-                0.16,
-                10,
-                times(glow, 0.22 * blink * strength).with_alpha(1.0),
-            );
+        if !garden.haunts.is_empty() {
+            for i in (slice..FIREFLIES).step_by(SLICES) {
+                let seed = 31_000 + i as u32 * 7;
+                let home = garden.haunts[i % garden.haunts.len()];
+                let turn = now * (0.25 + scatter(seed) * 0.4) + scatter(seed + 1) * TAU;
+                let at = home
+                    + Vec2::new(turn.cos(), (turn * 1.3).sin()) * (0.5 + scatter(seed + 2) * 1.8);
+                let height = 0.5 + scatter(seed + 3) * 1.1 + (now * 1.7 + turn).sin() * 0.18;
+                let blink =
+                    0.55 + 0.45 * (now * (1.4 + scatter(seed + 4)) + scatter(seed + 5) * TAU).sin();
+                let spot = Vec3::new(at.x, height, at.y);
+                bright.disc(
+                    spot,
+                    FACING,
+                    0.028,
+                    6,
+                    times(glow, 3.0 * blink * strength + 0.4),
+                );
+                halos.disc(
+                    spot,
+                    FACING,
+                    0.16,
+                    10,
+                    times(glow, 0.22 * blink * strength).with_alpha(1.0),
+                );
+            }
         }
-    }
 
-    for (brush, handle) in brushes
-        .iter()
-        .zip([&target.leaves, &target.bright, &target.halos])
-    {
-        if let Some(mut mesh) = meshes.get_mut(handle) {
-            brush.write(&mut mesh);
+        for (brush, handle) in brushes.iter().zip(&target.0[slice]) {
+            if let Some(mut mesh) = meshes.get_mut(handle) {
+                brush.write(&mut mesh);
+            }
         }
     }
 }

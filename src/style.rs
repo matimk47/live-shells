@@ -24,6 +24,8 @@ const BRASS: &str = "#C49E5A";
 const WOOD: &str = "#6B4A34";
 /// Share of a second a palette change takes to get most of the way.
 const EASE: f32 = 3.0;
+/// Steps the lamps come on in, so that dusk does not repaint them every frame.
+const LAMP_STEPS: f32 = 48.0;
 
 #[derive(Resource)]
 pub struct Style {
@@ -536,6 +538,7 @@ fn recolor(
     mut stones: ResMut<Assets<StoneMat>>,
     mut commands: Commands,
     mut shown: Local<Option<Swatch>>,
+    mut painted: Local<Option<(Swatch, [f32; 2])>>,
 ) {
     day_cycle.phase = (day_cycle.phase + time.delta_secs() / day_cycle.cycle_secs).rem_euclid(1.0);
     day_cycle.evaluate();
@@ -549,7 +552,6 @@ fn recolor(
     });
     *shown = Some(now);
 
-    let shade = now.shade();
     let mix = |a: LinearRgba, b: LinearRgba, t: f32| a.mix(&b, t);
     let dust = mix(now.ground, now.wall_top, 0.3);
     // The haze is the region's own horizon, warmed or cooled by the hour.
@@ -570,6 +572,27 @@ fn recolor(
     style.horizon_color = now.horizon.into();
     style.glow_color = now.glow.into();
 
+    commands.insert_resource(GlobalAmbientLight {
+        color: Color::from(mix(now.shadow, day_cycle.ambient_color, 0.80)),
+        brightness: day_cycle.ambient_brightness,
+        ..default()
+    });
+    commands.insert_resource(ClearColor(now.sky.into()));
+
+    // Bevy treats every mesh wearing a rewritten material as changed, which costs milliseconds
+    // a frame. So light and haze ease between regions, but materials are painted only when
+    // their colour changes: straight to a new region's, and as the lamps come on.
+    let step = |lamp: f32| (lamp * LAMP_STEPS).round() / LAMP_STEPS;
+    let lamps = [0.0, 0.05].map(|offset| step(day_cycle.lantern_factor(offset)));
+    let repaint = painted.is_none_or(|(swatch, _)| swatch != goal);
+    let relight = repaint || painted.is_none_or(|(_, was)| was != lamps);
+    *painted = Some((goal, lamps));
+    if !relight {
+        return;
+    }
+    let now = goal;
+    let shade = now.shade();
+
     // Everything is matte; only light shines.
     let brass = hex(BRASS);
     let slate = mix(hex(INK), now.shadow, 0.45);
@@ -579,6 +602,27 @@ fn recolor(
             *slot = pbr(color, glow, r, m);
         }
     };
+    set(
+        &style.lantern_ember,
+        mix(hex("#7F6238"), hex("#FFB347"), lamps[0]),
+        0.04 + lamps[0] * 3.4,
+        0.8,
+        0.0,
+    );
+    if let Some(mut floor) = floors.get_mut(&style.ground) {
+        floor.base.base_color = now.ground.into();
+        let uniform = &mut floor.extension.floor;
+        uniform.shade = shade.extend(0.0);
+        uniform.water = now.water.to_vec4();
+        uniform.trim = brass.to_vec4();
+        uniform.moss = now.foliage.to_vec3().extend(1.0);
+        uniform.glow = now.glow.to_vec3().extend(0.35 + 1.1 * lamps[1]);
+        uniform.marks.x = now.ripple;
+        uniform.marks.y = now.cracks;
+    }
+    if !repaint {
+        return;
+    }
     // Matte travertine/sandstone architecture with slightly smoother sunlit caps.
     set(&style.wall, mix(now.wall, now.ground, 0.14), 0.0, 0.88, 0.0);
     set(
@@ -625,14 +669,6 @@ fn recolor(
     set(&style.shell_next, now.shell, 1.55, 0.85, 0.0);
     set(&style.recall, now.recall, 1.35, 0.85, 0.0);
     set(&style.gold, hex(GOLD), 1.45, 0.8, 0.0);
-    let lamp = day_cycle.lantern_factor(0.0);
-    set(
-        &style.lantern_ember,
-        mix(hex("#7F6238"), hex("#FFB347"), lamp),
-        0.04 + lamp * 3.4,
-        0.8,
-        0.0,
-    );
     set(&style.target, now.telegraph, 0.18, 0.85, 0.0);
     set(&style.flash, LinearRgba::WHITE, 2.2, 0.2, 0.0);
     set(
@@ -778,35 +814,75 @@ fn recolor(
         1.25,
     );
 
-    if let Some(mut floor) = floors.get_mut(&style.ground) {
-        floor.base.base_color = now.ground.into();
-        let uniform = &mut floor.extension.floor;
-        uniform.shade = shade.extend(0.0);
-        uniform.water = now.water.to_vec4();
-        uniform.trim = brass.to_vec4();
-        uniform.moss = now.foliage.to_vec3().extend(1.0);
-        uniform.glow = now
-            .glow
-            .to_vec3()
-            .extend(0.35 + 1.1 * day_cycle.lantern_factor(0.05));
-        uniform.marks.x = now.ripple;
-        uniform.marks.y = now.cracks;
-    }
     if let Some(mut material) = surfaces.get_mut(&style.contact_shadow) {
         material.base_color = Color::from(now.shadow).with_alpha(0.68);
     }
-    // Crisp cool slate fill vs bright golden sun (shifting smoothly to twilight moonlight at night).
-    commands.insert_resource(GlobalAmbientLight {
-        color: Color::from(mix(now.shadow, day_cycle.ambient_color, 0.80)),
-        brightness: day_cycle.ambient_brightness,
-        ..default()
-    });
-    commands.insert_resource(ClearColor(now.sky.into()));
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How many wall and prop materials the last frame rewrote.
+    #[derive(Resource, Default)]
+    struct Repainted(usize);
+
+    fn count_repaints(
+        mut surfaces: MessageReader<AssetEvent<Surface>>,
+        mut stones: MessageReader<AssetEvent<StoneMat>>,
+        mut repainted: ResMut<Repainted>,
+    ) {
+        repainted.0 = surfaces
+            .read()
+            .filter(|e| matches!(e, AssetEvent::Modified { .. }))
+            .count()
+            + stones
+                .read()
+                .filter(|e| matches!(e, AssetEvent::Modified { .. }))
+                .count();
+    }
+
+    fn repainted(app: &mut App) -> usize {
+        app.update();
+        app.world().resource::<Repainted>().0
+    }
+
+    /// Rewriting a material every frame costs the renderer milliseconds, so it must not
+    /// happen while the colours stand still.
+    #[test]
+    fn materials_are_painted_once_for_each_region() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/content");
+        let catalog = sim::registry::Catalog::load(&root).expect("shipped content loads");
+        let shape = catalog
+            .content
+            .shapes
+            .iter()
+            .find(|s| s.id == crate::session::DEFAULT_SHAPE)
+            .expect("default shape");
+        let session = Session::new(shape, &catalog, crate::session::FIXED_SEED);
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Surface>()
+            .init_asset::<Floor>()
+            .init_asset::<StoneMat>()
+            .init_asset::<EditionMat>()
+            .init_asset::<Image>()
+            .insert_resource(session)
+            .insert_resource(GameContent(catalog))
+            .init_resource::<Repainted>()
+            .add_systems(Last, count_repaints)
+            .add_plugins(plugin);
+        // High noon, held there, so the lamps stay off.
+        app.world_mut().resource_mut::<DayCycle>().phase = 0.25;
+        app.world_mut().resource_mut::<DayCycle>().cycle_secs = f32::INFINITY;
+
+        assert!(repainted(&mut app) > 0, "painted at the start");
+        assert_eq!(repainted(&mut app), 0);
+        app.world_mut().resource_mut::<Session>().region = 1;
+        assert!(repainted(&mut app) > 0, "a new region repaints");
+        assert_eq!(repainted(&mut app), 0, "and only once");
+    }
 
     #[test]
     fn a_palette_change_eases_over_and_then_settles() {

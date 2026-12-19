@@ -30,6 +30,8 @@ use crate::style::DayCycle;
 
 /// Late enough for shaders to compile; in a demo run, mid way through a recall preview.
 const SCREENSHOT_AT_SECS: f32 = 2.25;
+/// Long enough for the launch fade to clear before a benchmark starts counting.
+const BENCH_AFTER_SECS: f32 = 4.0;
 /// Simulation steps per smoke run: one minute of play.
 const SMOKE_STEPS: u64 = 7_200;
 
@@ -52,6 +54,8 @@ struct Args {
     screenshot: Option<PathBuf>,
     /// When to take it, in seconds.
     screenshot_at: Option<f32>,
+    /// Time frames for this many seconds, print their spread and close.
+    bench: Option<f32>,
     // The rest choose what a demo run shows, so that any moment can be looked at.
     region: usize,
     depth: u32,
@@ -83,6 +87,7 @@ impl Args {
                 "--sandbox" => parsed.sandbox = true,
                 "--exit-after" => parsed.exit_after = Some(number(&arg, args.next())?),
                 "--at" => parsed.screenshot_at = Some(number(&arg, args.next())?),
+                "--bench" => parsed.bench = Some(number(&arg, args.next())?),
                 "--region" => parsed.region = number(&arg, args.next())?,
                 "--depth" => parsed.depth = number(&arg, args.next())?,
                 "--room" => parsed.room = Some(args.next().ok_or("--room needs a room id")?),
@@ -294,6 +299,11 @@ fn main() -> AppExit {
     }
     if args.sandbox {
         app.add_systems(Startup, start_in_sandbox);
+    }
+
+    if let Some(secs) = args.bench {
+        let after = args.screenshot_at.unwrap_or(BENCH_AFTER_SECS);
+        diagnostics::bench(&mut app, diagnostics::Bench { after, secs });
     }
 
     let mut exit_after = args.exit_after;

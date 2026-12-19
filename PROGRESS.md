@@ -10,7 +10,28 @@
 | 5: Seamless world stitching, wardens and persistence | Done (2026-12-19); owner approved ("Continue to the next phase") |
 | 6: Pause menu, polish and verification | Done (2026-12-19); owner approved ("Yeah it feels fine") |
 
-## Now: rooms with a purpose
+## Now: 240 fps
+
+The owner asked for a stable 240 fps (2026-12-19). The monitor here tops out at 180 Hz.
+
+At 2560×1440 (headless, dev profile) the game went from 131 to 189 fps to about 280 to 380.
+Median frames take 2.6 to 3.5 ms and the 99th percentile is 3.0 to 4.5 ms, against a budget of
+4.17. The tail moves by several tenths of a millisecond between runs of one build, with whatever
+else the machine is doing, so it is not a guarantee. It was the CPU that limited it, mostly the
+render thread: a release build, or turning MSAA off, made little or no difference.
+
+Rules that keep it so:
+
+- **Never rewrite a material every frame.** Bevy then treats every mesh wearing it as changed,
+  which was nearly half of each frame. `recolor` paints only when a colour changes (a new region,
+  the lamps coming on), and a test holds it to that. So a new region's colours now switch at once,
+  under the curtain, while light and haze still ease.
+- **Arena parts that never move are welded** into one mesh for each material (`Builder::add` and
+  `add_stone` do this). An island is welded on its own, as it drifts.
+- **Plants are rebuilt in four slices,** one a frame.
+- Measure with `--bench` (below) and alternate old and new builds several times.
+
+## Rooms with a purpose
 
 The owner asked for room generation "with purpose and reason", maybe with destructible
 decoration, and said to take the time to get it right (2026-12-19).
@@ -337,6 +358,14 @@ To stage a screenshot, add to `--demo`: `--at SECS` (when to take it, at least 2
 `--depth N`, `--room ID`, `--overview` (the whole room from above), `--title`, `--cleared` (doors
 open), `--near exit|foe|x,y` (stand still there) and `--pixel`. `--hour 0..1` freezes the day cycle
 there, and `--size WxH` sets the window.
+
+`--bench SECS` times every frame after a 4 s warm-up (or `--at`), prints the percentiles, the
+worst frames and the GPU time of each pass, and exits. To run it without a window on the desktop:
+
+```sh
+gamescope --backend headless -r 1000 -W 2560 -H 1440 -w 2560 -h 1440 -- \
+  env -u WAYLAND_DISPLAY <binary> --windowed --demo --size 2560x1440 --bench 10
+```
 
 ## Host audit
 
