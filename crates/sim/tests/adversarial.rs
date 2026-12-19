@@ -320,7 +320,7 @@ fn segment_gap(a: [Vec2; 2], b: [Vec2; 2]) -> f32 {
 /// An obstacle as thickened segments; a pillar is a segment of zero length.
 fn solid(obstacle: &Obstacle) -> (Vec<[Vec2; 2]>, f32) {
     match obstacle {
-        Obstacle::Pillar { center, radius } => {
+        Obstacle::Pillar { center, radius, .. } => {
             (vec![[Vec2::from(*center), Vec2::from(*center)]], *radius)
         }
         Obstacle::Wall { points, .. } => (
@@ -381,7 +381,8 @@ fn shipped_shapes_keep_obstacle_gaps_and_doorways() {
 
 #[test]
 fn practice_dummies_sway_clear_of_geometry_and_the_entrance() {
-    for shape in shapes() {
+    let practice = |s: &ShapeDefinition| s.purpose == sim::content::Purpose::Practice;
+    for shape in shapes().into_iter().filter(practice) {
         let mut game = Game::from_shape(&shape);
         game.spawn_dummies();
         let entrance = Vec2::from(shape.entrance);

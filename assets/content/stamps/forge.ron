@@ -1,0 +1,15 @@
+// A furnace still hot, with quenching barrels and the finished work racked beside it.
+(
+    id: "forge",
+    half: (4.2, 3.2),
+    obstacles: [Pillar(center: (0.0, -1.2), radius: 1.4, look: Furnace)],
+    spots: [(at: (0.4, 2.0), room: 1.5, tag: Some(explosive))],
+    posts: [(at: (-2.4, 1.6), role: Guard)],
+    decor: [
+        (kind: Barrel, at: (-2.7, -2.0)),
+        (kind: Barrel, at: (-2.9, -0.7)),
+        (kind: Rack, at: (3.2, -1.9), turn_deg: 90.0),
+        (kind: Crate, at: (3.0, 1.0), turn_deg: 18.0),
+        (kind: Sack, at: (3.2, 2.3)),
+    ],
+)

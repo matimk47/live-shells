@@ -1,0 +1,19 @@
+// Jars drying in rows. Somebody stored the lamp crystal here too.
+(
+    id: "pottery_yard",
+    half: (4.0, 3.0),
+    spots: [(at: (-2.9, 1.8), room: 1.0, tag: Some(explosive))],
+    posts: [(at: (1.8, -1.2), role: Guard)],
+    decor: [
+        (kind: Amphora, at: (-3.2, -2.2)),
+        (kind: Amphora, at: (-2.1, -2.3)),
+        (kind: Amphora, at: (-1.0, -2.2)),
+        (kind: Pot, at: (-2.7, -0.9)),
+        (kind: Pot, at: (-1.5, -0.8)),
+        (kind: Pot, at: (-0.3, 1.2)),
+        (kind: Amphora, at: (2.8, 1.7)),
+        (kind: Pot, at: (1.6, 2.1)),
+        (kind: Pot, at: (3.4, 0.5)),
+        (kind: Bench, at: (0.2, 2.5)),
+    ],
+)

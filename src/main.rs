@@ -55,6 +55,8 @@ struct Args {
     // The rest choose what a demo run shows, so that any moment can be looked at.
     region: usize,
     depth: u32,
+    /// The id of the room to show.
+    room: Option<String>,
     /// Holds the day-night cycle at this point of it.
     hour: Option<f32>,
     /// Stay on the title screen.
@@ -63,8 +65,10 @@ struct Args {
     cleared: bool,
     /// Start in Pixel Mode.
     pixel: bool,
-    /// Stand still just short of the first door or foe.
+    /// Stand still just short of the first door or foe, or at `x,y`.
     near: Option<String>,
+    /// Frame the whole room from above.
+    overview: bool,
     size: Option<(u32, u32)>,
 }
 
@@ -81,11 +85,13 @@ impl Args {
                 "--at" => parsed.screenshot_at = Some(number(&arg, args.next())?),
                 "--region" => parsed.region = number(&arg, args.next())?,
                 "--depth" => parsed.depth = number(&arg, args.next())?,
+                "--room" => parsed.room = Some(args.next().ok_or("--room needs a room id")?),
                 "--hour" => parsed.hour = Some(number(&arg, args.next())?),
                 "--title" => parsed.title = true,
                 "--cleared" => parsed.cleared = true,
                 "--pixel" => parsed.pixel = true,
-                "--near" => parsed.near = Some(args.next().ok_or("--near needs exit or foe")?),
+                "--overview" => parsed.overview = true,
+                "--near" => parsed.near = Some(args.next().ok_or("--near needs exit, foe or x,y")?),
                 "--size" => {
                     let value = args.next().unwrap_or_default();
                     let size = value
@@ -187,8 +193,8 @@ fn main() -> AppExit {
         };
         Session::new(shape, &catalog, seed)
     };
-    if args.demo && (args.region > 0 || args.depth > 0) {
-        session.jump(&catalog, args.region, args.depth);
+    if args.demo && (args.region > 0 || args.depth > 0 || args.room.is_some()) {
+        session.jump(&catalog, args.region, args.depth, args.room.as_deref());
     }
     if args.demo && args.cleared {
         session.game.world.entities.retain(|e| !e.body.foe);
@@ -197,16 +203,26 @@ fn main() -> AppExit {
     if args.demo
         && let Some(what) = &args.near
     {
-        let target = match what.as_str() {
-            "exit" => session.run.archways.first().map(|a| a.pos),
-            "foe" => session.game.world.bodies().find(|b| b.foe).map(|b| b.pos),
-            _ => None,
-        };
-        if let Some(target) = target {
+        // A spot given as `x,y` is stood on as it is; a door or foe is stopped just short of.
+        let spot = what
+            .split_once(',')
+            .and_then(|(x, y)| Some(bevy::math::Vec2::new(x.parse().ok()?, y.parse().ok()?)));
+        let short_of = |target: bevy::math::Vec2| {
             let inwards = (session.game.arena.center() - target).normalize_or(bevy::math::Vec2::Y);
+            target + inwards * 7.0
+        };
+        let stand = spot.or_else(|| {
+            match what.as_str() {
+                "exit" => session.run.archways.first().map(|a| a.pos),
+                "foe" => session.game.world.bodies().find(|b| b.foe).map(|b| b.pos),
+                _ => None,
+            }
+            .map(short_of)
+        });
+        if let Some(stand) = stand {
             let player = &mut session.game.player;
-            player.pos = target + inwards * 7.0;
-            player.prev_pos = player.pos;
+            player.pos = stand;
+            player.prev_pos = stand;
         }
     }
     if (args.demo && !args.title) || args.sandbox {
@@ -272,6 +288,9 @@ fn main() -> AppExit {
     .add_plugins(pedestals::plugin);
     if args.demo && args.near.is_none() {
         app.init_resource::<Demo>();
+    }
+    if args.demo && args.overview {
+        app.insert_resource(camera::Overview);
     }
     if args.sandbox {
         app.add_systems(Startup, start_in_sandbox);

@@ -3,7 +3,9 @@
 use glam::Vec2;
 
 use crate::collision::{Hit, closest_on_segment, point_in_polygon, sweep_capsule, sweep_circle};
-use crate::content::{GroundPatch, Obstacle, PatchKind, ShapeDefinition, WallKind};
+use crate::content::{
+    GroundPatch, Obstacle, PatchKind, PillarLook, ShapeDefinition, WallKind, WallLook,
+};
 
 /// Half the thickness of free-standing wall obstacles.
 pub const WALL_HALF_THICKNESS: f32 = 0.3;
@@ -23,6 +25,7 @@ const SKIN: f32 = 1e-3;
 pub struct WallSeg {
     pub seg: [Vec2; 2],
     pub kind: WallKind,
+    pub look: WallLook,
     pub hp: f32,
     pub max_hp: f32,
     pub alive: bool,
@@ -38,6 +41,7 @@ impl WallSeg {
         Self {
             seg: [a, b],
             kind,
+            look: WallLook::default(),
             hp,
             max_hp: hp,
             alive: true,
@@ -134,6 +138,8 @@ impl Default for SurfaceMod {
 pub struct Arena {
     pub boundary: Vec<Vec2>,
     pub pillars: Vec<(Vec2, f32)>,
+    /// How each of `pillars` is dressed. Missing entries are plain columns.
+    pub pillar_looks: Vec<PillarLook>,
     pub walls: Vec<WallSeg>,
     pub patches: Vec<FloorPatch>,
     /// Incremented whenever a destructible wall shatters so views and pathfinding rebuild.
@@ -149,16 +155,20 @@ impl Arena {
         };
         for obstacle in &shape.obstacles {
             match obstacle {
-                Obstacle::Pillar { center, radius } => {
+                Obstacle::Pillar {
+                    center,
+                    radius,
+                    look,
+                } => {
                     arena.pillars.push((Vec2::from(*center), *radius));
+                    arena.pillar_looks.push(*look);
                 }
-                Obstacle::Wall { points, kind } => {
+                Obstacle::Wall { points, kind, look } => {
                     for pair in points.windows(2) {
-                        arena.walls.push(WallSeg::new(
-                            Vec2::from(pair[0]),
-                            Vec2::from(pair[1]),
-                            *kind,
-                        ));
+                        let mut wall =
+                            WallSeg::new(Vec2::from(pair[0]), Vec2::from(pair[1]), *kind);
+                        wall.look = *look;
+                        arena.walls.push(wall);
                     }
                 }
             }

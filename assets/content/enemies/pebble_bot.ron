@@ -5,6 +5,7 @@
     tags: [movable, breakable, magnetic],
     radius: 0.45,
     body: (contact: true),
+    role: Swarm,
     look: Pebble,
     color: Some("#8E6FC1"),
     cluster: 6,

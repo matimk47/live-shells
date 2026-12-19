@@ -47,16 +47,11 @@ fn worldgen_is_deterministic_safe_and_schedules_wardens() {
                 &Loadout::default(),
             );
             assert_eq!(a.shape_id, b.shape_id);
+            assert_eq!(a.spawns, b.spawns);
             assert_eq!(a.spawns.len(), b.spawns.len());
             assert_eq!(a.is_warden, depth > 0 && depth % WARDEN_INTERVAL == 0);
 
-            let shape = cat
-                .content
-                .shapes
-                .iter()
-                .find(|s| s.id == a.shape_id)
-                .unwrap();
-            let entrance = Vec2::from(shape.entrance);
+            let entrance = Vec2::from(a.room.entrance);
             for (id, pos, _) in &a.spawns {
                 let (_, is_foe) = cat.entity_def(id).unwrap();
                 if is_foe && !a.is_warden {

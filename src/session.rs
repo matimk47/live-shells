@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::hash::{BuildHasher, RandomState};
 
 use bevy::prelude::*;
-use sim::content::ShapeDefinition;
+use sim::content::{Inlay, ShapeDefinition};
 use sim::game::{Event, Game, Input, STEP_HZ};
 use sim::registry::Catalog;
 use sim::worldgen::{self, ArchReward, Archway, ClearingPlan, Loadout};
@@ -86,6 +86,8 @@ pub struct RunState {
     /// Every shell equipped so far, so the doors can lead with others.
     pub equipped: BTreeSet<String>,
     pub is_warden: bool,
+    /// What the room is called, for the banner on the way in.
+    pub room_name: String,
     /// This clearing was entered through a Risk door.
     pub risky: bool,
     pub save_enabled: bool,
@@ -112,6 +114,7 @@ impl Default for RunState {
             next_replace_slot: 0,
             equipped: BTreeSet::new(),
             is_warden: false,
+            room_name: String::new(),
             risky: false,
             save_enabled: true,
             lost_fade: 0.0,
@@ -131,6 +134,8 @@ pub struct Session {
     pub region: usize,
     /// Shallow ponds as centre and radius. Only the view cares.
     pub water: Vec<(Vec2, f32)>,
+    /// Designs set into the floor of the room.
+    pub inlays: Vec<Inlay>,
     /// Bumped whenever the arena or its contents are replaced, so views rebuild.
     pub layout: u32,
     /// Endless progression state (archways, depth, streaks, dropped shell).
@@ -154,12 +159,15 @@ impl Session {
     }
 
     /// Puts the run straight into a chamber, so that the demo flags can show any of them.
-    pub fn jump(&mut self, catalog: &Catalog, region: usize, depth: u32) {
+    /// Names a room to have that one, whatever the generator would have picked.
+    pub fn jump(&mut self, catalog: &Catalog, region: usize, depth: u32, room: Option<&str>) {
         self.set_clip_size(progression::clip_size(depth), catalog);
         let loadout = self.loadout();
         let region = region % catalog.content.regions.len();
-        let plan = worldgen::generate(catalog, self.run.seed, region, depth, false, &loadout);
+        let plan =
+            worldgen::generate_in(catalog, self.run.seed, region, depth, false, &loadout, room);
         self.apply_plan(plan, catalog);
+        self.show_chamber_banner(catalog);
     }
 
     /// Generates depth 0 of the run and moves the current loadout into it.
@@ -198,12 +206,7 @@ impl Session {
             mods: save.mods.iter().cloned().collect(),
         };
         let plan = worldgen::generate(catalog, save.seed, region, save.depth, save.risky, &loadout);
-        let shape = catalog
-            .content
-            .shapes
-            .iter()
-            .find(|s| s.id == plan.shape_id)?;
-        let mut game = Game::from_shape(shape);
+        let mut game = Game::from_shape(&plan.room);
         game.set_clip_size(clip_size);
         for (slot, id) in held.into_iter().enumerate() {
             if !game.load_shell(slot, catalog, id) {
@@ -219,7 +222,8 @@ impl Session {
         worldgen::populate(&mut game, catalog, &plan);
         let mut session = Self::around(game);
         session.region = region;
-        session.water = ponds(shape);
+        session.water = ponds(&plan.room);
+        session.inlays = plan.room.inlays.clone();
         session.practice = false;
         session.run = RunState {
             seed: save.seed,
@@ -234,6 +238,7 @@ impl Session {
             next_replace_slot: save.next_replace,
             equipped,
             is_warden: plan.is_warden,
+            room_name: plan.room.name,
             risky: save.risky,
             save_enabled: true,
             lost_fade: 0.0,
@@ -255,24 +260,22 @@ impl Session {
             .map(|r| r.name.to_uppercase())
             .unwrap_or_else(|| "SANCTUM".into());
         self.run.banner_title = name;
-        self.run.banner_sub = if self.run.is_warden {
+        let chamber = if self.run.is_warden {
             "SANCTUM WARDEN".into()
         } else {
             format!("CHAMBER {}", self.run.depth + 1)
+        };
+        let room = self.run.room_name.to_uppercase();
+        self.run.banner_sub = if room.is_empty() {
+            chamber
+        } else {
+            format!("{chamber} · {room}")
         };
         self.run.banner_timer = BANNER_SECS;
     }
 
     fn apply_plan(&mut self, plan: ClearingPlan, catalog: &Catalog) {
-        let Some(shape) = catalog
-            .content
-            .shapes
-            .iter()
-            .find(|s| s.id == plan.shape_id)
-        else {
-            return;
-        };
-        let mut game = Game::from_shape(shape);
+        let mut game = Game::from_shape(&plan.room);
         game.tunables = self.game.tunables;
         game.player.petals = self.game.player.petals.max(1);
         game.score = self.game.score;
@@ -291,13 +294,15 @@ impl Session {
         worldgen::populate(&mut game, catalog, &plan);
         self.game = game;
         self.region = plan.region;
-        self.water = ponds(shape);
+        self.water = ponds(&plan.room);
+        self.inlays = plan.room.inlays.clone();
         self.practice = false;
         self.refill = Default::default();
         self.run.depth = plan.depth;
         self.run.best_depth = self.run.best_depth.max(plan.depth);
         self.run.archways = plan.archways;
         self.run.is_warden = plan.is_warden;
+        self.run.room_name = plan.room.name;
         self.run.dropped_shell = None;
         self.layout += 1;
     }
@@ -379,6 +384,7 @@ impl Session {
             game,
             region: 0,
             water: Vec::new(),
+            inlays: Vec::new(),
             layout: 0,
             run: RunState::default(),
             practice: false,
@@ -409,6 +415,7 @@ impl Session {
         }
         self.game = game;
         self.water = ponds(shape);
+        self.inlays = shape.inlays.clone();
         self.fill(shape, catalog);
         self.run.archways.clear();
         self.run.dropped_shell = None;

@@ -1,9 +1,15 @@
+// Dug-out crystal waiting to be hauled away: one spark takes the lot.
 (
     id: "crystal_cluster",
-    footprint_radius: 3.0,
-    items: [
-        (hazard: "amber_crystal", offset: (-1.4, -0.8)),
-        (hazard: "amber_crystal", offset: (1.4, -0.8)),
-        (hazard: "amber_crystal", offset: (0.0, 1.3)),
+    half: (3.4, 3.0),
+    hazards: [
+        (hazard: "amber_crystal", at: (-1.4, -0.8)),
+        (hazard: "amber_crystal", at: (1.4, -0.8)),
+        (hazard: "amber_crystal", at: (0.0, 1.3)),
+    ],
+    decor: [
+        (kind: Crate, at: (-2.7, 2.0), turn_deg: 14.0),
+        (kind: Sack, at: (2.6, 1.9)),
+        (kind: Crate, at: (2.8, -2.3), turn_deg: -20.0),
     ],
 )

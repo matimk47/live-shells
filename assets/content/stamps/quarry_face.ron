@@ -1,0 +1,16 @@
+// A rock face part-way through being split, with cut stone still on the rollers.
+(
+    id: "quarry_face",
+    half: (4.5, 3.5),
+    obstacles: [Wall(points: [(-2.5, 0.0), (2.5, 0.0)], kind: Cracked)],
+    hazards: [
+        (hazard: "stone_boulder", at: (-3.2, 2.0)),
+        (hazard: "stone_boulder", at: (3.3, -1.8)),
+    ],
+    posts: [(at: (0.6, -1.9), role: Ranged)],
+    decor: [
+        (kind: Crate, at: (3.6, 2.2), turn_deg: -25.0),
+        (kind: Sack, at: (-3.7, -2.4)),
+        (kind: Rack, at: (-1.9, -2.6), turn_deg: 12.0),
+    ],
+)

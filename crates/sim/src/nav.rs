@@ -81,6 +81,12 @@ impl NavField {
         }
     }
 
+    /// Whether a walker at `from` has any way to the last goal.
+    pub fn reaches(&self, from: Vec2) -> bool {
+        self.to_cell(from)
+            .is_some_and(|(c, r)| self.dist[r * self.cols + c] != UNREACHABLE)
+    }
+
     /// Returns a unit steering direction toward the lowest-distance neighbor around walls.
     pub fn direction(&self, from: Vec2) -> Option<Vec2> {
         let (c, r) = self.to_cell(from)?;

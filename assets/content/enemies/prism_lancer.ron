@@ -6,6 +6,7 @@
     radius: 0.86,
     health: 2.0,
     body: (mass: 3.6, drag: 3.5),
+    role: Ranged,
     look: Lancer,
     min_depth: 6,
     color: Some("#FF3D9A"),

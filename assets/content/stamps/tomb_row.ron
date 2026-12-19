@@ -1,0 +1,14 @@
+// One long tomb, good cover, and whatever was left in the dark behind it.
+(
+    id: "tomb_row",
+    half: (4.5, 3.0),
+    obstacles: [Wall(points: [(-2.4, 0.0), (2.4, 0.0)], look: Tomb)],
+    posts: [(at: (0.0, -1.9), role: Rusher)],
+    decor: [
+        (kind: Candles, at: (-3.6, 0.0)),
+        (kind: Candles, at: (3.6, 0.0)),
+        (kind: Bones, at: (-2.4, 1.8)),
+        (kind: Amphora, at: (2.6, 1.9)),
+        (kind: Pot, at: (3.5, 1.7)),
+    ],
+)

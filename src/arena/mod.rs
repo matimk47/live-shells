@@ -2,6 +2,9 @@
 //! banners and lanterns, built stone walls, ground traps, and ruined islands floating in the drop
 //! around it all. Every upright collision face sits exactly where the sim collides.
 
+mod furniture;
+mod landmarks;
+
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use bevy::asset::RenderAssetUsages;
@@ -74,6 +77,7 @@ struct Fill;
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(DirectionalLightShadowMap { size: 2048 })
+        .init_resource::<furniture::Models>()
         .add_systems(Startup, spawn_sun)
         .add_systems(
             Update,
@@ -83,6 +87,12 @@ pub fn plugin(app: &mut App) {
                 update_arena_lights,
                 animate_patches,
                 drift_islands,
+                (
+                    furniture::furnish,
+                    furniture::scatter_pieces,
+                    furniture::tumble,
+                )
+                    .chain(),
             ),
         );
 }
@@ -1304,6 +1314,7 @@ fn rebuild(
         let yaw = -dir.y.atan2(dir.x);
         let seed = ((a.x * 31.7 + a.y * 57.3 + b.x * 11.1).abs() * 7.0) as u32;
         match wall.kind {
+            WallKind::Stone if landmarks::wall(&mut build, wall.seg, wall.look, &style) => {}
             WallKind::Stone => {
                 for (i, block_fp) in courses([a, b], WALL_HALF_THICKNESS, 1.5)
                     .into_iter()
@@ -1429,43 +1440,11 @@ fn rebuild(
             }
         }
     }
-    for &(center, radius) in &arena.pillars {
-        let fp = pillar(center, radius);
-        build.stone_block(
-            &fp,
-            PILLAR_HEIGHT,
-            BEVEL * 1.15,
-            &style.wall_stone,
-            &style.wall_top_stone,
-        );
-        let base_ring = pillar(center, radius * 1.035);
-        build.block_at(&base_ring, 0.0, 0.24, 0.02, &style.slate, &style.brass);
-        build.block_at(
-            &base_ring,
-            PILLAR_HEIGHT - 0.42,
-            0.12,
-            0.02,
-            &style.brass,
-            &style.brass,
-        );
-        // Recessed vertical fluting ribs and small corner brass accents.
-        for i in 0..8 {
-            let ang = i as f32 / 8.0 * TAU;
-            let off = Vec2::from_angle(ang) * (radius * 0.96);
-            build.add(
-                Cuboid::new(0.14, PILLAR_HEIGHT - 0.85, 0.10).into(),
-                &style.wall_alt,
-                Transform::from_xyz(center.x + off.x, PILLAR_HEIGHT * 0.48, center.y + off.y)
-                    .with_rotation(Quat::from_rotation_y(-ang + FRAC_PI_2)),
-            );
-        }
-        // Subtle glowing brass finial perched cleanly on top of each courtyard pillar.
-        build.lantern(
-            Vec3::new(center.x, PILLAR_HEIGHT + 0.02, center.y),
-            0.62,
-            &style,
-        );
+    for (index, &(center, radius)) in arena.pillars.iter().enumerate() {
+        let look = arena.pillar_looks.get(index).copied().unwrap_or_default();
+        landmarks::landmark(&mut build, look, center, radius, &style);
     }
+    landmarks::inlays(&mut build, &session.inlays, arena, &session.water, &style);
     // Flat stepping stones and bronze drain rims around every shallow basin.
     for (p, &(center, radius)) in session.water.iter().enumerate() {
         for i in 0..9 {
@@ -1522,11 +1501,13 @@ fn update_arena_lights(
         let flicker =
             0.90 + 0.07 * (t * 4.3 + spec.phase).sin() + 0.03 * (t * 9.7 + spec.phase * 1.9).cos();
         light.intensity = spec.base_intensity * on * flicker;
+        // A candle cluster gets a smaller halo than a brazier.
+        let halo = (spec.base_intensity / 160_000.0).clamp(0.35, 1.0);
         glows.air(
             at.translation - Vec3::Y * 0.3,
-            1.3,
+            1.3 * halo,
             flame,
-            0.32 * on * flicker,
+            0.32 * halo * on * flicker,
         );
     }
 }

@@ -2,6 +2,8 @@
 
 use std::f32::consts::TAU;
 
+use sim::content::Material;
+
 use super::music::{MusicEngine, TrackId};
 
 pub const SAMPLE_RATE: u32 = 44_100;
@@ -147,6 +149,11 @@ pub enum SoundEvent {
     RoomCleared,
     Dashed {
         pan: f32,
+    },
+    /// A piece of clutter coming apart.
+    Broke {
+        pan: f32,
+        material: Material,
     },
 }
 
@@ -1058,7 +1065,44 @@ impl SynthEngine {
                     spawn_order: 0,
                 });
             }
+            SoundEvent::Broke { pan, material } => self.spawn_break(pan, material),
         }
+    }
+
+    /// A dry crack or thud, voiced by what the thing was made of, well under the combat cues.
+    fn spawn_break(&mut self, pan: f32, material: Material) {
+        let jitter = self.rng.humanize(0.12);
+        let (pan_l, pan_r) = equal_power_pan(pan * 0.85);
+        // Body pitch, body weight, grit, grit brightness, ring pitch, ring level, length.
+        let (body, weight, grit, bright, ring, chime, duration) = match material {
+            Material::Clay => (260.0, 0.22, 0.95, 3_800.0, 1_480.0, 0.20, 0.20),
+            Material::Wood => (170.0, 0.70, 0.80, 1_500.0, 410.0, 0.10, 0.22),
+            Material::Cloth => (105.0, 0.55, 0.70, 620.0, 0.0, 0.0, 0.24),
+            Material::Stone => (125.0, 0.60, 1.00, 2_100.0, 0.0, 0.0, 0.28),
+            Material::Metal => (190.0, 0.30, 0.45, 3_200.0, 720.0, 0.55, 0.46),
+        };
+        self.spawn(Voice {
+            kind: VoiceKind::Impact {
+                body_phase: 0.0,
+                body_start: body * jitter,
+                body_end: body * 0.45 * jitter,
+                body_gain: weight,
+                noise_gain: grit,
+                lp: OnePoleLp::new(bright),
+                shimmer_phase: 0.0,
+                shimmer_hz: ring * jitter,
+                shimmer_gain: chime,
+            },
+            age: 0.0,
+            duration,
+            attack: 0.002,
+            release_exp: 3.0 / duration,
+            gain: 0.22,
+            pan_l,
+            pan_r,
+            delay_send: 0.16,
+            spawn_order: 0,
+        });
     }
 
     /// Render interleaved stereo samples (`[L0, R0, L1, R1, ...]`) into `out`.
@@ -1166,6 +1210,14 @@ mod tests {
             SoundEvent::PlayerHit { pan: 0.0 },
             SoundEvent::RoomCleared,
             SoundEvent::Dashed { pan: -0.2 },
+            SoundEvent::Broke {
+                pan: 0.3,
+                material: Material::Clay,
+            },
+            SoundEvent::Broke {
+                pan: -0.3,
+                material: Material::Metal,
+            },
         ];
         for event in events {
             engine.handle(event);

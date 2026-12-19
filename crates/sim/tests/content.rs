@@ -84,7 +84,7 @@ fn dummy_fourth_region_loads_and_runs_without_code_changes() {
     pools: (
         shapes: [
             (id: "wide_basin", weight: 1.0),
-            (id: "pillar_ring", weight: 1.0),
+            (id: "crypt", weight: 1.0),
         ],
         stamps: [
             (id: "prism_triangle", weight: 1.0),
@@ -117,13 +117,7 @@ fn dummy_fourth_region_loads_and_runs_without_code_changes() {
 
     let plan = worldgen::generate(&catalog, 777, 3, 1, false, &worldgen::Loadout::default());
     assert_eq!(plan.region, 3);
-    let shape = catalog
-        .content
-        .shapes
-        .iter()
-        .find(|s| s.id == plan.shape_id)
-        .unwrap();
-    let mut game = Game::from_shape(shape);
+    let mut game = Game::from_shape(&plan.room);
     for slot in 0..game.shells.len() {
         game.load_shell(slot, &catalog, "kinetic_standard");
     }

@@ -29,6 +29,8 @@ const MAX_QUEUED_EVENTS: usize = 64;
 const PAN_HALF_WIDTH: f32 = 16.0;
 /// Prevents micro-flutter if a shell rattles inside a sharp corner.
 const BOUNCE_COOLDOWN_SECS: f32 = 0.03;
+/// Most breaking-clutter sounds started by one frame's events.
+const CRACKS_PER_FRAME: usize = 3;
 
 /// Volume and soundtrack controls ready for the Phase 6 pause menu.
 #[derive(Resource, Clone, Copy, Debug)]
@@ -302,6 +304,8 @@ fn forward_events(
             .unwrap_or(player_pan)
     };
 
+    // A blast can level a whole stall's worth of clutter at once; a few cracks say it all.
+    let mut cracks = 0;
     for event in events.read() {
         match event.0 {
             Event::Fired { .. } => tension.pulse = (tension.pulse + 0.08).min(0.45),
@@ -392,6 +396,16 @@ fn forward_events(
             Event::PetalLost { .. } => continue,
             Event::PetalRegrown { .. } => SoundEvent::Collected { pan: player_pan },
             Event::RunLost => SoundEvent::Fell { pan: player_pan },
+            Event::PropBroken { pos, kind, .. } => {
+                if cracks == CRACKS_PER_FRAME {
+                    continue;
+                }
+                cracks += 1;
+                SoundEvent::Broke {
+                    pan: pan_for(pos.x, center_x),
+                    material: kind.material(),
+                }
+            }
             Event::RoomCleared => SoundEvent::RoomCleared,
             Event::Dashed => SoundEvent::Dashed { pan: player_pan },
         };

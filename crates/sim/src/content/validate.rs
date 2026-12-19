@@ -2,7 +2,11 @@
 
 use std::collections::BTreeSet;
 
-use super::{Content, EntityDefinition, MAX_PONDS, Obstacle, Tag, Weighted};
+use super::{
+    Content, Decor, EntityDefinition, GroundPatch, HazardItem, HazardSpot, Inlay, MAX_PONDS,
+    Obstacle, PatchKind, Point, Pond, Post, Tag, Weighted,
+};
+use crate::arena::WALL_HALF_THICKNESS;
 use crate::registry::{Reader, Registry};
 
 /// No sane number in a content file is larger; beyond it, motion stops making sense.
@@ -247,8 +251,97 @@ fn regions(problems: &mut Problems, content: &Content) {
     }
 }
 
+fn finite(&(x, y): &Point) -> bool {
+    x.abs() <= LARGEST && y.abs() <= LARGEST
+}
+
+/// The obstacles, ponds and patches of a room or a stamp.
+fn geometry(
+    problems: &mut Problems,
+    at: &str,
+    obstacles: &[Obstacle],
+    water: &[Pond],
+    patches: &[GroundPatch],
+) {
+    for pond in water {
+        problems.positive(at, "pond radius", pond.radius);
+        if !finite(&pond.center) {
+            problems.add(at, "a pond's centre is not a usable number");
+        }
+    }
+    for patch in patches {
+        if !finite(&patch.center) {
+            problems.add(at, "a patch's centre is not a usable number");
+        }
+        problems.positive(at, "patch half.x", patch.half.0);
+        problems.positive(at, "patch half.y", patch.half.1);
+        if !patch.rotation_deg.is_finite() {
+            problems.add(at, "a patch rotation is not a usable number");
+        }
+        if let Some(dir) = &patch.dir {
+            if !finite(dir) || (dir.0 * dir.0 + dir.1 * dir.1) < 1e-6 {
+                problems.add(at, "a patch dir must be a finite non-zero vector");
+            }
+        } else if patch.kind == PatchKind::Boost {
+            problems.add(at, "a Boost patch needs a dir");
+        }
+    }
+    for obstacle in obstacles {
+        match obstacle {
+            Obstacle::Pillar { center, radius, .. } => {
+                problems.positive(at, "pillar radius", *radius);
+                if !finite(center) {
+                    problems.add(at, "a pillar's centre is not a usable number");
+                }
+            }
+            Obstacle::Wall { points, .. } => {
+                if points.len() < 2 {
+                    problems.add(at, "a wall needs at least two points");
+                }
+                if !points.iter().all(finite) {
+                    problems.add(at, "a wall has a point that is not a usable number");
+                }
+            }
+        }
+    }
+}
+
+/// The things a room or a stamp puts on the floor.
+fn fittings(
+    problems: &mut Problems,
+    at: &str,
+    content: &Content,
+    hazards: &[HazardItem],
+    spots: &[HazardSpot],
+    posts: &[Post],
+    decor: &[Decor],
+) {
+    for item in hazards {
+        if !content.hazards.iter().any(|h| h.id == item.hazard) {
+            problems.add(at, format!("names unknown hazard `{}`", item.hazard));
+        }
+        if !finite(&item.at) || !item.rotation_deg.is_finite() {
+            problems.add(at, "a hazard is not placed with usable numbers");
+        }
+    }
+    for spot in spots {
+        problems.positive(at, "spot room", spot.room);
+        if !finite(&spot.at) || !spot.rotation_deg.is_finite() {
+            problems.add(at, "a spot is not placed with usable numbers");
+        }
+    }
+    if !posts.iter().all(|p| finite(&p.at)) {
+        problems.add(at, "a post is not placed with usable numbers");
+    }
+    if !decor
+        .iter()
+        .all(|d| finite(&d.at) && d.turn_deg.is_finite())
+    {
+        problems.add(at, "some decor is not placed with usable numbers");
+    }
+}
+
 fn shapes(problems: &mut Problems, content: &Content) {
-    let finite = |&(x, y): &(f32, f32)| x.abs() <= LARGEST && y.abs() <= LARGEST;
     for shape in &content.shapes {
         let at = format!("shape `{}`", shape.id);
         let outline = &shape.boundary;
@@ -271,61 +364,119 @@ fn shapes(problems: &mut Problems, content: &Content) {
         if !finite(&shape.entrance) || !shape.exits.iter().all(finite) {
             problems.add(&at, "the entrance or an exit is not a usable number");
         }
-        if shape.water.len() > MAX_PONDS {
+        geometry(
+            problems,
+            &at,
+            &shape.obstacles,
+            &shape.water,
+            &shape.patches,
+        );
+        fittings(
+            problems,
+            &at,
+            content,
+            &shape.hazards,
+            &shape.spots,
+            &shape.posts,
+            &shape.decor,
+        );
+        for warden in &shape.wardens {
+            if !content.wardens.iter().any(|w| &w.id == warden) {
+                problems.add(&at, format!("names unknown warden `{warden}`"));
+            }
+        }
+        for inlay in &shape.inlays {
+            let (center, sizes) = match *inlay {
+                Inlay::Strip { center, half, .. } => (center, [half.0, half.1]),
+                Inlay::Ring {
+                    center,
+                    radius,
+                    width,
+                    ..
+                } => (center, [radius, width]),
+            };
+            if !finite(&center) {
+                problems.add(&at, "an inlay is not placed with usable numbers");
+            }
+            for size in sizes {
+                problems.positive(&at, "inlay size", size);
+            }
+        }
+        // The most ponds the room can end up with, whatever fills its plots.
+        let mut ponds = shape.water.len();
+        for plot in &shape.plots {
+            problems.positive(&at, "plot half.x", plot.half.0);
+            problems.positive(&at, "plot half.y", plot.half.1);
+            if !finite(&plot.at) {
+                problems.add(&at, "a plot is not placed with usable numbers");
+            }
+            if plot.stamps.is_empty() {
+                problems.add(&at, "a plot offers no stamps");
+            }
+            let mut most = 0;
+            for id in &plot.stamps {
+                let Some(stamp) = content.stamps.iter().find(|s| &s.id == id) else {
+                    problems.add(&at, format!("a plot names unknown stamp `{id}`"));
+                    continue;
+                };
+                if stamp.half.0 > plot.half.0 || stamp.half.1 > plot.half.1 {
+                    problems.add(&at, format!("stamp `{id}` is too big for its plot"));
+                }
+                most = most.max(stamp.water.len());
+            }
+            ponds += most;
+        }
+        if ponds > MAX_PONDS {
             problems.add(&at, format!("more than {MAX_PONDS} ponds"));
         }
-        for pond in &shape.water {
-            problems.positive(&at, "pond radius", pond.radius);
-            if !finite(&pond.center) {
-                problems.add(&at, "a pond's centre is not a usable number");
-            }
-        }
-        for patch in &shape.patches {
-            if !finite(&patch.center) {
-                problems.add(&at, "a patch's centre is not a usable number");
-            }
-            problems.positive(&at, "patch half.x", patch.half.0);
-            problems.positive(&at, "patch half.y", patch.half.1);
-            if !patch.rotation_deg.is_finite() {
-                problems.add(&at, "a patch rotation is not a usable number");
-            }
-            if let Some(dir) = &patch.dir {
-                if !finite(dir) || (dir.0 * dir.0 + dir.1 * dir.1) < 1e-6 {
-                    problems.add(&at, "a patch dir must be a finite non-zero vector");
-                }
-            } else if patch.kind == super::PatchKind::Boost {
-                problems.add(&at, "a Boost patch needs a dir");
-            }
-        }
-        for obstacle in &shape.obstacles {
-            match obstacle {
-                Obstacle::Pillar { center, radius } => {
-                    problems.positive(&at, "pillar radius", *radius);
-                    if !finite(center) {
-                        problems.add(&at, "a pillar's centre is not a usable number");
-                    }
-                }
-                Obstacle::Wall { points, .. } => {
-                    if points.len() < 2 {
-                        problems.add(&at, "a wall needs at least two points");
-                    }
-                    if !points.iter().all(finite) {
-                        problems.add(&at, "a wall has a point that is not a usable number");
-                    }
-                }
-            }
-        }
     }
+}
+
+/// Whether something reaching `pad` round `at` stays within `half` of a stamp's middle.
+fn within(at: Point, pad: (f32, f32), half: Point) -> bool {
+    at.0.abs() + pad.0 <= half.0 + 1e-3 && at.1.abs() + pad.1 <= half.1 + 1e-3
 }
 
 fn stamps(problems: &mut Problems, content: &Content) {
     for stamp in &content.stamps {
         let at = format!("stamp `{}`", stamp.id);
-        problems.positive(&at, "footprint_radius", stamp.footprint_radius);
-        for item in &stamp.items {
-            if !content.hazards.iter().any(|h| h.id == item.hazard) {
-                problems.add(&at, format!("names unknown hazard `{}`", item.hazard));
-            }
+        let half = stamp.half;
+        problems.positive(&at, "half.x", half.0);
+        problems.positive(&at, "half.y", half.1);
+        geometry(
+            problems,
+            &at,
+            &stamp.obstacles,
+            &stamp.water,
+            &stamp.patches,
+        );
+        fittings(
+            problems,
+            &at,
+            content,
+            &stamp.hazards,
+            &stamp.spots,
+            &stamp.posts,
+            &stamp.decor,
+        );
+        let square = |r: f32| (r, r);
+        let solid = stamp.obstacles.iter().all(|o| match o {
+            Obstacle::Pillar { center, radius, .. } => within(*center, square(*radius), half),
+            Obstacle::Wall { points, .. } => points
+                .iter()
+                .all(|&p| within(p, square(WALL_HALF_THICKNESS), half)),
+        });
+        let floor = stamp
+            .water
+            .iter()
+            .all(|w| within(w.center, square(w.radius), half))
+            && stamp.patches.iter().all(|p| within(p.center, p.half, half));
+        let placed = stamp.hazards.iter().map(|h| h.at);
+        let placed = placed.chain(stamp.spots.iter().map(|s| s.at));
+        let placed = placed.chain(stamp.posts.iter().map(|p| p.at));
+        let mut placed = placed.chain(stamp.decor.iter().map(|d| d.at));
+        if !(solid && floor && placed.all(|p| within(p, (0.0, 0.0), half))) {
+            problems.add(&at, "something reaches outside its half");
         }
     }
 }
@@ -422,7 +573,10 @@ mod tests {
             reports(&problems, "shells pool names unknown `nope`"),
             "{problems:?}"
         );
-        let problems = after(|c| c.stamps[0].items[0].hazard = "nope".into());
+        let problems = after(|c| {
+            let stamp = c.stamps.iter_mut().find(|s| !s.hazards.is_empty());
+            stamp.unwrap().hazards[0].hazard = "nope".into();
+        });
         assert!(reports(&problems, "unknown hazard `nope`"), "{problems:?}");
     }
 

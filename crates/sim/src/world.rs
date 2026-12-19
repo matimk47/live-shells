@@ -12,6 +12,7 @@ use crate::entity::{
 use crate::game::Event;
 use crate::nav::NavField;
 use crate::player::Player;
+use crate::props::{self, BODY_BREAK_SPEED, Prop, SKATER_BREAK_SPEED};
 use crate::shell::{Shell, ShellState};
 use crate::tuning::{player as player_tune, shell as shell_tune, world as tune};
 
@@ -157,6 +158,8 @@ pub struct World {
     pub flashes: Vec<Flash>,
     pub pickups: Vec<Pickup>,
     pub lasers: Vec<LaserSeg>,
+    /// Breakable clutter. Not entities: nothing collides with it or aims at it.
+    pub props: Vec<Prop>,
     last_uid: u32,
     had_foes: bool,
     pub cleared: bool,
@@ -433,6 +436,7 @@ impl World {
         self.step_lasers(player, events);
         self.step_impacts(dt, arena, player, shells, events);
         self.step_patches(dt, arena, player, events);
+        self.trample(player, events);
         if events[start..]
             .iter()
             .any(|e| matches!(e, Event::PlayerHit { .. }))
@@ -932,6 +936,7 @@ impl World {
                 self.apply_damage(uid, damage, events);
             }
             self.push_loose(impact.pos, impact.radius, impact.force, player, shells);
+            props::burst(&mut self.props, impact.pos, impact.radius, events);
             if impact.hurts_player
                 && player.pos.distance(impact.pos) <= impact.radius + player_tune::RADIUS * 0.4
             {
@@ -997,6 +1002,33 @@ impl World {
                 cause: Cause::Beam,
             };
             self.apply_damage(uid, damage, events);
+        }
+    }
+
+    /// Clutter gives way to anything quick that crosses it. Shells are seen to by the game,
+    /// which moves them after this.
+    fn trample(&mut self, player: &Player, events: &mut Vec<Event>) {
+        if self.props.is_empty() {
+            return;
+        }
+        let props = &mut self.props;
+        if player.vel.length() >= SKATER_BREAK_SPEED {
+            let reach = player_tune::RADIUS * 0.8;
+            props::shatter(props, player.prev_pos, player.pos, reach, events);
+        }
+        for body in self.entities.iter().map(|e| &e.body) {
+            if body.solid() && !body.airborne && body.vel.length() >= BODY_BREAK_SPEED {
+                props::shatter(props, body.prev_pos, body.pos, body.radius, events);
+            }
+        }
+        for shot in &self.shots {
+            props::shatter(props, shot.prev_pos, shot.pos, tune::SHOT_RADIUS, events);
+        }
+        for shard in &self.shards {
+            props::shatter(props, shard.prev_pos, shard.pos, tune::SHARD_RADIUS, events);
+        }
+        for beam in self.lasers.iter().filter(|l| l.hot) {
+            props::shatter(props, beam.a, beam.b, 0.16, events);
         }
     }
 

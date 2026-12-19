@@ -102,10 +102,12 @@ impl Refill {
             return false;
         }
         self.left = None;
-        // Anything not yet collected stays.
+        // Anything not yet collected stays, and so does the clutter, broken or not.
         let pickups = std::mem::take(&mut game.world.pickups);
+        let props = std::mem::take(&mut game.world.props);
         game.world.clear();
         game.world.pickups = pickups;
+        game.world.props = props;
         lay_out_around(game, catalog, Some(game.player.pos));
         true
     }

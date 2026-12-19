@@ -1,0 +1,16 @@
+// A trader's counter with the awning behind it and the wares set out in front.
+(
+    id: "market_stall",
+    half: (4.5, 3.5),
+    obstacles: [Wall(points: [(-2.6, 0.4), (2.6, 0.4)], look: Counter)],
+    posts: [(at: (3.3, -2.3), role: Swarm)],
+    decor: [
+        (kind: Stall, at: (-0.2, -1.5)),
+        (kind: Pot, at: (-2.4, 1.6)),
+        (kind: Pot, at: (-1.5, 1.9)),
+        (kind: Sack, at: (1.2, 1.7)),
+        (kind: Amphora, at: (2.3, 1.7)),
+        (kind: Crate, at: (-3.7, -0.6), turn_deg: 12.0),
+        (kind: Barrel, at: (3.7, -0.4)),
+    ],
+)

@@ -1,0 +1,15 @@
+// A guardian statue with its lamps and candles, and someone still keeping watch over it.
+(
+    id: "shrine",
+    half: (3.5, 3.5),
+    obstacles: [Pillar(center: (0.0, -0.8), radius: 1.1, look: Statue)],
+    posts: [(at: (0.0, 2.2), role: Guard)],
+    decor: [
+        (kind: Candles, at: (-1.9, 0.3)),
+        (kind: Candles, at: (1.9, 0.3)),
+        (kind: Candles, at: (-1.7, -2.3)),
+        (kind: Candles, at: (1.7, -2.3)),
+        (kind: Brazier, at: (-2.8, 2.4)),
+        (kind: Brazier, at: (2.8, 2.4)),
+    ],
+)

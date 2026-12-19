@@ -1,6 +1,6 @@
 # Content Guide — *Live Shells & Recall*
 
-Everything under `assets/content/` is loaded and validated automatically on startup and in `cargo run -- --smoke-test`. Adding a new **Region**, **Shape**, **Stamp**, **Shell**, **Mod**, **Hazard**, **Enemy**, or **Warden** that reuses an existing `behavior_id` requires **zero Rust code changes**.
+Everything under `assets/content/` is loaded and validated automatically on startup and in `cargo run -- --smoke-test`. Adding a new **Region**, **Room**, **Setpiece**, **Shell**, **Mod**, **Hazard**, **Enemy**, or **Warden** that reuses an existing `behavior_id` requires **zero Rust code changes**.
 
 > **Rule:** Cross-interactions use universal **tags** and **verbs**, never pairwise entity ID checks. Every damageable enemy, crystal, or warden must include `breakable` in its `tags`.
 
@@ -11,8 +11,8 @@ Everything under `assets/content/` is loaded and validated automatically on star
 ```text
 assets/content/
   regions/*.ron   # Palettes, shader environment, pentatonic scale, weighted pools
-  shapes/*.ron    # Arena boundaries, pillars/walls, entrance, exits, shallow ponds
-  stamps/*.ron    # Pre-validated hazard clusters placed by worldgen
+  shapes/*.ron    # Rooms: outline, cover, where foes stand, clutter, floor designs
+  stamps/*.ron    # Setpieces that fill a room's plots
   shells/*.ron    # Launchable clip shells
   mods/*.ron      # Sanctum Frame/Barrel sidegrades
   hazards/*.ron   # Environmental props and traps
@@ -74,8 +74,8 @@ All colors must be `#RRGGBB`. `player`, `shell`, `recall`, `telegraph`, `foliage
     // F major pentatonic.
     scale: (root_hz: 349.23, semitones: [0, 2, 4, 7, 9]),
     pools: (
-        shapes: [(id: "wide_basin", weight: 1.0)],
-        stamps: [(id: "prism_triangle", weight: 1.0)],
+        shapes: [(id: "gatehouse", weight: 1.0), (id: "bazaar", weight: 1.0)],
+        stamps: [(id: "prism_triangle", weight: 2.0)],
         hazards: [(id: "amber_crystal", weight: 1.0), (id: "prism_mirror", weight: 1.0)],
         enemies: [(id: "bell_drone", weight: 1.0)],
         wardens: [(id: "prism_weaver", weight: 1.0)],
@@ -85,56 +85,89 @@ All colors must be `#RRGGBB`. `player`, `shell`, `recall`, `telegraph`, `foliage
 )
 ```
 
+*Room note:* `pools.shapes` lists the rooms this region uses. A run opens on its first `Threshold` room and then shuffles its `Chamber` rooms (heavier ones tend to come sooner), so give it several (the tests ask the shipped regions for four). `pools.stamps` only sets how often a setpiece is chosen where a plot offers it; unlisted ones weigh 1.
+
 *Door note:* A room's doors draw from `shells` (or `mods` after a Warden) without repeating. Shells never equipped in the run come first, then ones not in the clip; `weight` decides within each group.
 
 *Music note:* Regions automatically alternate between the built-in ambient piano soundtracks (`SunkenCourtyard` on even indices, `AmberDusk` on odd indices) and retune procedural DSP cues to `scale`.
 
 ---
 
-## 2. Shapes (`assets/content/shapes/*.ron`)
+## 2. Rooms (`assets/content/shapes/*.ron`)
 
-Playable floor outline `(x, z)` in metres, counter-clockwise when seen from above (`+x` right, `+z` toward the camera).
-
-- Keep half-width around `14.0–18.0 m` and half-depth `<= 13.0 m` so the telephoto camera frames the entire clearing.
-- Keep gaps between solid obstacles at least `3.2 m` and doorways at least `4.5 m`.
-- At most **4** shallow `water` ponds per shape (shader uniform limit).
+A room is a place that had a job. Positions are `(x, y)` in metres on the floor, `+x` right and `+y` toward the camera, so the entrance is usually at the largest `y` and the exits at the smallest.
 
 ```ron
 (
-    id: "pillar_ring",
-    boundary: [
-        (-16.5, -5.5), (-16.5, 5.5), (-10.5, 11.5), (10.5, 11.5),
-        (16.5, 5.5), (16.5, -5.5), (10.5, -11.5), (-10.5, -11.5),
-    ],
+    id: "bazaar",
+    name: "The Bazaar",            // shown on the entry banner
+    purpose: Chamber,              // Chamber (default) | Threshold | Sanctum | Practice
+    wardens: [],                   // Sanctum only: the wardens this hall was made for
+    mirror: true,                  // default true: half of all visits are mirrored
+    boundary: [(-34.0, -21.0), (34.0, -21.0), (34.0, 21.0), (-34.0, 21.0)],
     obstacles: [
-        Pillar(center: (-6.5, -4.5), radius: 1.35),
-        Wall(points: [(-3.0, 2.0), (3.0, 2.0)]),
+        Pillar(center: (0.0, -5.0), radius: 1.6, look: Well),
+        Wall(points: [(-13.0, 12.0), (-7.0, 12.0)], look: Tomb),
+        Wall(points: [(3.0, 8.0), (9.0, 8.0)], kind: Grate),
     ],
-    entrance: (0.0, 11.5),
-    exits: [(-7.5, -11.5), (0.0, -11.5), (7.5, -11.5)],
-    water: [
-        (center: (0.0, 0.0), radius: 3.1),
+    entrance: (0.0, 21.0),
+    exits: [(-14.0, -21.0), (14.0, -21.0)],
+    water: [(center: (15.0, 0.0), radius: 3.0)],
+    patches: [(kind: Ice, center: (-15.0, 0.0), half: (3.0, 3.0))],
+    hazards: [(hazard: "chasm", at: (0.0, 8.0))],          // always here
+    spots: [(at: (-6.0, -1.0), room: 1.2, tag: Some(explosive), risky: false)],
+    posts: [(at: (-8.0, -16.0), role: Ranged)],
+    decor: [(kind: Stall, at: (-8.0, 10.0), turn_deg: 90.0)],
+    inlays: [
+        Strip(center: (0.0, 0.0), half: (5.0, 19.0), tone: Paving),
+        Ring(center: (0.0, -5.0), radius: 3.4, width: 0.7, tone: Dark),
     ],
+    plots: [(at: (-20.0, 8.0), half: (4.5, 3.5), flip: false, stamps: ["market_stall", "pottery_yard"])],
 )
 ```
 
+| Field | What it does |
+|---|---|
+| `spots` | A place for a hazard from the region's pool. Only one with radius (plus clearance) up to `room` goes there; `tag` narrows it further; `risky` spots fill only behind a Risk door. |
+| `posts` | Where a squad stands. Each squad takes a post matching its `role`, spread out from the others; `Warden` marks the Sanctum Warden's place. |
+| `decor` | Breakable clutter. It blocks nothing. |
+| `inlays` | Floor designs. `tone` is `Paving`, `Dark` or `Brass`. |
+| `plots` | A space filled by one of the listed setpieces, preferring ones not already in the room. `flip` mirrors it, so write stamps for the left side and flip them on the right. |
+
+`Role` is `Any`, `Ranged`, `Guard`, `Flyer`, `Swarm`, `Rusher` or `Warden`.
+
+**Looks** change nothing but the drawing. Pillars: `Column` (default), `Statue`, `Tree`, `Furnace`, `Stack`, `Well`, `Rock`. Stone walls: `Masonry` (default), `Hedge`, `Tomb`, `Counter`.
+
+**Clutter** (`DecorKind`), with the radius that breaks it: `Candles` 0.32, `Pot` 0.4, `Amphora` and `Sack` 0.45, `Brazier` and `Bones` 0.5, `Barrel` 0.55, `Crate`, `Planter` and `Statue` 0.6, `Rack` and `Bench` 0.8, `Stall` 1.2. Its long side lies along `x` and its front faces `+y` at `turn_deg: 0`. Shells, enemy shots, lasers, blasts, the skater at 4 m/s and loose bodies at 6 m/s smash it.
+
+**Rules the tests enforce** (`cargo test -p sim --test rooms`, over every plot option and both mirrorings):
+
+- At least `3.2 m` between solid obstacles; doorways clear.
+- At most 4 ponds, 16 pillars, and 64 outline edges plus walls (shader limits).
+- Posts on open floor, at least 10.5 m from the entrance, and reachable on foot; every exit reachable.
+- Chambers need at least 8 posts.
+- Clutter overlaps nothing: no walls, doorways, posts, hazards, spots or other clutter.
+- Every region has at least 4 chambers, and every warden a hall.
+
 ---
 
-## 3. Stamps (`assets/content/stamps/*.ron`)
+## 3. Setpieces (`assets/content/stamps/*.ron`)
 
-Reusable geometric hazard clusters placed by `worldgen`. Every `hazard` ID must exist in `assets/content/hazards/`.
+A small arrangement that drops into a plot. Positions are relative to its middle, and everything must stay inside `half`, which must fit the plot.
 
 ```ron
 (
     id: "prism_triangle",
-    footprint_radius: 3.6,
-    items: [
-        (hazard: "prism_mirror", offset: (-2.0, -1.0), rotation_deg: 35.0),
-        (hazard: "prism_mirror", offset: (2.0, -1.0), rotation_deg: -35.0),
-        (hazard: "amber_crystal", offset: (0.0, 1.5)),
+    half: (3.6, 3.0),
+    hazards: [
+        (hazard: "prism_mirror", at: (-2.0, -1.0), rotation_deg: 35.0),
+        (hazard: "prism_mirror", at: (2.0, -1.0), rotation_deg: -35.0),
+        (hazard: "amber_crystal", at: (0.0, 1.5)),
     ],
 )
 ```
+
+It may also carry `obstacles`, `water`, `patches`, `spots`, `posts` and `decor`, written as in a room.
 
 ---
 
@@ -212,6 +245,7 @@ All three share the `EntityDefinition` schema. The folder determines whether an 
         length: 0.0,   // non-zero creates a straight panel instead of a circle
         blast: Some((radius: 3.5, force: 14.0, damage: 2.0)), // required iff `explosive` tag set
     ),
+    role: Any,     // optional, enemies only: the kind of post it takes
     look: Crystal, // Sphere | Crystal | Boulder | Turret | Crab | Bell | Pebble | Mirror | Pit | Vent | Knot | Charger | Lancer
     color: Some("#FFB347"), // optional
     cluster: 2,    // optional, 1..=16; early clearings send only part of an enemy herd
@@ -262,4 +296,12 @@ cargo test -p sim --test content
 cargo run -- --smoke-test
 ```
 
-The validator checks all IDs, hex colors, weights, pool references, shape areas, pond counts, explosive/blast pairing, registered `behavior_id`s, and required/unknown/out-of-range params in one pass, and `--smoke-test` simulates every shape and pedestal headlessly. You can also test new content live inside the `F1` Sandbox room.
+To check a layout without opening the game, draw every room from above as SVG (depth and seed are optional):
+
+```sh
+cargo run -p sim --example roommap -- /tmp/maps 8 1
+```
+
+To see one in the game: `cargo run -- --demo --room bazaar --depth 1 --overview --screenshot /tmp/bazaar.png`.
+
+The validator checks all IDs, hex colors, weights, pool references, shape areas, pond counts, that setpieces fit their plots, explosive/blast pairing, registered `behavior_id`s, and required/unknown/out-of-range params in one pass, and `--smoke-test` simulates every shape and pedestal headlessly. You can also test new content live inside the `F1` Sandbox room.

@@ -8,11 +8,12 @@ use crate::aim;
 use crate::arena::Arena;
 use crate::behaviors::{enemies::Dummy, shells::Kinetic};
 use crate::catch::CatchWindow;
-use crate::content::{ShapeDefinition, Tag};
+use crate::content::{DecorKind, ShapeDefinition, Tag};
 use crate::entity::{Behavior, Body, Mark, Peer, Tags};
 use crate::hooks::{Cast, Hooks};
 use crate::nav::NavField;
 use crate::player::Player;
+use crate::props::{self, Prop};
 use crate::registry::Catalog;
 use crate::shell::{Flight, Shell, ShellState, recall_speed};
 use crate::tuning::{input as buffer, player, shell, world as rules};
@@ -68,30 +69,85 @@ pub struct Input {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
-    Fired { shell: usize, supercharged: bool },
-    Bounced { shell: usize, pos: Vec2, speed: f32 },
-    Settled { shell: usize },
-    Recovered { shell: usize },
-    RecallStarted { count: usize },
-    Caught { shell: usize },
-    PerfectCatch { shell: usize },
-    ShellHit { shell: usize, uid: u32 },
-    Struck { uid: u32, pos: Vec2 },
-    Destroyed { uid: u32, pos: Vec2 },
-    Deflected { pos: Vec2 },
-    Smash { pos: Vec2 },
-    Blast { pos: Vec2, radius: f32 },
-    WallBroken { pos: Vec2 },
-    TrapTriggered { pos: Vec2 },
-    Fell { pos: Vec2 },
-    ShotBroken { pos: Vec2 },
-    Collected { pos: Vec2 },
-    PlayerHit { pos: Vec2 },
-    PetalLost { remaining: u8 },
-    PetalRegrown { count: u8 },
+    Fired {
+        shell: usize,
+        supercharged: bool,
+    },
+    Bounced {
+        shell: usize,
+        pos: Vec2,
+        speed: f32,
+    },
+    Settled {
+        shell: usize,
+    },
+    Recovered {
+        shell: usize,
+    },
+    RecallStarted {
+        count: usize,
+    },
+    Caught {
+        shell: usize,
+    },
+    PerfectCatch {
+        shell: usize,
+    },
+    ShellHit {
+        shell: usize,
+        uid: u32,
+    },
+    Struck {
+        uid: u32,
+        pos: Vec2,
+    },
+    Destroyed {
+        uid: u32,
+        pos: Vec2,
+    },
+    Deflected {
+        pos: Vec2,
+    },
+    Smash {
+        pos: Vec2,
+    },
+    Blast {
+        pos: Vec2,
+        radius: f32,
+    },
+    WallBroken {
+        pos: Vec2,
+    },
+    TrapTriggered {
+        pos: Vec2,
+    },
+    Fell {
+        pos: Vec2,
+    },
+    ShotBroken {
+        pos: Vec2,
+    },
+    Collected {
+        pos: Vec2,
+    },
+    PlayerHit {
+        pos: Vec2,
+    },
+    PetalLost {
+        remaining: u8,
+    },
+    PetalRegrown {
+        count: u8,
+    },
     RunLost,
     RoomCleared,
     Dashed,
+    /// Clutter shattered, thrown the way `push` points.
+    PropBroken {
+        pos: Vec2,
+        kind: DecorKind,
+        push: Vec2,
+    },
 }
 
 /// The path a recall would cut right now.
@@ -189,7 +245,9 @@ impl Game {
         let arena = Arena::from_shape(shape);
         let entrance = Vec2::from(shape.entrance);
         let inwards = (arena.center() - entrance).normalize_or_zero();
-        Self::new(arena, entrance + inwards * 2.5)
+        let mut game = Self::new(arena, entrance + inwards * 2.5);
+        game.world.props = shape.decor.iter().map(Prop::from).collect();
+        game
     }
 
     pub fn spawn(&self) -> Vec2 {
@@ -465,6 +523,7 @@ impl Game {
             self.fire(index, events);
         }
         self.step_shells(dt, events);
+        self.shells_break_props(dt, events);
 
         // A press made just before a shell lands waits out the catch flash.
         if !self.shells.iter().any(|s| s.state == ShellState::Caught) {
@@ -693,6 +752,29 @@ impl Game {
                 self.catch_shell(index, events);
             }
             self.hook(index, events, |h, cast| h.on_tick(cast, dt));
+        }
+    }
+
+    fn shells_break_props(&mut self, dt: f32, events: &mut Vec<Event>) {
+        for s in &self.shells {
+            let quick = match s.state {
+                ShellState::Launched | ShellState::Flying | ShellState::Recalling => true,
+                // The last stretch of a recall.
+                ShellState::Caught => s.state_secs == 0.0,
+                // Knocked along the floor by a blast.
+                ShellState::Sitting => s.vel.length() > 3.0,
+                ShellState::Idle => false,
+            };
+            if !quick {
+                continue;
+            }
+            // On the tick it is fired, the way out from the skater counts too.
+            let from = if s.state != ShellState::Caught && s.age <= dt * 1.5 {
+                self.player.pos
+            } else {
+                s.prev_pos
+            };
+            props::shatter(&mut self.world.props, from, s.pos, shell::RADIUS, events);
         }
     }
 

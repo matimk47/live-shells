@@ -7,6 +7,7 @@
     radius: 1.0,
     health: 2.0,
     body: (mass: 4.0, contact: true),
+    role: Guard,
     look: Crab,
     min_depth: 2,
     color: Some("#E0605A"),

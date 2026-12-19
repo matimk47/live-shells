@@ -97,6 +97,10 @@ struct Rig {
     target: Vec3,
 }
 
+/// Demo only: frame the whole room from above, to review how it is laid out.
+#[derive(Resource)]
+pub struct Overview;
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<PixelMode>()
         .add_systems(Startup, spawn)
@@ -243,6 +247,7 @@ fn follow(
     fixed: Res<Time<Fixed>>,
     session: Res<Session>,
     shake: Res<Shake>,
+    overview: Option<Res<Overview>>,
     camera: Single<(&Camera, &mut Transform, &mut Rig), With<Camera3d>>,
 ) {
     let (camera, mut transform, mut rig) = camera.into_inner();
@@ -313,7 +318,13 @@ fn follow(
         rig.focus = rig.focus.lerp(clamped, 1.0 - (-FOCUS_EASE * dt).exp());
     }
 
-    let target = Vec3::new(rig.focus.x, 0.0, rig.focus.y) + shake.offset;
+    let (focus, distance) = if overview.is_some() {
+        let fit = (half.y * pitch.sin()).max(half.x / aspect);
+        (center, fit * 1.12 / (fov * 0.5).tan())
+    } else {
+        (rig.focus, distance)
+    };
+    let target = Vec3::new(focus.x, 0.0, focus.y) + shake.offset;
     rig.target = target;
     *transform =
         Transform::from_translation(target + Vec3::new(0.0, pitch.sin(), pitch.cos()) * distance)

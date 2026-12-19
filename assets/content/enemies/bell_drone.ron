@@ -5,6 +5,7 @@
     tags: [movable, breakable, conductive],
     radius: 0.6,
     body: (airborne: true),
+    role: Flyer,
     look: Bell,
     min_depth: 1,
     color: Some("#E8B04B"),

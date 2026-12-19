@@ -28,18 +28,21 @@
     // C major pentatonic (cool, resonant twilight ring).
     scale: (root_hz: 261.63, semitones: [0, 2, 4, 7, 9]),
     pools: (
+        // Rooms this region visits, and how much it favours each kind of setpiece (1 if unlisted).
         shapes: [
-            (id: "canyon_bend", weight: 1.3),
-            (id: "pillar_ring", weight: 1.2),
-            (id: "wide_basin", weight: 0.8),
-            (id: "twin_islands", weight: 0.8),
-            (id: "cloister_maze", weight: 1.2),
+            (id: "gatehouse", weight: 1.0),
+            (id: "foundry", weight: 1.2),
+            (id: "crypt", weight: 1.3),
+            (id: "observatory", weight: 1.1),
+            (id: "barracks", weight: 0.9),
+            (id: "quarry", weight: 0.9),
         ],
         stamps: [
+            (id: "tomb_row", weight: 1.5),
+            (id: "shrine", weight: 1.3),
             (id: "crystal_cluster", weight: 1.3),
-            (id: "prism_triangle", weight: 1.2),
+            (id: "forge", weight: 1.2),
             (id: "trap_alley", weight: 1.1),
-            (id: "crystal_and_boulder", weight: 0.9),
         ],
         hazards: [
             (id: "amber_crystal", weight: 1.3),

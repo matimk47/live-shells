@@ -1,20 +1,24 @@
-//! Procedural clearing generator from validated shapes, stamps, hazards, enemies and wardens.
+//! Procedural clearing generator: picks a room with a purpose, fills its plots with setpieces,
+//! stands hazards where they set up a trick and foes at the posts that suit them.
 
 use std::collections::BTreeSet;
 
 use glam::Vec2;
 
 use crate::arena::Arena;
-use crate::content::{ShapeDefinition, Tag, Weighted};
+use crate::content::{
+    Plot, Post, Purpose, RegionDefinition, Role, ShapeDefinition, StampDefinition, Tag, Weighted,
+};
 use crate::game::Game;
+use crate::layout::compose;
 use crate::progression;
 use crate::registry::Catalog;
 use crate::world::Tempo;
 
 /// Minimum clearance between enemy spawns and the entrance archway (SPEC.md §9).
 pub const ENTRANCE_CLEARANCE: f32 = 9.0;
-/// Minimum gap between placed obstacles / stamps (SPEC.md §9).
-pub const MIN_GAP: f32 = 3.2;
+/// Room left between squads that find no post to stand at.
+const SQUAD_GAP: f32 = 1.6;
 /// How many clearings between Sanctum Warden encounters.
 pub const WARDEN_INTERVAL: u32 = 5;
 
@@ -57,12 +61,14 @@ pub struct Archway {
     pub next_depth: u32,
 }
 
-/// A deterministic, fully-validated layout for one clearing.
+/// A deterministic layout for one clearing.
 #[derive(Debug, Clone)]
 pub struct ClearingPlan {
     pub region: usize,
     pub depth: u32,
     pub shape_id: String,
+    /// The room as built for this visit: plots filled and perhaps flipped.
+    pub room: ShapeDefinition,
     pub is_warden: bool,
     pub risky: bool,
     pub spawns: Vec<(String, Vec2, Vec2)>,
@@ -74,11 +80,12 @@ struct Rng(u64);
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Self(if seed == 0 {
-            0x9E37_79B9_7F4A_7C15
-        } else {
-            seed
-        })
+        // SplitMix64 first: xorshift alone barely tells neighbouring seeds apart.
+        let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        // Zero is the one state xorshift never leaves.
+        Self((z ^ (z >> 31)).max(1))
     }
 
     fn next_u64(&mut self) -> u64 {
@@ -96,6 +103,11 @@ impl Rng {
 
     fn range(&mut self, lo: f32, hi: f32) -> f32 {
         lo + (hi - lo) * self.f32()
+    }
+
+    /// An index under `count`, which must not be zero.
+    fn below(&mut self, count: usize) -> usize {
+        (self.next_u64() % count as u64) as usize
     }
 
     fn pick_weighted<'a>(&mut self, pool: &'a [Weighted]) -> Option<&'a str> {
@@ -142,39 +154,301 @@ pub fn is_warden_depth(depth: u32) -> bool {
     depth > 0 && depth.is_multiple_of(WARDEN_INTERVAL)
 }
 
-/// True when `pos` clears the arena boundary, pillars/walls, ponds, and previously placed spots.
+/// The rooms the run steps through in one region, in an order its seed decides. Stepping two
+/// places a depth, with the Risk door one further on, means neither door leads back into the
+/// kind of room just left.
+fn chamber<'a>(
+    catalog: &'a Catalog,
+    region: &RegionDefinition,
+    order: u64,
+    depth: u32,
+    risky: bool,
+) -> &'a ShapeDefinition {
+    let shapes = &catalog.content.shapes;
+    let in_pool = |purpose: Option<Purpose>| {
+        region
+            .pools
+            .shapes
+            .iter()
+            .filter_map(|w| Some((shapes.iter().find(|s| s.id == w.id)?, w.weight)))
+            .filter(|(s, _)| purpose.is_none_or(|p| s.purpose == p))
+            .collect::<Vec<_>>()
+    };
+    if depth == 0 {
+        let gate = in_pool(Some(Purpose::Threshold))
+            .first()
+            .map(|&(s, _)| s)
+            .or_else(|| shapes.iter().find(|s| s.purpose == Purpose::Threshold));
+        if let Some(gate) = gate {
+            return gate;
+        }
+    }
+    let mut rooms = in_pool(Some(Purpose::Chamber));
+    if rooms.is_empty() {
+        rooms = in_pool(None);
+    }
+    // A weighted shuffle: a heavier room tends to come earlier.
+    let mut rng = Rng::new(order);
+    let mut keyed: Vec<(f32, &ShapeDefinition)> = rooms
+        .into_iter()
+        .map(|(room, weight)| (rng.f32().powf(weight.recip()), room))
+        .collect();
+    keyed.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let step = depth as usize * 2 + usize::from(risky);
+    keyed
+        .get(step % keyed.len().max(1))
+        .map_or(&shapes[0], |&(_, room)| room)
+}
+
+/// The hall a warden waits in: one made for it, else one made for any.
+fn sanctum<'a>(catalog: &'a Catalog, warden: &str, rng: &mut Rng) -> Option<&'a ShapeDefinition> {
+    let halls: Vec<&ShapeDefinition> = catalog
+        .content
+        .shapes
+        .iter()
+        .filter(|s| s.purpose == Purpose::Sanctum)
+        .collect();
+    let named: Vec<&ShapeDefinition> = halls
+        .iter()
+        .copied()
+        .filter(|s| s.wardens.iter().any(|w| w == warden))
+        .collect();
+    let open: Vec<&ShapeDefinition> = halls
+        .iter()
+        .copied()
+        .filter(|s| s.wardens.is_empty())
+        .collect();
+    let fits = [named, open, halls].into_iter().find(|l| !l.is_empty())?;
+    Some(fits[rng.below(fits.len())])
+}
+
+/// Picks a stamp for a plot by the region's weights (1 if it names none), leaving out those
+/// already standing in the room while others remain.
+fn furnish<'a>(
+    catalog: &'a Catalog,
+    region: &RegionDefinition,
+    plot: &Plot,
+    used: &mut BTreeSet<&'a str>,
+    rng: &mut Rng,
+) -> Option<&'a StampDefinition> {
+    let all: Vec<&StampDefinition> = plot
+        .stamps
+        .iter()
+        .filter_map(|id| catalog.content.stamps.iter().find(|s| &s.id == id))
+        .collect();
+    let fresh: Vec<&StampDefinition> = all
+        .iter()
+        .copied()
+        .filter(|s| !used.contains(s.id.as_str()))
+        .collect();
+    let choices = if fresh.is_empty() { all } else { fresh };
+    let weighted: Vec<Weighted> = choices
+        .iter()
+        .map(|s| Weighted {
+            id: s.id.clone(),
+            weight: region
+                .pools
+                .stamps
+                .iter()
+                .find(|w| w.id == s.id)
+                .map_or(1.0, |w| w.weight),
+        })
+        .collect();
+    let id = rng.pick_weighted(&weighted)?;
+    let stamp = choices.into_iter().find(|s| s.id == id)?;
+    used.insert(&stamp.id);
+    Some(stamp)
+}
+
+/// The clear radius a hazard needs: its body, and a lane round a drop.
+fn room_needed(catalog: &Catalog, id: &str) -> Option<f32> {
+    let (body, mind) = catalog.entity(id, Vec2::ZERO)?;
+    Some(body.radius + body.half_length + mind.clearance())
+}
+
+/// Puts the room's own hazards down, then one from the region's pool at each spot.
+fn place_hazards(
+    catalog: &Catalog,
+    region: &RegionDefinition,
+    room: &ShapeDefinition,
+    risky: bool,
+    rng: &mut Rng,
+    spawns: &mut Vec<(String, Vec2, Vec2)>,
+) {
+    let facing = |degrees: f32| Vec2::from_angle(degrees.to_radians()).rotate(Vec2::Y);
+    for item in &room.hazards {
+        spawns.push((
+            item.hazard.clone(),
+            item.at.into(),
+            facing(item.rotation_deg),
+        ));
+    }
+    let has = |id: &str, tag: Option<Tag>| {
+        tag.is_none_or(|t| {
+            catalog
+                .entity_def(id)
+                .is_some_and(|(d, _)| d.tags.contains(&t))
+        })
+    };
+    for spot in room.spots.iter().filter(|s| risky || !s.risky) {
+        let fits = |id: &str| {
+            has(id, spot.tag) && room_needed(catalog, id).is_some_and(|r| r <= spot.room)
+        };
+        // Each time a kind turns up it grows less likely, so a room holds a mix.
+        let thinned = |id: &str, weight: f32| {
+            let seen = spawns.iter().filter(|(s, ..)| s == id).count();
+            Weighted {
+                id: id.to_string(),
+                weight: weight / (1.0 + 2.0 * seen as f32),
+            }
+        };
+        let mut pool: Vec<Weighted> = region
+            .pools
+            .hazards
+            .iter()
+            .filter(|w| fits(&w.id))
+            .map(|w| thinned(&w.id, w.weight))
+            .collect();
+        // A spot that calls for a tag is filled even if the region has nothing carrying it.
+        if pool.is_empty() && spot.tag.is_some() {
+            pool = catalog
+                .content
+                .hazards
+                .iter()
+                .filter(|d| fits(&d.id))
+                .map(|d| thinned(&d.id, 1.0))
+                .collect();
+        }
+        if let Some(id) = rng.pick_weighted(&pool) {
+            spawns.push((id.to_string(), spot.at.into(), facing(spot.rotation_deg)));
+        }
+    }
+}
+
+/// An open spot for a squad with no post to take: away from doors, hazards and other squads.
 fn open_spot(
     arena: &Arena,
-    shape: &ShapeDefinition,
-    pos: Vec2,
+    room: &ShapeDefinition,
+    taken: &[Vec2],
     radius: f32,
-    placed: &[(Vec2, f32)],
-    min_entrance: f32,
-) -> bool {
-    let entrance = Vec2::from(shape.entrance);
-    if pos.distance(entrance) < min_entrance {
-        return false;
-    }
-    if shape
-        .exits
+    rng: &mut Rng,
+) -> Option<Vec2> {
+    let (low, high) = arena.bounds();
+    let entrance = Vec2::from(room.entrance);
+    (0..48)
+        .map(|_| Vec2::new(rng.range(low.x, high.x), rng.range(low.y, high.y)))
+        .find(|&p| {
+            p.distance(entrance) >= ENTRANCE_CLEARANCE + radius
+                && arena.is_free(p, radius + 0.5)
+                && room.exits.iter().all(|&e| p.distance(Vec2::from(e)) >= 3.6)
+                && taken.iter().all(|&t| p.distance(t) >= radius + SQUAD_GAP)
+        })
+}
+
+/// Stands the warden at its place.
+fn place_warden(
+    catalog: &Catalog,
+    room: &ShapeDefinition,
+    warden: &str,
+    spawns: &mut Vec<(String, Vec2, Vec2)>,
+) {
+    let count = catalog
+        .entity_def(warden)
+        .map_or(1, |(def, _)| def.cluster.max(1));
+    let seat = room
+        .posts
         .iter()
-        .any(|&e| pos.distance(Vec2::from(e)) < 3.6)
-    {
-        return false;
+        .find(|p| p.role == Role::Warden)
+        .map_or_else(
+            || Arena::from_shape(room).center() + Vec2::new(0.0, -2.5),
+            |p| p.at.into(),
+        );
+    for i in 0..count {
+        let spread = (i as f32 - (count - 1) as f32 * 0.5) * 8.0;
+        spawns.push((warden.to_string(), seat + Vec2::new(spread, 0.0), Vec2::Y));
     }
-    if arena.recover(pos, radius + 0.5).distance(pos) > 0.35 {
-        return false;
-    }
-    if shape
-        .water
+}
+
+/// Enemy squads at the posts that suit them. Deeper clearings hold more of them, in bigger
+/// herds, and unlock further kinds.
+fn place_squads(
+    catalog: &Catalog,
+    region: &RegionDefinition,
+    room: &ShapeDefinition,
+    depth: u32,
+    risky: bool,
+    rng: &mut Rng,
+    spawns: &mut Vec<(String, Vec2, Vec2)>,
+) {
+    let unlocked: Vec<Weighted> = region
+        .pools
+        .enemies
         .iter()
-        .any(|w| pos.distance(Vec2::from(w.center)) < w.radius + radius * 0.4)
-    {
-        return false;
-    }
-    placed
+        .filter(|w| {
+            catalog
+                .entity_def(&w.id)
+                .is_some_and(|(d, _)| d.min_depth <= depth)
+        })
+        .cloned()
+        .collect();
+    // A region made only of late enemies still has to hold something.
+    let pool = if unlocked.is_empty() {
+        &region.pools.enemies
+    } else {
+        &unlocked
+    };
+    let arena = Arena::from_shape(room);
+    let mut free: Vec<Post> = room
+        .posts
         .iter()
-        .all(|&(other, r)| pos.distance(other) >= r + radius + MIN_GAP * 0.5)
+        .filter(|p| p.role != Role::Warden)
+        .copied()
+        .collect();
+    let mut taken: Vec<Vec2> = Vec::new();
+    for _ in 0..progression::squads(depth, risky) {
+        let Some(enemy) = rng.pick_weighted(pool) else {
+            break;
+        };
+        let (radius, cluster, role) = catalog
+            .entity_def(enemy)
+            .map_or((0.9, 1, Role::Any), |(d, _)| {
+                (d.radius, progression::herd(d.cluster, depth), d.role)
+            });
+        // Its own kind of post first, then an open one, then any; spread out within those.
+        let scores: Vec<f32> = free
+            .iter()
+            .map(|post| {
+                let rank = if post.role == role {
+                    0.0
+                } else if post.role == Role::Any {
+                    1.0
+                } else {
+                    2.0
+                };
+                let at = Vec2::from(post.at);
+                let spread = taken.iter().map(|&t| t.distance(at)).fold(24.0, f32::min);
+                rank * 100.0 - spread - rng.range(0.0, 10.0)
+            })
+            .collect();
+        let best = (0..free.len()).min_by(|&a, &b| scores[a].total_cmp(&scores[b]));
+        let at = match best {
+            Some(i) => Vec2::from(free.swap_remove(i).at),
+            None => match open_spot(&arena, room, &taken, radius, rng) {
+                Some(at) => at,
+                None => continue,
+            },
+        };
+        taken.push(at);
+        for c in 0..cluster {
+            let jitter = if cluster == 1 {
+                Vec2::ZERO
+            } else {
+                let a = c as f32 / cluster as f32 * std::f32::consts::TAU;
+                Vec2::from_angle(a) * (radius * 1.65)
+            };
+            spawns.push((enemy.to_string(), at + jitter, Vec2::Y));
+        }
+    }
 }
 
 /// Generates one deterministic clearing plan from the catalog's region pools.
@@ -186,227 +460,68 @@ pub fn generate(
     risky: bool,
     loadout: &Loadout,
 ) -> ClearingPlan {
+    generate_in(catalog, seed, region_index, depth, risky, loadout, None)
+}
+
+/// As [`generate`], but in the room called `room_id` if there is one.
+pub fn generate_in(
+    catalog: &Catalog,
+    seed: u64,
+    region_index: usize,
+    depth: u32,
+    risky: bool,
+    loadout: &Loadout,
+    room_id: Option<&str>,
+) -> ClearingPlan {
     let regions = &catalog.content.regions;
     let region_idx = region_index % regions.len();
     let region = &regions[region_idx];
+    let region_salt = (region_idx as u64).wrapping_mul(0x94D0_49BB_1331_11EB);
     let mut rng = Rng::new(
         seed ^ (u64::from(depth).wrapping_mul(0xBF58_476D_1CE4_E5B9))
-            ^ ((region_idx as u64).wrapping_mul(0x94D0_49BB_1331_11EB))
+            ^ region_salt
             ^ if risky { 0x517C_C1B7_2722_0A95 } else { 0 },
     );
 
-    let warden = is_warden_depth(depth) && !region.pools.wardens.is_empty();
-    let shape_id = if warden {
-        // Prefer open symmetrical rooms for warden fights.
-        catalog
-            .content
-            .shapes
-            .iter()
-            .find(|s| s.id == "pillar_ring" || s.id == "wide_basin")
-            .map(|s| s.id.clone())
-            .unwrap_or_else(|| region.pools.shapes[0].id.clone())
+    let asked = room_id.and_then(|id| catalog.content.shapes.iter().find(|s| s.id == id));
+    let warden = if is_warden_depth(depth) {
+        let drawn = rng.pick_weighted(&region.pools.wardens);
+        // A hall asked for by name brings its own.
+        asked
+            .and_then(|room| room.wardens.first())
+            .map(String::as_str)
+            .or(drawn)
     } else {
-        rng.pick_weighted(&region.pools.shapes)
-            .unwrap_or(&region.pools.shapes[0].id)
-            .to_string()
+        None
     };
-    let shape = catalog
-        .content
-        .shapes
-        .iter()
-        .find(|s| s.id == shape_id)
-        .unwrap_or(&catalog.content.shapes[0]);
-    let arena = Arena::from_shape(shape);
-    let center = arena.center();
+    let order = seed ^ region_salt ^ 0x2545_F491_4F6C_DD1D;
+    let chosen = asked
+        .or_else(|| warden.and_then(|w| sanctum(catalog, w, &mut rng)))
+        .unwrap_or_else(|| chamber(catalog, region, order, depth, risky));
+    let flip = chosen.mirror && rng.f32() < 0.5;
+    let mut used = BTreeSet::new();
+    let room = compose(chosen, flip, |plot| {
+        furnish(catalog, region, plot, &mut used, &mut rng)
+    });
 
-    let mut placed: Vec<(Vec2, f32)> = Vec::new();
-    let mut spawns: Vec<(String, Vec2, Vec2)> = Vec::new();
-
-    if warden {
-        // Place the region's Sanctum Warden in the northern courtyard with flanking props.
-        if let Some(warden_id) = rng.pick_weighted(&region.pools.wardens) {
-            let count = catalog
-                .entity_def(warden_id)
-                .map_or(1, |(def, _)| def.cluster.max(1));
-            for i in 0..count {
-                let spread = if count == 1 {
-                    0.0
-                } else {
-                    (i as f32 - (count - 1) as f32 * 0.5) * 8.0
-                };
-                let pos = center + Vec2::new(spread, -2.5);
-                spawns.push((warden_id.to_string(), pos, Vec2::Y));
-                placed.push((pos, 2.4));
-            }
-        }
-        // Helpful reflector/explosive hazards chosen by tag so custom content works cleanly.
-        let reflector_id = region
-            .pools
-            .hazards
-            .iter()
-            .map(|w| w.id.as_str())
-            .find(|id| {
-                catalog
-                    .entity_def(id)
-                    .is_some_and(|(d, _)| d.tags.contains(&Tag::Reflector))
-            })
-            .or_else(|| {
-                catalog
-                    .content
-                    .hazards
-                    .iter()
-                    .find(|d| d.tags.contains(&Tag::Reflector))
-                    .map(|d| d.id.as_str())
-            });
-        let explosive_id = region
-            .pools
-            .hazards
-            .iter()
-            .map(|w| w.id.as_str())
-            .find(|id| {
-                catalog
-                    .entity_def(id)
-                    .is_some_and(|(d, _)| d.tags.contains(&Tag::Explosive))
-            })
-            .or_else(|| {
-                catalog
-                    .content
-                    .hazards
-                    .iter()
-                    .find(|d| d.tags.contains(&Tag::Explosive))
-                    .map(|d| d.id.as_str())
-            });
-        for side in [-1.0_f32, 1.0] {
-            if let Some(id) = reflector_id {
-                let mpos = center + Vec2::new(side * 10.5, 1.5);
-                if open_spot(&arena, shape, mpos, 1.2, &placed, 5.5) {
-                    spawns.push((id.into(), mpos, Vec2::new(-side, 0.7).normalize()));
-                    placed.push((mpos, 1.4));
-                }
-            }
-            if let Some(id) = explosive_id {
-                let cpos = center + Vec2::new(side * 9.0, -5.5);
-                if open_spot(&arena, shape, cpos, 0.9, &placed, 6.0) {
-                    spawns.push((id.into(), cpos, Vec2::Y));
-                    placed.push((cpos, 1.1));
-                }
-            }
-        }
+    let mut spawns = Vec::new();
+    if let Some(warden) = warden {
+        place_warden(catalog, &room, warden, &mut spawns);
+        place_hazards(catalog, region, &room, risky, &mut rng, &mut spawns);
     } else {
-        // 1) Place 2 disciplined centerpiece stamps (3 on Risk clearings) across the grand hall.
-        let stamp_count = if risky { 3 } else { 2 };
-        for i in 0..stamp_count {
-            let Some(stamp_id) = rng.pick_weighted(&region.pools.stamps) else {
-                break;
-            };
-            let Some(stamp) = catalog.content.stamps.iter().find(|s| s.id == stamp_id) else {
-                continue;
-            };
-            for _attempt in 0..28 {
-                let side = if i == 0 {
-                    rng.range(-24.0, -7.0)
-                } else if i == 1 {
-                    rng.range(7.0, 24.0)
-                } else {
-                    rng.range(-12.0, 12.0)
-                };
-                let cand = center + Vec2::new(side, rng.range(-14.0, 7.0));
-                if open_spot(
-                    &arena,
-                    shape,
-                    cand,
-                    stamp.footprint_radius + 0.8,
-                    &placed,
-                    8.5,
-                ) {
-                    placed.push((cand, stamp.footprint_radius + 1.0));
-                    for item in &stamp.items {
-                        let offset = Vec2::from(item.offset);
-                        let facing =
-                            Vec2::from_angle(item.rotation_deg.to_radians()).rotate(Vec2::Y);
-                        spawns.push((item.hazard.clone(), cand + offset, facing));
-                    }
-                    break;
-                }
-            }
-        }
-
-        // 2) Add 2–3 clean outer-lane hazards spread across the larger wings.
-        let extra_hazards = 2 + usize::from(risky);
-        for i in 0..extra_hazards {
-            let Some(hazard_id) = rng.pick_weighted(&region.pools.hazards) else {
-                break;
-            };
-            let rad = catalog
-                .entity_def(hazard_id)
-                .map_or(1.0, |(d, _)| d.radius + d.body.length * 0.5);
-            let lane_sign = if i % 2 == 0 { -1.0_f32 } else { 1.0 };
-            for _attempt in 0..24 {
-                let cand =
-                    center + Vec2::new(lane_sign * rng.range(10.0, 29.0), rng.range(-17.0, 10.0));
-                if open_spot(&arena, shape, cand, rad + 0.8, &placed, 7.5) {
-                    placed.push((cand, rad + 1.1));
-                    let angle = rng.range(0.0, std::f32::consts::TAU);
-                    spawns.push((hazard_id.to_string(), cand, Vec2::from_angle(angle)));
-                    break;
-                }
-            }
-        }
-
-        // 3) Enemy squads spread across the labyrinth. Deeper clearings hold more of them, in
-        // bigger herds, and unlock further kinds.
-        let unlocked: Vec<Weighted> = region
-            .pools
-            .enemies
-            .iter()
-            .filter(|w| {
-                catalog
-                    .entity_def(&w.id)
-                    .is_some_and(|(d, _)| d.min_depth <= depth)
-            })
-            .cloned()
-            .collect();
-        // A region made only of late enemies still has to hold something.
-        let pool = if unlocked.is_empty() {
-            &region.pools.enemies
-        } else {
-            &unlocked
-        };
-        for _ in 0..progression::squads(depth, risky) {
-            let Some(enemy_id) = rng.pick_weighted(pool) else {
-                break;
-            };
-            let (rad, cluster) = catalog.entity_def(enemy_id).map_or((0.9, 1), |(d, _)| {
-                (d.radius, progression::herd(d.cluster, depth))
-            });
-            for _attempt in 0..28 {
-                let cand = center + Vec2::new(rng.range(-32.0, 32.0), rng.range(-20.0, 12.0));
-                if open_spot(&arena, shape, cand, rad + 1.0, &placed, ENTRANCE_CLEARANCE) {
-                    placed.push((cand, rad + 1.4));
-                    for c in 0..cluster {
-                        let jitter = if cluster == 1 {
-                            Vec2::ZERO
-                        } else {
-                            let a = c as f32 / cluster as f32 * std::f32::consts::TAU;
-                            Vec2::from_angle(a) * (rad * 1.65)
-                        };
-                        spawns.push((enemy_id.to_string(), cand + jitter, Vec2::Y));
-                    }
-                    break;
-                }
-            }
-        }
+        place_hazards(catalog, region, &room, risky, &mut rng, &mut spawns);
+        place_squads(catalog, region, &room, depth, risky, &mut rng, &mut spawns);
     }
 
     // Build 2–3 exit archways: at least one Chill and one Risk fork!
     let next_depth = depth + 1;
-    let next_region = if warden {
+    let next_region = if warden.is_some() {
         (region_idx + 1) % regions.len()
     } else {
         region_idx
     };
-    let doors = shape.exits.len();
-    let rewards: Vec<ArchReward> = if warden && !region.pools.mods.is_empty() {
+    let doors = room.exits.len();
+    let rewards: Vec<ArchReward> = if warden.is_some() && !region.pools.mods.is_empty() {
         rng.draw(&region.pools.mods, doors, |id| {
             u8::from(loadout.mods.contains(id))
         })
@@ -419,7 +534,7 @@ pub fn generate(
             .map(ArchReward::Shell)
             .collect()
     };
-    let archways = shape
+    let archways = room
         .exits
         .iter()
         .zip(rewards)
@@ -436,15 +551,16 @@ pub fn generate(
     ClearingPlan {
         region: region_idx,
         depth,
-        shape_id,
-        is_warden: warden,
+        shape_id: room.id.clone(),
+        is_warden: warden.is_some(),
+        room,
         risky,
         spawns,
         archways,
     }
 }
 
-/// Applies a generated plan onto a freshly created `Game`.
+/// Applies a generated plan onto a `Game` freshly made from `plan.room`.
 pub fn populate(game: &mut Game, catalog: &Catalog, plan: &ClearingPlan) {
     game.world.tempo = Tempo(progression::tempo(plan.depth));
     for (id, pos, facing) in &plan.spawns {

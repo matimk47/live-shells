@@ -2,6 +2,9 @@
 // bronze grates, ice skating slabs, boost conduits, tar pits, and spike grates.
 (
     id: "wide_basin",
+    name: "The Practice Yard",
+    purpose: Practice,
+    mirror: false,
     boundary: [
         (-40.0, -13.5), (-40.0, 13.5), (-26.5, 26.5), (26.5, 26.5),
         (40.0, 13.5), (40.0, -13.5), (26.5, -26.5), (-26.5, -26.5),

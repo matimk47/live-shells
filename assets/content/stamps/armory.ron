@@ -1,0 +1,15 @@
+// Racks of spears behind a drill barrier.
+(
+    id: "armory",
+    half: (4.2, 3.2),
+    obstacles: [Wall(points: [(-1.8, 1.4), (1.8, 1.4)])],
+    posts: [(at: (0.0, -0.5), role: Guard)],
+    decor: [
+        (kind: Rack, at: (-2.9, -2.4)),
+        (kind: Rack, at: (0.0, -2.6)),
+        (kind: Rack, at: (2.9, -2.4)),
+        (kind: Barrel, at: (-3.4, 1.8)),
+        (kind: Crate, at: (3.4, 1.8), turn_deg: -14.0),
+        (kind: Barrel, at: (3.5, 0.5)),
+    ],
+)

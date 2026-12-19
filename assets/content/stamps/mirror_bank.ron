@@ -1,0 +1,13 @@
+// A polished slab set at an angle: the way to reach whoever is sheltering behind the crates.
+(
+    id: "mirror_bank",
+    half: (4.0, 3.0),
+    obstacles: [Wall(points: [(-2.4, -1.4), (2.4, 0.2)], kind: Mirror)],
+    hazards: [(hazard: "amber_crystal", at: (2.4, 2.0))],
+    posts: [(at: (-2.0, 1.7), role: Ranged)],
+    decor: [
+        (kind: Crate, at: (-3.4, 0.4), turn_deg: 10.0),
+        (kind: Amphora, at: (0.2, 2.4)),
+        (kind: Candles, at: (3.2, -2.2)),
+    ],
+)

@@ -11,6 +11,7 @@
         contact: true,
         blast: Some((radius: 3.8, force: 22.0, damage: 2.0)),
     ),
+    role: Rusher,
     look: Charger,
     min_depth: 4,
     color: Some("#FF4D3A"),

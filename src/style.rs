@@ -68,6 +68,23 @@ pub struct Style {
     /// Deep indigo/slate for visors, recesses and pits.
     pub ink: Handle<Surface>,
     pub wood: Handle<Surface>,
+    /// What clutter and fittings are made of.
+    pub timber: Handle<Surface>,
+    pub clay: Handle<Surface>,
+    pub cloth: Handle<Surface>,
+    pub linen: Handle<Surface>,
+    pub burlap: Handle<Surface>,
+    pub bone: Handle<Surface>,
+    /// The sunlit side of a shrub or crown.
+    pub leaf: Handle<Surface>,
+    /// Still water in a well or trough.
+    pub deep: Handle<Surface>,
+    /// A fire that burns whatever the hour.
+    pub fire: Handle<Surface>,
+    /// Laid flags, a second tone of them, and darker inlay.
+    pub paving: Handle<Surface>,
+    pub paving_alt: Handle<Surface>,
+    pub paving_dark: Handle<Surface>,
     pub contact_shadow: Handle<StandardMaterial>,
     /// Vertex-coloured and see-through: dust, ribbons and scarf.
     pub paint: Handle<StandardMaterial>,
@@ -477,6 +494,18 @@ fn create(
         mirror: new(),
         ink: new(),
         wood: new(),
+        timber: new(),
+        clay: new(),
+        cloth: new(),
+        linen: new(),
+        burlap: new(),
+        bone: new(),
+        leaf: new(),
+        deep: new(),
+        fire: new(),
+        paving: new(),
+        paving_alt: new(),
+        paving_dark: new(),
         contact_shadow,
         paint,
         glow,
@@ -615,6 +644,91 @@ fn recolor(
     );
     set(&style.ink, hex(INK), 0.0, 0.85, 0.0);
     set(&style.wood, hex(WOOD), 0.0, 0.82, 0.0);
+    // Clutter keeps its own hue but leans towards the region, so it sits in the same light.
+    set(
+        &style.timber,
+        mix(hex("#9A6C43"), now.ground, 0.16),
+        0.0,
+        0.86,
+        0.0,
+    );
+    set(
+        &style.clay,
+        mix(hex("#B4633F"), now.wall, 0.22),
+        0.0,
+        0.88,
+        0.0,
+    );
+    set(
+        &style.cloth,
+        mix(hex("#9B4B42"), now.shadow, 0.10),
+        0.0,
+        0.94,
+        0.0,
+    );
+    set(
+        &style.linen,
+        mix(hex("#D9C59C"), now.wall_top, 0.28),
+        0.0,
+        0.94,
+        0.0,
+    );
+    set(
+        &style.burlap,
+        mix(hex("#A38558"), now.ground, 0.20),
+        0.0,
+        0.95,
+        0.0,
+    );
+    set(
+        &style.bone,
+        mix(hex("#DBD2BA"), now.ground, 0.14),
+        0.0,
+        0.9,
+        0.0,
+    );
+    set(
+        &style.leaf,
+        mix(now.foliage_tip, now.foliage, 0.30),
+        0.0,
+        0.92,
+        0.0,
+    );
+    set(
+        &style.deep,
+        mix(now.water, now.shadow, 0.42),
+        0.12,
+        0.3,
+        0.0,
+    );
+    set(
+        &style.paving,
+        mix(now.ground, now.wall_top, 0.34),
+        0.0,
+        0.92,
+        0.0,
+    );
+    set(
+        &style.paving_alt,
+        mix(now.ground, now.wall, 0.34),
+        0.0,
+        0.92,
+        0.0,
+    );
+    set(
+        &style.paving_dark,
+        mix(now.ground, now.shadow, 0.24),
+        0.0,
+        0.92,
+        0.0,
+    );
+    if let Some(mut slot) = surfaces.get_mut(&style.fire) {
+        *slot = StandardMaterial {
+            base_color: (hex("#FF8A35") * 2.4).with_alpha(1.0).into(),
+            unlit: true,
+            ..default()
+        };
+    }
 
     if let Some(mut slot) = surfaces.get_mut(&style.fissure) {
         *slot = StandardMaterial {

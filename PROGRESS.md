@@ -10,7 +10,34 @@
 | 5: Seamless world stitching, wardens and persistence | Done (2026-12-19); owner approved ("Continue to the next phase") |
 | 6: Pause menu, polish and verification | Done (2026-12-19); owner approved ("Yeah it feels fine") |
 
-## Now: visual overhaul
+## Now: rooms with a purpose
+
+The owner asked for room generation "with purpose and reason", maybe with destructible
+decoration, and said to take the time to get it right (2026-12-19).
+
+- **Rooms are places that had a job** (`assets/content/shapes/`): gatehouse, bazaar, quarry,
+  barracks, cloister garden, foundry, cistern, crypt, observatory, and a hall for each Warden.
+  The outline, cover, paving and clutter follow the job. They replace `canyon_bend`,
+  `twin_islands`, `pillar_ring` and `cloister_maze`; `wide_basin` is now the practice yard.
+- **Generation** (`worldgen.rs`): a run opens on the gatehouse, then shuffles the region's rooms
+  and never repeats one back to back. Each room's plots take one of several setpieces and half of
+  all visits are mirrored. Hazards go only to spots set out for them, and squads to posts that
+  suit them: turrets at the back, crabs at chokes, drones over water, chargers with a run-up.
+- **Breakable clutter** (13 kinds, about 50 to 100 a room): shells, enemy shots, lasers, blasts,
+  a moving skater and flung bodies smash it. It blocks nothing, draws no aim assist and scores
+  nothing. Braziers and candles light their corner at night until broken.
+- **Landmarks:** pillars can be statues, trees, furnaces, loading stages, wells or rock; walls can
+  be hedges, tombs or shop counters. Collision is unchanged by the look.
+- The entry banner names the room.
+- Fixed on the way: neighbouring seeds gave near-identical first draws, so variety was lower than
+  it looked.
+- Full gate passed (**172 tests**). With its meshes merged by colour, clutter costs under 1 ms
+  a frame (135 to 165 fps at 1080p, headless, dev profile). Checked in headless screenshots, including a
+  forced blast and a scripted fight; not playtested by hand.
+- To judge in play: whether there is too much clutter, whether breaking it on a plain skate-past
+  feels good, the sound of it, and whether tree crowns hide anything that matters.
+
+## Visual overhaul
 
 All spec phases are done and merged into `main`, which is where work continues. The owner found
 the game played fine but the look "wouldn't make one want to play this game", gave permission to
@@ -285,8 +312,9 @@ Open to verify during playtest:
   works on any of them.
 - Seven shells, three frame mods, six hazards and four enemies, all defined in `.ron` files and
   checked on startup. A new file that reuses a behaviour needs no code.
-- Generated clearings joined by exit doors, each door demonstrating what it gives; shield
-  petals, three Wardens, a difficulty ramp, score and combo, auto-save and resume.
+- Generated rooms joined by exit doors, each with a purpose, breakable clutter and doors that
+  demonstrate what they give; shield petals, three Wardens, a difficulty ramp, score and combo,
+  auto-save and resume.
 - A follow camera, procedural audio, a controller-navigable pause menu and Pixel Mode.
 - A practice clearing with every hazard and enemy, which refills 3 s after the foes are gone
   (now only reached by leaving the F1 room).
@@ -306,8 +334,9 @@ FUZZ_RUNS=600 cargo test -p sim --test robustness   # ten times the usual random
 ```
 
 To stage a screenshot, add to `--demo`: `--at SECS` (when to take it, at least 2 s), `--region N`,
-`--depth N`, `--title`, `--cleared` (doors open), `--near exit|foe` (stand still beside one) and
-`--pixel`. `--hour 0..1` freezes the day cycle there, and `--size WxH` sets the window.
+`--depth N`, `--room ID`, `--overview` (the whole room from above), `--title`, `--cleared` (doors
+open), `--near exit|foe|x,y` (stand still there) and `--pixel`. `--hour 0..1` freezes the day cycle
+there, and `--size WxH` sets the window.
 
 ## Host audit
 
@@ -341,8 +370,11 @@ Usage after Phase 1: about 5 GB. When full, run `cargo clean`. To grow it: unmou
   - `behaviors/`: what each `behavior_id` does. `registry.rs` is where they are listed.
   - `pedestal.rs`: the small stages that demonstrate shells and mods.
   - `practice.rs`: the practice clearing's layout and refill.
+  - `worldgen.rs` picks and fills a room; `layout.rs` mirrors it and fills its plots; `props.rs`
+    is the breaking of clutter. `examples/roommap.rs` draws rooms as SVG.
 - `src/`: turns devices into `sim::game::Input`, steps the sim at 120 Hz and draws it.
-  `entities/` draws bodies; `sandbox/` is the practice room.
+  `entities/` draws bodies; `arena/` draws the room (`furniture.rs` clutter, `landmarks.rs`
+  pillars, walls and paving); `sandbox/` is the practice room.
 - `assets/content/`: regions, shapes, stamps, shells, mods, hazards, enemies and wardens.
 
 ## Decisions that refine the spec
@@ -356,6 +388,12 @@ Agreed with the owner:
 - The clip starts at 1 shell, gains 1 every 2 clearings and caps at 7 (replaces the spec's
   "start with 3, cap at 4"). Difficulty starts gentler and climbs with it.
 - Curved Recall is a shell, not the spec's frame mod, and the Tether works from any slot.
+
+Chosen with the new rooms, open to change:
+
+- The spec's example shapes (`canyon_bend`, `twin_islands`, `pillar_ring`) are gone, replaced by
+  rooms with a purpose.
+- Clutter is decoration only: no score, no drops, no cover.
 
 Chosen during the visual overhaul, open to change:
 

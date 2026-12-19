@@ -1,8 +1,14 @@
+// A rolling stone set beside a crystal: push one into the other.
 (
     id: "crystal_and_boulder",
-    footprint_radius: 3.0,
-    items: [
-        (hazard: "amber_crystal", offset: (-1.5, 0.0)),
-        (hazard: "stone_boulder", offset: (1.5, 0.0)),
+    half: (3.2, 2.8),
+    hazards: [
+        (hazard: "amber_crystal", at: (-1.5, 0.0)),
+        (hazard: "stone_boulder", at: (1.5, 0.0)),
+    ],
+    decor: [
+        (kind: Sack, at: (-2.6, 2.0)),
+        (kind: Barrel, at: (0.1, -2.1)),
+        (kind: Pot, at: (2.7, 2.1)),
     ],
 )

@@ -1,0 +1,13 @@
+// Where the floor gave way. Whoever stands across it feels safe.
+(
+    id: "chasm_ledge",
+    half: (4.5, 4.0),
+    hazards: [(hazard: "chasm", at: (0.0, 0.6))],
+    posts: [(at: (0.0, -3.4), role: Ranged)],
+    decor: [
+        (kind: Candles, at: (-3.6, 0.6)),
+        (kind: Candles, at: (3.6, 0.6)),
+        (kind: Bones, at: (-3.2, 3.2)),
+        (kind: Bones, at: (3.0, -2.8)),
+    ],
+)

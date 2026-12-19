@@ -729,12 +729,14 @@ fn broken_shape_geometry_is_refused() {
             c.shapes[0].obstacles.push(Obstacle::Pillar {
                 center: (f32::NAN, 0.0),
                 radius: 1.0,
+                look: Default::default(),
             });
         }),
         ("NaN wall point", |c| {
             c.shapes[0].obstacles.push(Obstacle::Wall {
                 points: vec![(f32::NAN, 0.0), (1.0, 0.0)],
                 kind: sim::content::WallKind::Stone,
+                look: Default::default(),
             });
         }),
         ("NaN entrance", |c| c.shapes[0].entrance = (f32::NAN, 0.0)),

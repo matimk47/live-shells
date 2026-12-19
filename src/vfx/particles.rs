@@ -4,6 +4,7 @@
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use sim::collision::point_in_polygon;
+use sim::content::{DecorKind, Material};
 use sim::game::Event;
 
 use crate::GameContent;
@@ -268,6 +269,26 @@ fn emit_from_events(
                         0.52,
                         dust.with_alpha(0.78),
                     );
+                }
+            }
+            Event::PropBroken { pos, kind, push } => {
+                let big = kind == DecorKind::Stall;
+                let spread = kind.radius();
+                for _ in 0..if big { 6 } else { 3 } {
+                    let off = Vec2::new(store.rand_signed(), store.rand_signed()) * spread * 0.6;
+                    let drift = off + push * 1.6;
+                    let size = 0.18 + store.rand() * 0.16;
+                    store.puff(
+                        Vec3::new(pos.x + off.x, 0.35, pos.y + off.y),
+                        Vec3::new(drift.x, 0.7, drift.y),
+                        size,
+                        size * 2.4,
+                        0.42,
+                        dust.with_alpha(0.62),
+                    );
+                }
+                if kind.material() == Material::Metal {
+                    store.sparks(pos, 9, 6.0, hdr(gold, 1.6));
                 }
             }
             Event::ShotBroken { pos } => {

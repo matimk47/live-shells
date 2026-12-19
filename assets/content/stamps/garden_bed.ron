@@ -1,0 +1,15 @@
+// An old olive in a ring of planted boxes.
+(
+    id: "garden_bed",
+    half: (4.0, 3.5),
+    obstacles: [Pillar(center: (0.0, 0.0), radius: 1.0, look: Tree)],
+    spots: [(at: (0.0, 2.6), room: 1.0)],
+    posts: [(at: (-3.0, 0.0), role: Swarm)],
+    decor: [
+        (kind: Planter, at: (-2.8, -2.4)),
+        (kind: Planter, at: (2.8, -2.4)),
+        (kind: Planter, at: (-2.8, 2.4)),
+        (kind: Planter, at: (2.8, 2.4)),
+        (kind: Bench, at: (3.0, 0.0), turn_deg: 90.0),
+    ],
+)

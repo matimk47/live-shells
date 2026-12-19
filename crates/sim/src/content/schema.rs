@@ -136,12 +136,38 @@ pub struct Pools {
     pub mods: Vec<Weighted>,
 }
 
+/// What a room is for, which decides when the generator uses it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum Purpose {
+    #[default]
+    Chamber,
+    /// Where a run opens.
+    Threshold,
+    /// Where a Sanctum Warden waits.
+    Sanctum,
+    /// The practice room and other places the generator never picks.
+    Practice,
+}
+
+/// A room: its outline, what stands in it, and where the generator may vary it.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShapeDefinition {
     pub id: String,
+    /// Shown as the room is entered.
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub purpose: Purpose,
+    /// Sanctums only: the wardens this one suits. None named suits them all.
+    #[serde(default)]
+    pub wardens: Vec<String>,
+    /// Whether the generator may flip it left to right.
+    #[serde(default = "yes")]
+    pub mirror: bool,
     /// Playable outline, counter-clockwise seen from above with +x right and +z towards the camera.
     pub boundary: Vec<Point>,
+    #[serde(default)]
     pub obstacles: Vec<Obstacle>,
     pub entrance: Point,
     pub exits: Vec<Point>,
@@ -151,6 +177,197 @@ pub struct ShapeDefinition {
     /// Interactive ground patches & floor traps (ice, tar, boost strips, spike grates).
     #[serde(default)]
     pub patches: Vec<GroundPatch>,
+    /// Hazards that are part of the room.
+    #[serde(default)]
+    pub hazards: Vec<HazardItem>,
+    /// Places a hazard from the region's pool may go.
+    #[serde(default)]
+    pub spots: Vec<HazardSpot>,
+    /// Where foes stand.
+    #[serde(default)]
+    pub posts: Vec<Post>,
+    /// Breakable clutter.
+    #[serde(default)]
+    pub decor: Vec<Decor>,
+    /// Paving, carpet and rings set into the floor. They change nothing.
+    #[serde(default)]
+    pub inlays: Vec<Inlay>,
+    /// Floor spaces that each take one of several setpieces.
+    #[serde(default)]
+    pub plots: Vec<Plot>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// What a floor inlay is laid in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum Tone {
+    /// Pale dressed flags.
+    #[default]
+    Paving,
+    /// Deep slate.
+    Dark,
+    Brass,
+}
+
+/// A design set into a room's floor.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum Inlay {
+    Strip {
+        center: Point,
+        half: Point,
+        #[serde(default)]
+        rotation_deg: f32,
+        #[serde(default)]
+        tone: Tone,
+    },
+    Ring {
+        center: Point,
+        radius: f32,
+        width: f32,
+        #[serde(default)]
+        tone: Tone,
+    },
+}
+
+/// A space in a room that one of its stamps fills.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Plot {
+    pub at: Point,
+    /// Half the width and depth it offers.
+    pub half: Point,
+    pub stamps: Vec<String>,
+    /// Flips the stamp left to right, so that it faces the middle of the room.
+    #[serde(default)]
+    pub flip: bool,
+}
+
+/// What kind of foe belongs at a post.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum Role {
+    /// No preference.
+    #[default]
+    Any,
+    /// Shoots from the back, behind cover.
+    Ranged,
+    /// Holds a choke or blocks the way.
+    Guard,
+    /// Drifts over water and open floor.
+    Flyer,
+    /// Arrives in herds out in the open.
+    Swarm,
+    /// Waits at the end of a long run-up.
+    Rusher,
+    /// A Sanctum Warden's place.
+    Warden,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Post {
+    pub at: Point,
+    #[serde(default)]
+    pub role: Role,
+}
+
+/// A place for one hazard from the region's pool.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HazardSpot {
+    pub at: Point,
+    /// Clear radius around it; only hazards that fit are put here.
+    pub room: f32,
+    /// Only hazards with this tag, if given.
+    #[serde(default)]
+    pub tag: Option<Tag>,
+    #[serde(default)]
+    pub rotation_deg: f32,
+    /// Filled only behind a Risk door.
+    #[serde(default)]
+    pub risky: bool,
+}
+
+/// What a piece of breakable clutter is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+pub enum DecorKind {
+    Amphora,
+    Pot,
+    Crate,
+    Barrel,
+    Sack,
+    Stall,
+    Brazier,
+    Candles,
+    Planter,
+    Rack,
+    Bones,
+    Statue,
+    Bench,
+}
+
+/// What clutter is made of, which decides how it sounds and what it leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Material {
+    Clay,
+    Wood,
+    Cloth,
+    Stone,
+    Metal,
+}
+
+impl DecorKind {
+    pub const ALL: [Self; 13] = [
+        Self::Amphora,
+        Self::Pot,
+        Self::Crate,
+        Self::Barrel,
+        Self::Sack,
+        Self::Stall,
+        Self::Brazier,
+        Self::Candles,
+        Self::Planter,
+        Self::Rack,
+        Self::Bones,
+        Self::Statue,
+        Self::Bench,
+    ];
+
+    /// How near something has to pass to break it.
+    pub fn radius(self) -> f32 {
+        match self {
+            Self::Candles => 0.32,
+            Self::Pot => 0.4,
+            Self::Amphora | Self::Sack => 0.45,
+            Self::Brazier | Self::Bones => 0.5,
+            Self::Barrel => 0.55,
+            Self::Crate | Self::Planter | Self::Statue => 0.6,
+            Self::Rack | Self::Bench => 0.8,
+            Self::Stall => 1.2,
+        }
+    }
+
+    pub fn material(self) -> Material {
+        match self {
+            Self::Amphora | Self::Pot | Self::Planter => Material::Clay,
+            Self::Crate | Self::Barrel | Self::Rack | Self::Bench => Material::Wood,
+            Self::Sack | Self::Stall => Material::Cloth,
+            Self::Candles | Self::Bones | Self::Statue => Material::Stone,
+            Self::Brazier => Material::Metal,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decor {
+    pub kind: DecorKind,
+    pub at: Point,
+    #[serde(default)]
+    pub turn_deg: f32,
 }
 
 /// Most ponds a shape may have; the floor shader holds this many.
@@ -203,33 +420,78 @@ pub struct GroundPatch {
     pub dir: Option<Point>,
 }
 
+/// How a stone wall is dressed. It changes nothing but the look.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum WallLook {
+    #[default]
+    Masonry,
+    Hedge,
+    Tomb,
+    /// A shop counter.
+    Counter,
+}
+
+/// How a pillar is dressed. It changes nothing but the look.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum PillarLook {
+    #[default]
+    Column,
+    Statue,
+    Tree,
+    Furnace,
+    /// Crates roped together, too heavy to shift.
+    Stack,
+    Well,
+    /// A rough outcrop of rock.
+    Rock,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Obstacle {
     Pillar {
         center: Point,
         radius: f32,
+        #[serde(default)]
+        look: PillarLook,
     },
     Wall {
         points: Vec<Point>,
         #[serde(default)]
         kind: WallKind,
+        #[serde(default)]
+        look: WallLook,
     },
 }
 
+/// A setpiece that fills a plot: a corner of a room with its own reason to be there.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StampDefinition {
     pub id: String,
-    pub footprint_radius: f32,
-    pub items: Vec<StampItem>,
+    /// Half the width and depth it takes up. Everything in it lies within this.
+    pub half: Point,
+    #[serde(default)]
+    pub obstacles: Vec<Obstacle>,
+    #[serde(default)]
+    pub water: Vec<Pond>,
+    #[serde(default)]
+    pub patches: Vec<GroundPatch>,
+    #[serde(default)]
+    pub hazards: Vec<HazardItem>,
+    #[serde(default)]
+    pub spots: Vec<HazardSpot>,
+    #[serde(default)]
+    pub posts: Vec<Post>,
+    #[serde(default)]
+    pub decor: Vec<Decor>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StampItem {
+pub struct HazardItem {
     pub hazard: String,
-    pub offset: Point,
+    pub at: Point,
     #[serde(default)]
     pub rotation_deg: f32,
 }
@@ -287,6 +549,9 @@ pub struct EntityDefinition {
     /// Enemies only: the first clearing depth the generator may place this at.
     #[serde(default)]
     pub min_depth: u32,
+    /// Enemies only: the posts it takes first.
+    #[serde(default)]
+    pub role: Role,
     /// Read by the behaviour; unknown names are rejected.
     #[serde(default)]
     pub params: Params,

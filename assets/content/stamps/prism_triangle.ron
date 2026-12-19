@@ -1,9 +1,15 @@
+// An offering table of crystal between two angled mirrors.
 (
     id: "prism_triangle",
-    footprint_radius: 3.6,
-    items: [
-        (hazard: "prism_mirror", offset: (-2.0, -1.0), rotation_deg: 35.0),
-        (hazard: "prism_mirror", offset: (2.0, -1.0), rotation_deg: -35.0),
-        (hazard: "amber_crystal", offset: (0.0, 1.5)),
+    half: (3.6, 3.0),
+    hazards: [
+        (hazard: "prism_mirror", at: (-2.0, -1.0), rotation_deg: 35.0),
+        (hazard: "prism_mirror", at: (2.0, -1.0), rotation_deg: -35.0),
+        (hazard: "amber_crystal", at: (0.0, 1.5)),
+    ],
+    decor: [
+        (kind: Candles, at: (-3.1, 2.3)),
+        (kind: Candles, at: (3.1, 2.3)),
+        (kind: Amphora, at: (0.0, -2.6)),
     ],
 )

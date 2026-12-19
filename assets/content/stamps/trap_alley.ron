@@ -1,9 +1,15 @@
+// A deadfall rigged over a passage, with crystal stacked against its posts.
 (
     id: "trap_alley",
-    footprint_radius: 3.2,
-    items: [
-        (hazard: "rope_trap", offset: (0.0, -0.6)),
-        (hazard: "amber_crystal", offset: (-1.8, 0.8)),
-        (hazard: "amber_crystal", offset: (1.8, 0.8)),
+    half: (3.4, 3.0),
+    hazards: [
+        (hazard: "rope_trap", at: (0.0, -0.6)),
+        (hazard: "amber_crystal", at: (-1.8, 0.8)),
+        (hazard: "amber_crystal", at: (1.8, 0.8)),
+    ],
+    decor: [
+        (kind: Crate, at: (-2.8, -2.2), turn_deg: 30.0),
+        (kind: Sack, at: (2.8, -2.2)),
+        (kind: Bones, at: (0.3, 2.4)),
     ],
 )

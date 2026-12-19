@@ -5,6 +5,7 @@
     tags: [breakable, heavy],
     radius: 0.9,
     health: 2.0,
+    role: Ranged,
     look: Turret,
     color: Some("#D6456B"),
     params: {"telegraph_secs": 0.85, "shot_speed": 12.8, "cooldown_secs": 1.05},
