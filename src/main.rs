@@ -24,7 +24,9 @@ use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 use sim::registry::Catalog;
 
+use crate::camera::PixelMode;
 use crate::session::{DEFAULT_SHAPE, Demo, Session};
+use crate::style::DayCycle;
 
 /// Late enough for shaders to compile; in a demo run, mid way through a recall preview.
 const SCREENSHOT_AT_SECS: f32 = 2.25;
@@ -48,6 +50,22 @@ struct Args {
     exit_after: Option<f32>,
     /// Save a PNG of the rendered frame here; also closes the window.
     screenshot: Option<PathBuf>,
+    /// When to take it, in seconds.
+    screenshot_at: Option<f32>,
+    // The rest choose what a demo run shows, so that any moment can be looked at.
+    region: usize,
+    depth: u32,
+    /// Holds the day-night cycle at this point of it.
+    hour: Option<f32>,
+    /// Stay on the title screen.
+    title: bool,
+    /// Start with the foes gone and the doors open.
+    cleared: bool,
+    /// Start in Pixel Mode.
+    pixel: bool,
+    /// Stand still just short of the first door or foe.
+    near: Option<String>,
+    size: Option<(u32, u32)>,
 }
 
 impl Args {
@@ -59,10 +77,21 @@ impl Args {
                 "--windowed" => parsed.windowed = true,
                 "--demo" => parsed.demo = true,
                 "--sandbox" => parsed.sandbox = true,
-                "--exit-after" => {
-                    let value = args.next().and_then(|v| v.parse().ok());
-                    parsed.exit_after =
-                        Some(value.ok_or("--exit-after needs a number of seconds")?);
+                "--exit-after" => parsed.exit_after = Some(number(&arg, args.next())?),
+                "--at" => parsed.screenshot_at = Some(number(&arg, args.next())?),
+                "--region" => parsed.region = number(&arg, args.next())?,
+                "--depth" => parsed.depth = number(&arg, args.next())?,
+                "--hour" => parsed.hour = Some(number(&arg, args.next())?),
+                "--title" => parsed.title = true,
+                "--cleared" => parsed.cleared = true,
+                "--pixel" => parsed.pixel = true,
+                "--near" => parsed.near = Some(args.next().ok_or("--near needs exit or foe")?),
+                "--size" => {
+                    let value = args.next().unwrap_or_default();
+                    let size = value
+                        .split_once('x')
+                        .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)));
+                    parsed.size = Some(size.ok_or("--size needs WIDTHxHEIGHT")?);
                 }
                 "--screenshot" => {
                     let value = args.next().ok_or("--screenshot needs a file path")?;
@@ -73,6 +102,13 @@ impl Args {
         }
         Ok(parsed)
     }
+}
+
+/// The value of a flag that takes a number.
+fn number<T: std::str::FromStr>(flag: &str, value: Option<String>) -> Result<T, String> {
+    value
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| format!("{flag} needs a number"))
 }
 
 /// Content beside the executable wins; otherwise use the source tree this binary was built from.
@@ -151,14 +187,53 @@ fn main() -> AppExit {
         };
         Session::new(shape, &catalog, seed)
     };
-    if args.demo || args.sandbox {
+    if args.demo && (args.region > 0 || args.depth > 0) {
+        session.jump(&catalog, args.region, args.depth);
+    }
+    if args.demo && args.cleared {
+        session.game.world.entities.retain(|e| !e.body.foe);
+        session.game.world.cleared = true;
+    }
+    if args.demo
+        && let Some(what) = &args.near
+    {
+        let target = match what.as_str() {
+            "exit" => session.run.archways.first().map(|a| a.pos),
+            "foe" => session.game.world.bodies().find(|b| b.foe).map(|b| b.pos),
+            _ => None,
+        };
+        if let Some(target) = target {
+            let inwards = (session.game.arena.center() - target).normalize_or(bevy::math::Vec2::Y);
+            let player = &mut session.game.player;
+            player.pos = target + inwards * 7.0;
+            player.prev_pos = player.pos;
+        }
+    }
+    if (args.demo && !args.title) || args.sandbox {
         session.run.save_enabled = false;
         session.run.phase = session::RunPhase::Playing;
     } else {
         session.run.phase = session::RunPhase::Title { clock: 0.0 };
     }
 
+    if args.demo {
+        session.run.save_enabled = false;
+    }
+
     let mut app = App::new();
+    if args.demo && args.pixel {
+        app.insert_resource(PixelMode::on());
+    }
+    if let Some(phase) = args.hour {
+        // An endless cycle never moves on from where it starts.
+        let mut day = DayCycle {
+            phase: phase.rem_euclid(1.0),
+            cycle_secs: f32::INFINITY,
+            ..DayCycle::default()
+        };
+        day.evaluate();
+        app.insert_resource(day);
+    }
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
             title: "Live Shells & Recall".into(),
@@ -169,7 +244,7 @@ fn main() -> AppExit {
                 // `Primary` is unknown on Wayland, which leaves the choice to the compositor.
                 WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
             },
-            resolution: (1280, 720).into(),
+            resolution: args.size.unwrap_or((1280, 720)).into(),
             present_mode: PresentMode::AutoNoVsync,
             ..default()
         }),
@@ -195,7 +270,7 @@ fn main() -> AppExit {
         diagnostics::plugin,
     ))
     .add_plugins(pedestals::plugin);
-    if args.demo {
+    if args.demo && args.near.is_none() {
         app.init_resource::<Demo>();
     }
     if args.sandbox {
@@ -203,12 +278,13 @@ fn main() -> AppExit {
     }
 
     let mut exit_after = args.exit_after;
+    let at = args.screenshot_at.unwrap_or(SCREENSHOT_AT_SECS);
     if let Some(path) = args.screenshot {
-        exit_after.get_or_insert(SCREENSHOT_AT_SECS + 1.0);
+        exit_after.get_or_insert(at + 1.0);
         app.add_systems(
             Update,
             move |mut commands: Commands, time: Res<Time<Real>>, mut taken: Local<bool>| {
-                if !*taken && time.elapsed_secs() >= SCREENSHOT_AT_SECS {
+                if !*taken && time.elapsed_secs() >= at {
                     *taken = true;
                     commands
                         .spawn(Screenshot::primary_window())

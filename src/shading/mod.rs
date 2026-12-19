@@ -1,5 +1,5 @@
 //! Custom shaders: PBR ground plane (`ground.wesl`), carved ashlar stone (`stone.wesl`),
-//! billowing cloud sea (`clouds.wesl`), Balatro-style optical edition shader (`edition.wesl`),
+//! the mist in the drop (`clouds.wesl`), Balatro-style optical edition shader (`edition.wesl`),
 //! domain-warped animated VFX runes (`fx.wesl`), and screen-space warp post-processing (`post.wesl`).
 
 use bevy::asset::embedded_asset;
@@ -19,6 +19,9 @@ use bevy::shader::ShaderRef;
 pub const PONDS: usize = 4;
 pub const RINGS: usize = 16;
 pub const WARPS: usize = 6;
+/// Most wall segments and pillars the floor shades itself against.
+pub const EDGES: usize = 64;
+pub const POSTS: usize = 16;
 
 /// Physically based surface material shared across ruins, constructs, skater and shells.
 pub type Surface = StandardMaterial;
@@ -134,8 +137,8 @@ impl Material for FxMat {
 
 #[derive(ShaderType, Reflect, Debug, Clone, Default)]
 pub struct PatchUniform {
-    /// rgb: primary color, a: opacity.
-    pub color: Vec4,
+    /// xy: half extents in metres.
+    pub half: Vec4,
     /// rgb: accent color, a: elapsed seconds.
     pub accent: Vec4,
     /// x: mode (`0..3`), y: trap state/progress, z: aspect (`half.x / half.y`), w: seed.
@@ -158,17 +161,17 @@ impl Material for PatchMat {
     }
 }
 
-/// Uniforms for the procedural billowing cloud-sea shader.
+/// Uniforms for the mist and stars in the drop around the arena.
 #[derive(ShaderType, Reflect, Debug, Clone, Default)]
 pub struct CloudUniform {
-    /// rgb: sunlit cloud crest colour, a: elapsed seconds.
-    pub crest: Vec4,
-    /// rgb: shaded cloud trough colour, a: arena outer radius for contact mist.
-    pub trough: Vec4,
-    /// rgb: horizon mist/fog colour, a: unused.
-    pub horizon: Vec4,
-    /// xy: sun direction on XZ plane (towards sun), zw: arena center XZ.
-    pub sun: Vec4,
+    /// rgb: deep sky colour, a: elapsed seconds.
+    pub deep: Vec4,
+    /// rgb: mist colour, a: arena outer radius.
+    pub mist: Vec4,
+    /// rgb: glow colour, a: how dark the hour is.
+    pub glow: Vec4,
+    /// xy: the player on the ground, zw: arena center.
+    pub at: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
@@ -183,7 +186,7 @@ impl Material for CloudMat {
     }
 }
 
-#[derive(ShaderType, Reflect, Debug, Clone, Default)]
+#[derive(ShaderType, Reflect, Debug, Clone)]
 pub struct GroundUniform {
     /// rgb: shadow/slate accent tint for inlaid grooves and recessed stone.
     pub shade: Vec4,
@@ -193,10 +196,39 @@ pub struct GroundUniform {
     pub water: Vec4,
     /// Warm brushed brass inlay colour.
     pub trim: Vec4,
+    /// rgb: growth colour, a: how much of it there is.
+    pub moss: Vec4,
+    /// rgb: glow colour, a: strength, which rises towards night.
+    pub glow: Vec4,
+    /// x: number of edges, y: number of posts.
+    pub counts: Vec4,
     /// Centre x and z, radius.
     pub ponds: [Vec4; PONDS],
     /// Centre x and z, age in seconds, strength.
     pub rings: [Vec4; RINGS],
+    /// Walls and rim as segments: a.x, a.z, b.x, b.z.
+    pub edges: [Vec4; EDGES],
+    /// Pillars: centre x and z, radius.
+    pub posts: [Vec4; POSTS],
+}
+
+// Arrays this long have no derived default.
+impl Default for GroundUniform {
+    fn default() -> Self {
+        Self {
+            shade: Vec4::ZERO,
+            marks: Vec4::ZERO,
+            water: Vec4::ZERO,
+            trim: Vec4::ZERO,
+            moss: Vec4::ZERO,
+            glow: Vec4::ZERO,
+            counts: Vec4::ZERO,
+            ponds: [Vec4::ZERO; PONDS],
+            rings: [Vec4::ZERO; RINGS],
+            edges: [Vec4::ZERO; EDGES],
+            posts: [Vec4::ZERO; POSTS],
+        }
+    }
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
@@ -312,8 +344,9 @@ pub fn make_edition_mat(
         base: StandardMaterial {
             base_color,
             emissive,
-            perceptual_roughness: roughness,
-            metallic,
+            perceptual_roughness: roughness.max(0.8),
+            metallic: metallic.min(0.1),
+            reflectance: 0.2,
             ..default()
         },
         extension: Edition {

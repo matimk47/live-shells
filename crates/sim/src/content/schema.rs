@@ -59,6 +59,21 @@ pub struct Palette {
     pub recall: String,
     #[serde(default = "telegraph_rose")]
     pub telegraph: String,
+    /// Plants, and the growth between flagstones.
+    #[serde(default = "foliage_green")]
+    pub foliage: String,
+    /// The lit tips of plants, and blossoms.
+    #[serde(default = "foliage_gold")]
+    pub foliage_tip: String,
+    /// The drop around the arena, far below.
+    #[serde(default = "sky_deep")]
+    pub sky: String,
+    /// The haze the drop fades into.
+    #[serde(default = "sky_haze")]
+    pub horizon: String,
+    /// Lanterns, runes and other things that shine.
+    #[serde(default = "glow_amber")]
+    pub glow: String,
 }
 
 fn player_ivory() -> String {
@@ -72,6 +87,21 @@ fn recall_coral() -> String {
 }
 fn telegraph_rose() -> String {
     "#F26C6C".into()
+}
+fn foliage_green() -> String {
+    "#4E7A45".into()
+}
+fn foliage_gold() -> String {
+    "#C9D46A".into()
+}
+fn sky_deep() -> String {
+    "#141026".into()
+}
+fn sky_haze() -> String {
+    "#6A4C7A".into()
+}
+fn glow_amber() -> String {
+    "#FFB45C".into()
 }
 
 #[derive(Debug, Clone, Deserialize)]

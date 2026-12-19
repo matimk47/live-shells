@@ -43,7 +43,7 @@ Use lowercase snake_case inside `tags: [...]`:
 
 ## 1. Regions (`assets/content/regions/*.ron`)
 
-All colors must be `#RRGGBB`. `player`, `shell`, `recall`, and `telegraph` are optional (defaulting to Region 1 high-contrast colors). `scale.semitones` must contain **exactly 5 rising semitones** for a pentatonic scale.
+All colors must be `#RRGGBB`. `player`, `shell`, `recall`, `telegraph`, `foliage`, `foliage_tip`, `sky`, `horizon`, and `glow` are optional and have built-in defaults. `scale.semitones` must contain **exactly 5 rising semitones** for a pentatonic scale.
 
 ```ron
 (
@@ -56,6 +56,11 @@ All colors must be `#RRGGBB`. `player`, `shell`, `recall`, and `telegraph` are o
         shadow: "#3B4254",
         accent: "#5BC0BE",
         water: Some("#6CA6C1"), // or None
+        foliage: "#6F8A52",     // plants and the growth between flagstones
+        foliage_tip: "#E8D98A", // lit leaf tips and blossoms
+        sky: "#151A30",         // the drop around the arena
+        horizon: "#7A86B0",     // the haze it fades into
+        glow: "#FFC46B",        // lanterns, runes and fissures
     ),
     environment: (
         ripple: 0.45,

@@ -12,9 +12,32 @@
 
 ## Now: visual overhaul
 
-All spec phases are done and merged into `main`, which is where work continues. The owner finds
-the game plays fine but the look "wouldn't make one want to play this game", and has given
-permission to change anything needed.
+All spec phases are done and merged into `main`, which is where work continues. The owner found
+the game played fine but the look "wouldn't make one want to play this game", gave permission to
+change anything, and then said the style was inconsistent across objects and textures.
+
+The look is now one thing, **a matte, faceted low-poly diorama**. Rules for anything new:
+
+- Flat colour per face or stone. No grain, speckle or fine noise textures.
+- Everything is matte. Nothing is glossy or metallic.
+- Ice, water and crystal are built from the same flat facets.
+- Glow marks what matters in play (shells, shots, foes, hazards, breakable walls, doors).
+  Lanterns at night are the exception.
+
+Done (2026-12-19):
+
+- **Surfaces:** floor, water, walls, ground patches, portals, vents and edition shaders rebuilt
+  from flat facets. Cracked walls are uneven rubble with glowing fissures. All materials matte.
+- **Colour and light:** region palettes repainted, a fill light from the camera side so upright
+  faces are not black, gentler post-processing, and a slower day cycle (210 s, was 90).
+- **Scenery:** floating islands, stars and mist in the drop below the arena, replacing the
+  causeways, distant arches and canyon walls. New plants between the stones.
+- **Effects:** halos and floor pools of light (`src/vfx/glow.rs`), longer comet trails.
+- **Camera and UI:** slightly closer camera, new title screen and HUD, UI scales with the window
+  height, and a short fade from black that hides the floor shader compiling.
+- Fixed an older bug: off-screen markers bunched in the top-left corner in Pixel Mode.
+- Full gate passed (**158 tests**). About 137 fps at 2560×1440 on the RTX 4070 SUPER (headless,
+  dev profile). Checked in still screenshots only, not playtested in motion.
 
 ## Phase 6 handoff
 
@@ -273,6 +296,10 @@ cargo test
 FUZZ_RUNS=600 cargo test -p sim --test robustness   # ten times the usual random play
 ```
 
+To stage a screenshot, add to `--demo`: `--at SECS` (when to take it, at least 2 s), `--region N`,
+`--depth N`, `--title`, `--cleared` (doors open), `--near exit|foe` (stand still beside one) and
+`--pixel`. `--hour 0..1` freezes the day cycle there, and `--size WxH` sets the window.
+
 ## Host audit
 
 - Artix Linux (dinit), Hyprland on Wayland with XWayland. Wayland and X11 both verified,
@@ -320,6 +347,12 @@ Agreed with the owner:
 - The clip starts at 1 shell, gains 1 every 2 clearings and caps at 7 (replaces the spec's
   "start with 3, cap at 4"). Difficulty starts gentler and climbs with it.
 
+Chosen during the visual overhaul, open to change:
+
+- The matte faceted look replaces section 3's glossy enamel and brass, its textured floor details
+  (grain, rippled sand, caustics) and its region colours. The colours live in the region files.
+- The title screen lists the controls. The HUD stays as health, score and clip.
+
 Chosen during Phase 1, open to change:
 
 - Recall passes over walls and pillars, so it can never trap a shell.
@@ -361,7 +394,8 @@ Chosen during Phase 2, open to change:
 - Shooting a door's pedestal does not equip its item. The spec allows it "while passing", but a
   stray ricochet in a cleared room would then pick a door by accident.
 - Room changes use a curtain sweep, not the spec's stitched passages.
-- `SPEC.md` section 3 still describes the earlier cel-shaded look.
+- `SPEC.md` still describes older looks: section 3 the glossy detail, section 8 a toon shader
+  and outlines.
 
 ## Playtest notes
 

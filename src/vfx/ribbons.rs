@@ -15,9 +15,9 @@ const TRAIL_HEIGHT: f32 = 0.6;
 /// Height of recall preview ribbons just above the sand.
 const PREVIEW_HEIGHT: f32 = 0.065;
 /// Seconds a shell trail point stays visible.
-const TRAIL_LIFE: f32 = 0.24;
-const RECALL_TRAIL_LIFE: f32 = 0.32;
-const MAX_SAMPLES: usize = 30;
+const TRAIL_LIFE: f32 = 0.34;
+const RECALL_TRAIL_LIFE: f32 = 0.42;
+const MAX_SAMPLES: usize = 48;
 /// Minimum world distance before pushing a fresh trail node.
 const SAMPLE_STEP: f32 = 0.10;
 
@@ -157,11 +157,11 @@ fn draw(
                 TRAIL_LIFE
             };
             let head_width = if trail.recalling {
-                0.64
+                0.62
             } else if trail.hot {
                 0.60
             } else {
-                0.50
+                0.48
             };
             let mut outer = Vec::with_capacity(trail.samples.len() + 1);
             let mut core = Vec::with_capacity(trail.samples.len() + 1);
@@ -169,21 +169,29 @@ fn draw(
                 let fresh = (1.0 - sample.age / life).clamp(0.0, 1.0);
                 let taper = fresh * fresh;
                 let p = Vec3::new(sample.pos.x, TRAIL_HEIGHT, sample.pos.y);
-                outer.push((p, head_width * taper, trail.color.with_alpha(fresh * 0.82)));
+                outer.push((
+                    p,
+                    head_width * 1.5 * taper,
+                    trail.color.with_alpha(fresh * 0.55),
+                ));
                 core.push((
                     p + Vec3::Y * 0.02,
-                    head_width * 0.42 * taper,
-                    hdr(white, 1.3 * fresh + 0.3, fresh * 0.9),
+                    head_width * 0.34 * taper,
+                    hdr(trail.color.mix(&white, 0.6), 2.2 * fresh + 0.4, fresh),
                 ));
             }
             // Pin tip smoothly to the live interpolated shell position.
             if flying {
                 let tip = shell.prev_pos.lerp(shell.pos, alpha);
                 let p = Vec3::new(tip.x, TRAIL_HEIGHT, tip.y);
-                outer.push((p, head_width, trail.color.with_alpha(0.92)));
-                core.push((p + Vec3::Y * 0.02, head_width * 0.44, hdr(white, 1.5, 0.95)));
+                outer.push((p, head_width * 1.5, trail.color.with_alpha(0.62)));
+                core.push((
+                    p + Vec3::Y * 0.02,
+                    head_width * 0.36,
+                    hdr(trail.color.mix(&white, 0.6), 2.6, 1.0),
+                ));
             }
-            paint_brush.ribbon(&outer);
+            glow_brush.ribbon(&outer);
             glow_brush.ribbon(&core);
         }
     }

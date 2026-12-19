@@ -1,5 +1,6 @@
-// Architectural PBR courtyard floor: carved travertine flagstones with subtle brass inlay
-// lines, wind-drifted sand patches, fine stone cracks and reflective shallow water basins.
+// The courtyard floor in flat facets, like the rest of the world: chamfered slabs each in one of a
+// few tones, moss in angular patches creeping from the walls, carved glowing runes, and pools
+// faceted like cut glass. No grain or speckle anywhere; shape and light carry the detail.
 
 import bevy_pbr::render::{
     forward_io::{FragmentOutput, VertexOutput},
@@ -9,23 +10,35 @@ import bevy_pbr::render::{
 };
 
 struct Ground {
-    // rgb: cool slate tint used in recessed seams and deep basins.
+    // rgb: shadow tint of the region.
     shade: vec4<f32>,
-    // Ripple strength, crack strength, number of ponds, number of rings.
+    // Sand drift strength, crack strength, number of ponds, number of rings.
     marks: vec4<f32>,
     water: vec4<f32>,
-    // Warm brushed brass inlay colour.
+    // Warm brass inlay colour.
     trim: vec4<f32>,
+    // rgb: growth colour, a: how much of it there is.
+    moss: vec4<f32>,
+    // rgb: glow colour, a: strength, which rises towards night.
+    glow: vec4<f32>,
+    // x: number of edges, y: number of posts.
+    counts: vec4<f32>,
     // Centre x and z, radius.
     ponds: array<vec4<f32>, 4>,
     // Centre x and z, age in seconds, strength.
     rings: array<vec4<f32>, 16>,
+    // Walls and rim as segments: a.x, a.z, b.x, b.z.
+    edges: array<vec4<f32>, 64>,
+    // Pillars: centre x and z, radius.
+    posts: array<vec4<f32>, 16>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> ground: Ground;
 
 const RING_LIFE: f32 = 0.9;
 const TAU: f32 = 6.2831853;
+const ROW: f32 = 1.7;
+const WIDE: f32 = 2.5;
 
 // Integer bit-mix hash: uniform across GPUs and free of sine-precision artefacts.
 fn hash22(cell: vec2<f32>) -> vec2<f32> {
@@ -40,185 +53,328 @@ fn hash22(cell: vec2<f32>) -> vec2<f32> {
     return vec2<f32>(f32(h1 & 0x00ffffffu), f32(h2 & 0x00ffffffu)) / f32(0x01000000u);
 }
 
-fn grad2(cell: vec2<f32>) -> vec2<f32> {
-    let angle = hash22(cell).x * TAU;
-    return vec2<f32>(cos(angle), sin(angle));
-}
-
 fn noise(p: vec2<f32>) -> f32 {
     let cell = floor(p);
     let f = fract(p);
-    let s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let a = dot(grad2(cell), f);
-    let b = dot(grad2(cell + vec2<f32>(1.0, 0.0)), f - vec2<f32>(1.0, 0.0));
-    let c = dot(grad2(cell + vec2<f32>(0.0, 1.0)), f - vec2<f32>(0.0, 1.0));
-    let d = dot(grad2(cell + vec2<f32>(1.0, 1.0)), f - vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y) * 0.72 + 0.5;
+    let s = f * f * (3.0 - 2.0 * f);
+    let a = hash22(cell).x;
+    let b = hash22(cell + vec2<f32>(1.0, 0.0)).x;
+    let c = hash22(cell + vec2<f32>(0.0, 1.0)).x;
+    let d = hash22(cell + vec2<f32>(1.0, 1.0)).x;
+    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y);
 }
 
-fn cell_edge(p: vec2<f32>, time: f32) -> f32 {
+fn fbm(p: vec2<f32>) -> f32 {
+    let turn = mat2x2<f32>(0.80, -0.60, 0.60, 0.80);
+    var q = p;
+    var sum = noise(q) * 0.55;
+    q = turn * q * 2.07 + vec2<f32>(11.3, 5.7);
+    sum += noise(q) * 0.30;
+    q = turn * q * 2.11 + vec2<f32>(3.1, 17.9);
+    return sum + noise(q) * 0.15;
+}
+
+struct Flag {
+    // Distance in metres to the stone's edge.
+    d: f32,
+    // Outward direction of the nearest edge.
+    dir: vec2<f32>,
+    id: vec2<f32>,
+    // Middle of the stone, and where the point lies from it.
+    centre: vec2<f32>,
+    local: vec2<f32>,
+}
+
+fn joint(column: f32, row: f32) -> f32 {
+    return (column + (hash22(vec2<f32>(column, row)).x - 0.5) * 0.62) * WIDE;
+}
+
+// Rows of stones of uneven width, some split into two courses, all cut slightly crooked.
+fn paving(p: vec2<f32>) -> Flag {
+    let wobble = vec2<f32>(noise(p * 1.1 + 3.1), noise(p * 1.1 + 17.7)) - 0.5;
+    let q = p + wobble * 0.13;
+    let row = floor(q.y / ROW);
+    let x = q.x + hash22(vec2<f32>(row, 7.0)).x * WIDE;
+    var column = floor(x / WIDE);
+    var left = joint(column, row);
+    var right = joint(column + 1.0, row);
+    if x < left {
+        column -= 1.0;
+        right = left;
+        left = joint(column, row);
+    } else if x >= right {
+        column += 1.0;
+        left = right;
+        right = joint(column + 1.0, row);
+    }
+    var bottom = row * ROW;
+    var top = bottom + ROW;
+    var id = vec2<f32>(column, row * 3.0);
+    if hash22(vec2<f32>(column * 5.0 + 1.0, row * 9.0 + 2.0)).y < 0.3 {
+        let mid = bottom + ROW * (0.42 + hash22(vec2<f32>(row, column)).y * 0.16);
+        if q.y < mid {
+            top = mid;
+            id.y += 1.0;
+        } else {
+            bottom = mid;
+            id.y += 2.0;
+        }
+    }
+    let across = select(vec2<f32>(x - left, -1.0), vec2<f32>(right - x, 1.0), right - x < x - left);
+    let along = select(vec2<f32>(q.y - bottom, -1.0), vec2<f32>(top - q.y, 1.0), top - q.y < q.y - bottom);
+    // Edges and corners are cut flat, so each chamfer is one facet.
+    let corner = (across.x + along.x - 0.2) * 0.7071;
+    let d = min(min(across.x, along.x), corner);
+    var dir = select(vec2<f32>(0.0, along.y), vec2<f32>(across.y, 0.0), across.x < along.x);
+    if corner < min(across.x, along.x) {
+        dir = vec2<f32>(across.y, along.y) * 0.7071;
+    }
+    let centre = vec2<f32>((left + right) * 0.5 - (x - q.x), (bottom + top) * 0.5);
+    return Flag(d, dir, id, centre, q - centre);
+}
+
+fn segment_distance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+    let pa = p - a;
+    let ba = b - a;
+    let h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-5), 0.0, 1.0);
+    return length(pa - ba * h);
+}
+
+// Distance from the nearest wall, rim or pillar.
+fn clearance(p: vec2<f32>) -> f32 {
+    var near = 100.0;
+    for (var i = 0; i < i32(ground.counts.x); i++) {
+        let e = ground.edges[i];
+        near = min(near, segment_distance(p, e.xy, e.zw) - 0.3);
+    }
+    for (var i = 0; i < i32(ground.counts.y); i++) {
+        let post = ground.posts[i];
+        near = min(near, length(p - post.xy) - post.z);
+    }
+    return max(near, 0.0);
+}
+
+struct Cell {
+    id: vec2<f32>,
+    // Middle of the facet in the same space as the point asked about.
+    point: vec2<f32>,
+    // Distance to the border with the next facet.
+    edge: f32,
+}
+
+// Irregular polygons, drifting if `time` moves.
+fn facets(p: vec2<f32>, time: f32) -> Cell {
     let cell = floor(p);
     let f = fract(p);
     var first = 8.0;
     var second = 8.0;
+    var id = cell;
+    var point = p;
     for (var y = -1; y <= 1; y++) {
         for (var x = -1; x <= 1; x++) {
             let offset = vec2<f32>(f32(x), f32(y));
-            var point = hash22(cell + offset);
-            point = 0.5 + 0.36 * sin(point * TAU + time);
-            let d = length(offset + point - f);
+            var at = hash22(cell + offset);
+            at = 0.5 + 0.36 * sin(at * TAU + time);
+            let d = length(offset + at - f);
             if d < first {
                 second = first;
                 first = d;
+                id = cell + offset;
+                point = cell + offset + at;
             } else if d < second {
                 second = d;
             }
         }
     }
-    return second - first;
-}
-
-fn water_caustic(p: vec2<f32>, time: f32) -> f32 {
-    let warp = vec2<f32>(
-        noise(p * 0.85 + vec2<f32>(time * 0.14, 0.0)) - 0.5,
-        noise(p * 0.85 + vec2<f32>(7.3, -time * 0.11)) - 0.5,
-    ) * 0.52;
-    let q = p + warp;
-    let near = cell_edge(q * 0.92 + vec2<f32>(time * 0.09, time * 0.06), time * 0.7);
-    let far = cell_edge(q * 1.42 - vec2<f32>(time * 0.07, time * 0.05), time * 0.5);
-    let primary = pow(1.0 - smoothstep(0.0, 0.28, near), 1.5);
-    let secondary = pow(1.0 - smoothstep(0.0, 0.22, far), 1.7) * 0.45;
-    return clamp(max(primary, secondary), 0.0, 1.0);
+    return Cell(id, point, second - first);
 }
 
 struct SurfaceSample {
     color: vec3<f32>,
+    normal: vec3<f32>,
     roughness: f32,
     metallic: f32,
+    // Added after lighting.
+    emit: vec3<f32>,
 }
 
-fn courtyard_stone(p: vec2<f32>, base: vec3<f32>) -> SurfaceSample {
-    // Large architectural ashlar slabs (4m x 4m grid) with staggered value shifts.
-    let tile_size = 4.0;
-    let tile_uv = p / tile_size;
-    let tile_id = floor(tile_uv);
-    let tile_f = fract(tile_uv);
-    let tile_rand = hash22(tile_id).x;
+fn line_mask(d: f32, half_width: f32) -> f32 {
+    let aa = max(fwidth(d), 0.012);
+    return 1.0 - smoothstep(half_width, half_width + aa, d);
+}
 
-    // Fine stone grain so close and far views feel tactile instead of flat.
-    let micro = noise(p * 3.8) * 0.55 + noise(p * 1.15 + 4.3) * 0.45;
-    var color = base * (0.94 + tile_rand * 0.09 + (micro - 0.5) * 0.07);
-    var roughness = 0.84 + (micro - 0.5) * 0.14 + (tile_rand - 0.5) * 0.06;
-    var metallic = 0.0;
-
-    // Thin carved mortar seams between slabs.
-    let seam_d = min(min(tile_f.x, 1.0 - tile_f.x), min(tile_f.y, 1.0 - tile_f.y)) * tile_size;
-    let seam_aa = max(fwidth(seam_d), 0.025);
-    let seam = 1.0 - smoothstep(0.015, 0.015 + seam_aa + 0.03, seam_d);
-    color = mix(color, color * ground.shade.rgb * 0.88, seam * 0.65);
-    roughness = mix(roughness, 0.96, seam);
-
-    // Subtle Fez / Viewfinder sacred-geometry compass medallion & courtyard inlay lines.
+// The compass set into the middle of every court: brass rings and a band of runes that shine.
+fn medallion(p: vec2<f32>, time: f32, s: ptr<function, SurfaceSample>) {
     let r = length(p);
     let ang = atan2(p.y, p.x);
-    let ring_d = min(min(abs(r - 2.3), abs(r - 5.6)), min(abs(r - 6.05), abs(r - 10.6)));
-    let axis_d = min(abs(p.x), abs(p.y));
-    let diag_d = min(abs(p.x - p.y), abs(p.x + p.y)) * 0.70710678;
-    let axis_mask = step(2.3, r) * step(r, 11.6);
-    let diag_mask = step(2.3, r) * step(r, 5.6);
-    let tick_d = abs(fract((ang / TAU) * 16.0 + 0.5) - 0.5) * r * (TAU / 16.0);
-    let tick_mask = step(5.6, r) * step(r, 6.05);
-    let center_diamond = abs(p.x) + abs(p.y);
-    let diamond_ring = abs(center_diamond - 1.15);
-    var inlay_d = min(ring_d, diamond_ring);
-    inlay_d = min(inlay_d, mix(10.0, axis_d, axis_mask));
-    inlay_d = min(inlay_d, mix(10.0, diag_d, diag_mask));
-    inlay_d = min(inlay_d, mix(10.0, tick_d, tick_mask));
-    let inlay_aa = max(fwidth(inlay_d), 0.02);
-    let brass = (1.0 - smoothstep(0.036, 0.036 + inlay_aa, inlay_d)) * 0.78;
-    // Recessed slate diamond inset right at the courtyard center.
-    let inset_aa = max(fwidth(center_diamond), 0.02);
-    let inset = 1.0 - smoothstep(0.95, 0.95 + inset_aa, center_diamond);
-    color = mix(color, color * ground.shade.rgb * 1.12, inset * 0.42);
-    color = mix(color, ground.trim.rgb, brass);
-    roughness = mix(roughness, 0.28, brass);
-    metallic = mix(metallic, 0.88, brass);
+    let disc = 1.0 - smoothstep(6.6, 6.75, r);
+    let ring_d = min(min(abs(r - 2.3), abs(r - 4.7)), min(abs(r - 6.0), abs(r - 6.6)));
+    let star = max(abs(p.x), abs(p.y)) * 0.42 + (abs(p.x) + abs(p.y)) * 0.4;
+    let star_d = min(abs(star - 1.35), abs(abs(p.x) + abs(p.y) - 1.0));
+    let spoke = abs(fract(ang / TAU * 8.0 + 0.5) - 0.5) * r * (TAU / 8.0);
+    let spoke_d = select(10.0, spoke, r > 2.3 && r < 4.7);
 
-    // Subtle tile corner bevel ticks on the 4m slab intersections for architectural craft.
-    let corner_dist = length((tile_f - round(tile_f)) * tile_size);
-    let stud_aa = max(fwidth(corner_dist), 0.015);
-    let corner_stud = (1.0 - smoothstep(0.09, 0.09 + stud_aa, corner_dist)) * 0.48;
-    color = mix(color, ground.trim.rgb, corner_stud);
-    roughness = mix(roughness, 0.35, corner_stud);
-    metallic = mix(metallic, 0.75, corner_stud);
+    // Twenty-four runes, each a different few strokes of a three by three figure.
+    let turn = ang / TAU * 24.0;
+    let sector = floor(turn);
+    let u = (fract(turn) - 0.5) * r * (TAU / 24.0);
+    let v = r - 5.35;
+    var rune_d = 10.0;
+    let bits = hash22(vec2<f32>(sector, 91.0));
+    if abs(v) < 0.45 && abs(u) < 0.45 {
+        if bits.x > 0.25 {
+            rune_d = min(rune_d, segment_distance(vec2<f32>(u, v), vec2<f32>(-0.22, -0.3), vec2<f32>(-0.22, 0.3)));
+        }
+        if bits.y > 0.4 {
+            rune_d = min(rune_d, segment_distance(vec2<f32>(u, v), vec2<f32>(-0.22, 0.3), vec2<f32>(0.22, 0.0)));
+        }
+        if fract(bits.x * 7.0) > 0.45 {
+            rune_d = min(rune_d, segment_distance(vec2<f32>(u, v), vec2<f32>(0.22, -0.3), vec2<f32>(0.22, 0.3)));
+        }
+        if fract(bits.y * 9.0) > 0.5 {
+            rune_d = min(rune_d, segment_distance(vec2<f32>(u, v), vec2<f32>(-0.22, -0.3), vec2<f32>(0.22, -0.3)));
+        }
+        rune_d = min(rune_d, segment_distance(vec2<f32>(u, v), vec2<f32>(-0.05, -0.05), vec2<f32>(0.1, 0.12)));
+    }
 
-    // Wind-drifted sand washing lightly across parts of the stone court.
-    let wind = vec2<f32>(0.62, 0.78);
-    let phase = dot(p, wind) * 1.45 + noise(p * 0.30) * 2.2 + noise(p * 0.92) * 0.28;
-    let s = fract(phase);
-    let crest = smoothstep(0.0, 0.08, s) * (1.0 - smoothstep(0.11, 0.22, s));
-    let lee = smoothstep(0.19, 0.26, s) * (1.0 - smoothstep(0.32, 0.44, s));
-    let patch_mask = smoothstep(0.42, 0.72, noise(p * 0.16 + 11.0));
-    color *= 1.0 + (crest * 0.09 - lee * 0.08) * patch_mask * ground.marks.x;
-    roughness = mix(roughness, 0.96, patch_mask * 0.45 * ground.marks.x);
+    (*s).color *= mix(1.0, 0.82, disc);
+    let brass = max(line_mask(ring_d, 0.045), max(line_mask(star_d, 0.04), line_mask(spoke_d, 0.03)));
+    (*s).color = mix((*s).color, ground.trim.rgb * 0.8, brass * 0.85);
+    (*s).roughness = mix((*s).roughness, 0.7, brass);
 
-    // Subtle hairline weathering cracks in the travertine.
-    let crack_warp = vec2<f32>(noise(p * 1.35 + 2.1), noise(p * 1.35 + 9.7)) - 0.5;
-    let edge = cell_edge(p * 0.55 + crack_warp * 0.2, 0.0);
-    let crack_aa = max(fwidth(edge) * 1.2, 0.018);
-    let crack = (1.0 - smoothstep(0.008, 0.008 + crack_aa + 0.018, edge))
-        * smoothstep(0.48, 0.72, noise(p * 0.14 + 31.0));
-    color *= 1.0 - crack * ground.marks.y * (1.0 - patch_mask) * 0.42;
+    // The runes light up one after another, slowly, round the ring.
+    let chase = 0.55 + 0.45 * sin(time * 0.9 - sector * 0.26 * 2.0);
+    let rune = line_mask(rune_d, 0.035);
+    (*s).color = mix((*s).color, (*s).color * 0.45, rune);
+    let halo = exp(-max(rune_d, 0.0) * 9.0) * 0.16;
+    (*s).emit += ground.glow.rgb * ground.glow.a * chase * (rune * 0.9 + halo * step(rune_d, 0.45));
+    (*s).emit += ground.glow.rgb * ground.glow.a * 0.25 * line_mask(abs(r - 6.0), 0.03);
+}
 
-    return SurfaceSample(color, clamp(roughness, 0.12, 0.98), metallic);
+fn flagstones(p: vec2<f32>, base: vec3<f32>, time: f32) -> SurfaceSample {
+    let flag = paving(p);
+    let r = hash22(flag.id);
+
+    // One of four tones to a stone, warmer or cooler now and then.
+    var color = base * (0.84 + floor(r.x * 4.0) * 0.1);
+    color *= mix(vec3<f32>(1.0), vec3<f32>(1.12, 1.0, 0.88), step(0.8, r.y));
+    color *= mix(vec3<f32>(1.0), vec3<f32>(0.88, 0.96, 1.12), step(r.y, 0.18));
+    // Whole stones weathered together in broad patches.
+    let weather = fbm(flag.centre * 0.085);
+    color *= mix(vec3<f32>(1.0), vec3<f32>(0.74, 0.76, 0.88), step(0.58, weather));
+    color *= mix(1.0, 1.14, step(weather, 0.38));
+
+    let aa = max(fwidth(p.x), fwidth(p.y));
+    let tilt = (r - 0.5) * 0.09;
+    var slope = tilt;
+    // A few stones are split across, the two halves settled at different angles.
+    if fract(r.x * 13.0) < ground.marks.y * 0.45 {
+        let turn = fract(r.y * 17.0) * TAU;
+        let line = dot(flag.local, vec2<f32>(cos(turn), sin(turn))) + (fract(r.x * 29.0) - 0.5) * 0.4;
+        slope += vec2<f32>(cos(turn), sin(turn)) * select(-0.09, 0.09, line > 0.0);
+        color *= 1.0 - (1.0 - smoothstep(0.01, 0.012 + aa, abs(line))) * 0.35;
+    }
+
+    // The chamfer round each stone.
+    let chamfer = 1.0 - smoothstep(0.11 - aa * 0.5, 0.11 + aa * 0.5, flag.d);
+    let lean = mix(slope, flag.dir * 0.85, chamfer);
+    var normal = normalize(vec3<f32>(lean.x, 1.0, lean.y));
+    color *= 1.0 - chamfer * 0.08;
+
+    let gap = 1.0 - smoothstep(0.03 - aa * 0.5, 0.03 + aa * 0.5, flag.d);
+    let mortar = base * ground.shade.rgb * 1.1;
+    color = mix(color, mortar, gap);
+
+    // Growth in angular patches: each little facet is all moss or none.
+    let tuft = facets(p * 3.2, 0.0);
+    let at = tuft.point / 3.2;
+    let stone = paving(at);
+    let near = clearance(at);
+    let cover = fbm(at * 0.24 + 4.0) + exp(-near * 0.75) * 0.34 + (1.0 - smoothstep(0.0, 0.3, stone.d)) * 0.1;
+    let roll = hash22(tuft.id + 41.0);
+    let growth = step(0.86, cover + (roll.x - 0.5) * 0.12) * ground.moss.a;
+    if growth > 0.5 {
+        color = ground.moss.rgb * select(0.78, 1.08, roll.y > 0.55);
+        normal = normalize(vec3<f32>((roll.x - 0.5) * 0.5, 1.0, (roll.y - 0.5) * 0.5));
+    }
+
+    return SurfaceSample(color, normal, 0.92, 0.0, vec3<f32>(0.0));
 }
 
 fn evaluate_floor(p: vec2<f32>, base: vec3<f32>, time: f32) -> SurfaceSample {
-    let stone = courtyard_stone(p, base);
-
     var shore = 100.0;
     for (var i = 0; i < i32(ground.marks.z); i++) {
         let pond = ground.ponds[i];
-        let wobble = (noise(p * 0.65 + vec2<f32>(1.7, 3.1)) - 0.5) * 0.38
-            + (noise(p * 0.30 + vec2<f32>(5.2, 8.9)) - 0.5) * 0.34;
+        let wobble = (noise(p * 0.65 + vec2<f32>(1.7, 3.1)) - 0.5) * 0.42
+            + (noise(p * 0.30 + vec2<f32>(5.2, 8.9)) - 0.5) * 0.36;
         shore = min(shore, length(p - pond.xy) - pond.z + wobble);
     }
-    if shore > 0.42 {
-        return stone;
-    }
-    // Crisp recessed stone basin curb right around each pool.
+
+    let near = clearance(p);
+    var s = flagstones(p, base, time);
+    medallion(p, time, &s);
+
     if shore > 0.0 {
-        let curb = 1.0 - smoothstep(0.02, 0.28, shore);
-        let wet_color = mix(stone.color, stone.color * ground.shade.rgb * 0.78, curb * 0.72);
-        return SurfaceSample(wet_color, mix(stone.roughness, 0.42, curb * 0.7), stone.metallic);
+        // A damp rim of darker stone round each pool.
+        if shore < 0.45 {
+            s.color *= vec3<f32>(0.62, 0.68, 0.76);
+        }
+    } else {
+        let aa = max(fwidth(p.x), fwidth(p.y));
+        let wave = facets(p * 1.35, time * 0.8);
+        let at = wave.point / 1.35;
+        var depth = 100.0;
+        for (var i = 0; i < i32(ground.marks.z); i++) {
+            let pond = ground.ponds[i];
+            depth = min(depth, length(at - pond.xy) - pond.z);
+        }
+        depth = -depth;
+        let roll = hash22(wave.id);
+        // Three flat depths, each facet tipped its own way.
+        var water = ground.water.rgb * 1.1;
+        if depth > 0.55 {
+            water = ground.water.rgb * 0.62;
+        }
+        if depth > 1.3 {
+            water = ground.water.rgb * ground.shade.rgb * 1.2 + ground.water.rgb * 0.1;
+        }
+        water *= 0.88 + roll.x * 0.24;
+
+        for (var i = 0; i < i32(ground.marks.w); i++) {
+            let ring = ground.rings[i];
+            let age = ring.z;
+            let radius = 0.22 + age * 2.1;
+            let off = abs(length(p - ring.xy) - radius);
+            let fade = max(1.0 - age / RING_LIFE, 0.0);
+            let line = (1.0 - smoothstep(0.05, 0.05 + aa, off)) * fade;
+            water = mix(water, vec3<f32>(0.9, 0.97, 1.0), line * ring.w);
+        }
+
+        // A crisp white lip that laps in and out.
+        let lap = sin(time * 1.7 + p.x * 2.0 + p.y * 1.5) * 0.03;
+        let inside = -shore;
+        let foam = 1.0 - smoothstep(0.13 + lap, 0.13 + lap + aa, inside);
+        water = mix(water, vec3<f32>(0.82, 0.94, 0.94), foam);
+
+        let tip = vec2<f32>(sin(time * 1.3 + roll.x * TAU), cos(time * 1.1 + roll.y * TAU)) * 0.16;
+        s.color = water;
+        s.normal = normalize(vec3<f32>(tip.x * (1.0 - foam), 1.0, tip.y * (1.0 - foam)));
+        s.roughness = 0.45;
+        s.metallic = 0.0;
+        // Now and then a whole facet catches the light.
+        let flash = pow(max(0.0, sin(time * 0.9 + roll.y * 40.0)), 30.0) * step(0.72, roll.x);
+        s.emit = ground.water.rgb * (0.08 * ground.glow.a) + vec3<f32>(0.5, 0.75, 0.8) * flash * (1.0 - foam);
     }
 
-    let white = vec3<f32>(0.96, 0.98, 1.0);
-    let depth = -shore;
-    var water = mix(ground.water.rgb, white, 0.14);
-    water = mix(water, ground.water.rgb * 0.85, smoothstep(0.28, 0.65, depth));
-    water = mix(water, ground.water.rgb * ground.shade.rgb * 0.78, smoothstep(0.95, 1.55, depth));
+    // Stone meeting stone holds the shade.
+    let occlusion = exp(-near * 1.5);
+    s.color *= mix(vec3<f32>(1.0), ground.shade.rgb * 1.5, occlusion * 0.72);
+    s.emit *= 1.0 - occlusion * 0.7;
 
-    let caustic = water_caustic(p, time);
-    water = mix(water, white, caustic * 0.22 * smoothstep(0.06, 0.35, depth));
-
-    for (var i = 0; i < i32(ground.marks.w); i++) {
-        let ring = ground.rings[i];
-        let age = ring.z;
-        let radius = 0.22 + age * 2.1;
-        let off = abs(length(p - ring.xy) - radius);
-        let fade = max(1.0 - age / RING_LIFE, 0.0);
-        let line = (1.0 - smoothstep(0.025, 0.085, off)) * fade * fade;
-        water = mix(water, white, line * ring.w);
-    }
-
-    let lap = sin(time * 1.7 + p.x * 2.0 + p.y * 1.5) * 0.022;
-    let foam_d = abs(depth - 0.09 - lap);
-    let aa = max(fwidth(foam_d) * 1.2, 0.02);
-    let foam = 1.0 - smoothstep(0.025, 0.025 + aa + 0.025, foam_d);
-    water = mix(water, white, foam * 0.65);
-
-    return SurfaceSample(water, mix(0.08, 0.45, foam), 0.12);
+    // Clouds drifting over the court.
+    let cloud = smoothstep(0.50, 0.70, fbm(p * 0.05 + time * vec2<f32>(0.035, 0.018)));
+    s.color *= 1.0 - cloud * 0.24;
+    return s;
 }
 
 @fragment
@@ -232,9 +388,11 @@ fn fragment(vertex: VertexOutput, @builtin(front_facing) is_front: bool) -> Frag
     input.material.base_color = vec4<f32>(sample.color, 1.0);
     input.material.perceptual_roughness = sample.roughness;
     input.material.metallic = sample.metallic;
+    input.N = sample.normal;
 
     var out: FragmentOutput;
     out.color = apply_pbr_lighting(input);
+    out.color = vec4<f32>(out.color.rgb + sample.emit, out.color.a);
     out.color = main_pass_post_lighting_processing(input, out.color);
     return out;
 }

@@ -22,6 +22,7 @@ use crate::shading::{
     make_laser_mat,
 };
 use crate::style::{Style, Tints};
+use crate::vfx::Glows;
 
 const FLASH_SECS: f32 = 0.1;
 /// How high airborne things float.
@@ -561,6 +562,7 @@ fn animate(
     mut views: Query<(Entity, &mut BodyView, &mut Transform, &mut Visibility)>,
     mut models: Query<&mut Transform, Without<BodyView>>,
     mut skins: Query<&mut MeshMaterial3d<Surface>>,
+    mut glows: ResMut<Glows>,
 ) {
     let struck: HashSet<u32> = events
         .read()
@@ -638,6 +640,11 @@ fn animate(
             }
         }
         let pos = body.prev_pos.lerp(body.pos, alpha);
+        // A red pool under everything that means harm.
+        if body.foe && body.alive() {
+            let tint = LinearRgba::from(style.telegraph_color);
+            glows.floor(pos, body.radius * 2.8, tint, 0.2);
+        }
         let travelled = pos - view.last;
         view.last = pos;
         transform.translation = Vec3::new(pos.x, 0.0, pos.y);
@@ -933,6 +940,7 @@ fn flyers(
         (&mut PointLight, &mut Transform, &mut Visibility),
         (With<ShotLight>, Without<Flyer>, Without<EnemyShotOrb>),
     >,
+    mut glows: ResMut<Glows>,
 ) {
     let world = &session.game.world;
     let alpha = fixed.overstep_fraction();
@@ -994,6 +1002,8 @@ fn flyers(
                     )
                 }
             };
+            glows.air(transform.translation, 0.95, light_col.to_linear(), 0.75);
+            glows.floor(pos, 1.3, light_col.to_linear(), 0.16);
             enemy_shots.push((mesh, mat, transform));
             light_candidates.push((dist2, pos, light_col, 34_000.0, 5.4));
         }
@@ -1015,6 +1025,9 @@ fn flyers(
     for pickup in &world.pickups {
         let transform = at(pickup.pos, 0.5).with_rotation(spin * Quat::from_rotation_x(1.2));
         wanted.push((&meshes.pickup, &style.gold, transform));
+        let gold = LinearRgba::from(Color::srgb(1.0, 0.75, 0.25));
+        glows.air(transform.translation, 0.9, gold, 0.4);
+        glows.floor(pickup.pos, 1.4, gold, 0.18);
     }
     for impact in world.impacts.iter().filter(|i| i.warn) {
         let height = (impact.fuse / 0.5).min(1.0) * 2.4 + 0.2;

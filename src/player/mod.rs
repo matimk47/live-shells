@@ -12,6 +12,7 @@ use crate::mesh::Brush;
 use crate::session::Session;
 use crate::shading::Surface;
 use crate::style::{Style, Tints};
+use crate::vfx::Glows;
 
 /// Height of the aim dashes: the level shells fly at and the mouse points at.
 const AIM_HEIGHT: f32 = 0.6;
@@ -218,12 +219,17 @@ fn follow(
     fixed: Res<Time<Fixed>>,
     session: Res<Session>,
     view: Single<(&mut Transform, &mut Visibility), With<PlayerView>>,
+    style: Res<Style>,
+    mut glows: ResMut<Glows>,
 ) {
     let (mut transform, mut visibility) = view.into_inner();
     let player = &session.game.player;
     let pos = player.prev_pos.lerp(player.pos, fixed.overstep_fraction());
     let bob = (time.elapsed_secs() * 4.2).sin() * 0.035;
     transform.translation = Vec3::new(pos.x, bob, pos.y);
+    // A ring of pale light, so the player is never lost in a crowd.
+    let tint = LinearRgba::from(style.shell_color).mix(&LinearRgba::WHITE, 0.45);
+    glows.floor(pos, 2.1, tint, 0.2);
     transform.look_to(Vec3::new(player.aim.x, 0.0, player.aim.y), Vec3::Y);
     let forward = Vec2::new(player.aim.x, player.aim.y);
     let side = Vec2::new(-forward.y, forward.x);

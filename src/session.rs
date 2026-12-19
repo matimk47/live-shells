@@ -153,6 +153,15 @@ impl Session {
         session
     }
 
+    /// Puts the run straight into a chamber, so that the demo flags can show any of them.
+    pub fn jump(&mut self, catalog: &Catalog, region: usize, depth: u32) {
+        self.set_clip_size(progression::clip_size(depth), catalog);
+        let loadout = self.loadout();
+        let region = region % catalog.content.regions.len();
+        let plan = worldgen::generate(catalog, self.run.seed, region, depth, false, &loadout);
+        self.apply_plan(plan, catalog);
+    }
+
     /// Generates depth 0 of the run and moves the current loadout into it.
     fn open_first_clearing(&mut self, catalog: &Catalog) {
         let loadout = self.loadout();

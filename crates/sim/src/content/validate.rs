@@ -168,6 +168,11 @@ fn regions(problems: &mut Problems, content: &Content) {
             ("shell", &p.shell),
             ("recall", &p.recall),
             ("telegraph", &p.telegraph),
+            ("foliage", &p.foliage),
+            ("foliage_tip", &p.foliage_tip),
+            ("sky", &p.sky),
+            ("horizon", &p.horizon),
+            ("glow", &p.glow),
         ] {
             problems.colour(&at, name, Some(colour));
         }

@@ -119,8 +119,15 @@ fn arrange(
     }
 
     let radius = STAGE_HALF * SCALE * 1.1;
-    let disc = meshes.add(Cylinder::new(radius, 0.06));
-    let rim_mesh = meshes.add(Torus::new(radius - 0.05, radius + 0.05).mesh().build());
+    // Eight cut edges, like the pillars.
+    let disc = meshes.add(Cylinder::new(radius, 0.06).mesh().resolution(8).build());
+    let rim_mesh = meshes.add(
+        Torus::new(radius - 0.05, radius + 0.05)
+            .mesh()
+            .major_resolution(8)
+            .minor_resolution(4)
+            .build(),
+    );
     // Solid, so that the lines drawn over it are never sorted underneath.
     let backing = surfaces.add(flat(Color::srgb_u8(0x1C, 0x1F, 0x36)));
     for arch in &session.run.archways {

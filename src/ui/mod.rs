@@ -3,6 +3,9 @@
 
 use bevy::picking::events::{PointerClick, PointerOver};
 use bevy::prelude::*;
+use bevy::text::LetterSpacing;
+use bevy::ui::{BackgroundGradient, ColorStop, LinearGradient};
+use bevy::window::PrimaryWindow;
 
 use crate::GameContent;
 use crate::audio::AudioMix;
@@ -14,6 +17,12 @@ use crate::session::{
 };
 use crate::vfx::Shake;
 
+/// The window height the UI is laid out for; it scales with anything taller or shorter.
+const DESIGN_HEIGHT: f32 = 720.0;
+/// Seconds the screen stays dark at launch, while the shaders compile, and then takes to clear.
+const BOOT_HOLD_SECS: f32 = 1.1;
+const BOOT_FADE_SECS: f32 = 0.8;
+const BOOT_DUSK: Color = Color::srgb_u8(0x10, 0x0B, 0x1E);
 const VOLUME_STEP: f32 = 0.05;
 const STICK_NAV_THRESHOLD: f32 = 0.55;
 const STICK_REPEAT_INITIAL: f32 = 0.34;
@@ -122,6 +131,9 @@ struct FooterText;
 struct LostFadeScrim;
 
 #[derive(Component)]
+struct BootCurtain;
+
+#[derive(Component)]
 struct ScoreHud;
 
 #[derive(Component)]
@@ -195,6 +207,7 @@ pub fn plugin(app: &mut App) {
             Startup,
             (
                 spawn_lost_scrim,
+                spawn_boot_curtain,
                 spawn_score_hud,
                 spawn_combo_hud,
                 spawn_health_hud,
@@ -205,11 +218,13 @@ pub fn plugin(app: &mut App) {
                 spawn_death_overlay,
             ),
         )
+        .add_systems(PreUpdate, scale_ui)
         .add_systems(
             Update,
             (
                 handle_title_and_death_input,
                 update_lost_scrim,
+                lift_boot_curtain,
                 update_transition_and_banner,
                 update_score_hud,
                 update_combo_hud,
@@ -222,6 +237,47 @@ pub fn plugin(app: &mut App) {
             )
                 .chain(),
         );
+}
+
+fn scale_ui(window: Query<&Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>) {
+    let Ok(window) = window.single() else {
+        return;
+    };
+    let wanted = (window.height() / DESIGN_HEIGHT).clamp(0.75, 3.0);
+    if (scale.0 - wanted).abs() > 0.001 {
+        scale.0 = wanted;
+    }
+}
+
+/// A small square stood on its corner: the shape of the game's gems.
+fn gem(commands: &mut Commands, size: f32, color: Color) -> Entity {
+    commands
+        .spawn((
+            Node {
+                width: px(size),
+                height: px(size),
+                border: UiRect::all(px(1.5)),
+                ..default()
+            },
+            BackgroundColor(color),
+            BorderColor::all(TEXT_IVORY.with_alpha(0.85)),
+            UiTransform::from_rotation(Rot2::radians(std::f32::consts::FRAC_PI_4)),
+        ))
+        .id()
+}
+
+/// A dark plate that keeps a corner of the HUD readable over anything.
+fn plate(padding: UiRect) -> (Node, BackgroundColor, BorderColor) {
+    (
+        Node {
+            padding,
+            border: UiRect::all(px(1)),
+            border_radius: BorderRadius::all(px(4)),
+            ..default()
+        },
+        BackgroundColor(Color::srgba_u8(0x12, 0x12, 0x20, 0xB4)),
+        BorderColor::all(Color::srgba_u8(0xDF, 0xBA, 0x76, 0x48)),
+    )
 }
 
 fn spawn_transition_curtain(mut commands: Commands) {
@@ -268,9 +324,10 @@ fn spawn_chamber_banner(mut commands: Commands, fonts: Res<UiFonts>) {
             Text::new(""),
             TextFont {
                 font: fonts.display.clone().into(),
-                font_size: FontSize::Px(24.0),
+                font_size: FontSize::Px(34.0),
                 ..default()
             },
+            LetterSpacing::Px(5.0),
             TextColor(TEXT_IVORY.with_alpha(0.0)),
             TextShadow {
                 offset: Vec2::new(0.0, 1.5),
@@ -297,7 +354,7 @@ fn spawn_chamber_banner(mut commands: Commands, fonts: Res<UiFonts>) {
             Text::new(""),
             TextFont {
                 font: fonts.ui.clone().into(),
-                font_size: FontSize::Px(11.5),
+                font_size: FontSize::Px(14.0),
                 ..default()
             },
             TextColor(TEXT_BRASS.with_alpha(0.0)),
@@ -392,8 +449,8 @@ fn spawn_score_hud(mut commands: Commands, fonts: Res<UiFonts>) {
             GlobalZIndex(2),
             Node {
                 position_type: PositionType::Absolute,
-                top: px(22),
-                right: px(28),
+                top: px(18),
+                right: px(22),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::FlexEnd,
                 row_gap: px(6),
@@ -408,10 +465,10 @@ fn spawn_score_hud(mut commands: Commands, fonts: Res<UiFonts>) {
             Text::new("0"),
             TextFont {
                 font: fonts.display.clone().into(),
-                font_size: FontSize::Px(27.0),
+                font_size: FontSize::Px(32.0),
                 ..default()
             },
-            TextColor(Color::srgba_u8(0xFA, 0xF7, 0xF0, 0xD2)),
+            TextColor(TEXT_IVORY),
             TextShadow {
                 offset: Vec2::new(0.0, 1.5),
                 color: Color::srgba_u8(0x10, 0x12, 0x1C, 0xB8),
@@ -436,14 +493,17 @@ fn spawn_score_hud(mut commands: Commands, fonts: Res<UiFonts>) {
             Text::new("CLEARED"),
             TextFont {
                 font: fonts.ui.clone().into(),
-                font_size: FontSize::Px(10.5),
+                font_size: FontSize::Px(13.0),
                 ..default()
             },
+            LetterSpacing::Px(3.0),
             TextColor(TEXT_ACCENT),
         ))
         .id();
 
-    commands.entity(root).add_children(&[score, cleared]);
+    let backing = commands.spawn(plate(UiRect::axes(px(16), px(2)))).id();
+    commands.entity(backing).add_child(score);
+    commands.entity(root).add_children(&[backing, cleared]);
 }
 
 fn spawn_combo_hud(mut commands: Commands, fonts: Res<UiFonts>) {
@@ -584,37 +644,19 @@ fn update_combo_hud(
 }
 
 fn spawn_health_hud(mut commands: Commands) {
+    let (mut node, background, border) = plate(UiRect::axes(px(18), px(13)));
+    node.position_type = PositionType::Absolute;
+    node.top = px(18);
+    node.left = px(22);
+    node.align_items = AlignItems::Center;
+    node.column_gap = px(18);
     let root = commands
-        .spawn((
-            HealthHud,
-            GlobalZIndex(2),
-            Node {
-                position_type: PositionType::Absolute,
-                top: px(24),
-                left: px(28),
-                flex_direction: FlexDirection::Row,
-                align_items: AlignItems::Center,
-                column_gap: px(12),
-                ..default()
-            },
-        ))
+        .spawn((HealthHud, GlobalZIndex(2), node, background, border))
         .id();
 
     for i in 0..3 {
-        let pip = commands
-            .spawn((
-                HealthPip(i),
-                Node {
-                    width: px(13),
-                    height: px(13),
-                    border: UiRect::all(px(1.5)),
-                    ..default()
-                },
-                BackgroundColor(Color::srgba_u8(0x2E, 0xE6, 0xD6, 0xDC)),
-                BorderColor::all(Color::srgba_u8(0xFA, 0xF7, 0xF0, 0xE8)),
-                UiTransform::from_rotation(Rot2::radians(std::f32::consts::FRAC_PI_4)),
-            ))
-            .id();
+        let pip = gem(&mut commands, 18.0, TEXT_ACCENT);
+        commands.entity(pip).insert(HealthPip(i));
         commands.entity(root).add_child(pip);
     }
 }
@@ -707,7 +749,7 @@ fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>) {
             GlobalZIndex(2),
             Node {
                 position_type: PositionType::Absolute,
-                bottom: px(22),
+                bottom: px(16),
                 left: percent(0),
                 width: percent(100),
                 flex_direction: FlexDirection::Column,
@@ -724,9 +766,10 @@ fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>) {
             Text::new("KINETIC"),
             TextFont {
                 font: fonts.ui.clone().into(),
-                font_size: FontSize::Px(12.5),
+                font_size: FontSize::Px(15.0),
                 ..default()
             },
+            LetterSpacing::Px(3.0),
             TextColor(TEXT_IVORY.with_alpha(0.88)),
             TextShadow {
                 offset: Vec2::new(0.0, 1.5),
@@ -735,16 +778,12 @@ fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>) {
         ))
         .id();
 
-    let row = commands
-        .spawn(Node {
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            column_gap: px(12),
-            height: px(42),
-            ..default()
-        })
-        .id();
+    let (mut node, background, border) = plate(UiRect::axes(px(24), px(4)));
+    node.align_items = AlignItems::Center;
+    node.justify_content = JustifyContent::Center;
+    node.column_gap = px(20);
+    node.height = px(52);
+    let row = commands.spawn((node, background, border)).id();
 
     for i in 0..sim::tuning::shell::MAX_CLIP {
         let slot = commands
@@ -756,11 +795,12 @@ fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>) {
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
                     border: UiRect::all(px(1.5)),
-                    border_radius: BorderRadius::all(px(99)),
+                    border_radius: BorderRadius::all(px(3)),
                     ..default()
                 },
                 BackgroundColor(Color::srgba_u8(0x14, 0x16, 0x22, 0x80)),
                 BorderColor::all(TEXT_IVORY.with_alpha(0.55)),
+                UiTransform::from_rotation(Rot2::radians(std::f32::consts::FRAC_PI_4)),
             ))
             .id();
         let core = commands
@@ -769,7 +809,7 @@ fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>) {
                 Node {
                     width: px(12),
                     height: px(12),
-                    border_radius: BorderRadius::all(px(99)),
+                    border_radius: BorderRadius::all(px(2)),
                     ..default()
                 },
                 BackgroundColor(TEXT_ACCENT),
@@ -823,7 +863,7 @@ fn update_clip_hud(
         };
         (shell_name, col)
     } else {
-        ("RECALL".into(), Color::srgba_u8(0xFF, 0x7B, 0x54, 0xD8))
+        ("RECALL".into(), Color::srgb_u8(0xFF, 0xD9, 0xC4))
     };
     if label.0.0 != title_text {
         label.0.0 = title_text;
@@ -844,7 +884,7 @@ fn update_clip_hud(
             shell.state,
             sim::shell::ShellState::Idle | sim::shell::ShellState::Caught
         );
-        let size = if is_next { 36.0 } else { 22.0 };
+        let size = if is_next { 30.0 } else { 20.0 };
         node.width = px(size);
         node.height = px(size);
         node.border = UiRect::all(px(if is_next { 2.2 } else { 1.4 }));
@@ -881,9 +921,9 @@ fn update_clip_hud(
                 .unwrap_or(TEXT_ACCENT)
         };
         let core_size = if is_next {
-            22.0
+            20.0
         } else if ready {
-            11.0
+            12.0
         } else {
             6.0
         };
@@ -894,6 +934,36 @@ fn update_clip_hud(
         } else {
             base.with_alpha(0.28)
         };
+    }
+}
+
+fn spawn_boot_curtain(mut commands: Commands) {
+    // Under the title, so the name is there from the first frame.
+    commands.spawn((
+        BootCurtain,
+        GlobalZIndex(9),
+        Node {
+            position_type: PositionType::Absolute,
+            width: percent(100),
+            height: percent(100),
+            ..default()
+        },
+        BackgroundColor(BOOT_DUSK),
+    ));
+}
+
+fn lift_boot_curtain(
+    mut commands: Commands,
+    time: Res<Time<Real>>,
+    curtain: Query<(Entity, &mut BackgroundColor), With<BootCurtain>>,
+) {
+    for (entity, mut color) in curtain {
+        let gone = (time.elapsed_secs() - BOOT_HOLD_SECS) / BOOT_FADE_SECS;
+        if gone >= 1.0 {
+            commands.entity(entity).despawn();
+        } else {
+            color.0 = BOOT_DUSK.with_alpha(1.0 - gone.max(0.0));
+        }
     }
 }
 
@@ -912,22 +982,57 @@ fn spawn_lost_scrim(mut commands: Commands) {
     ));
 }
 
+/// One line of the title screen or a heading.
+fn label(
+    commands: &mut Commands,
+    text: &str,
+    font: &Handle<Font>,
+    size: f32,
+    spacing: f32,
+    color: Color,
+) -> Entity {
+    commands
+        .spawn((
+            Text::new(text),
+            TextFont {
+                font: font.clone().into(),
+                font_size: FontSize::Px(size),
+                ..default()
+            },
+            LetterSpacing::Px(spacing),
+            TextColor(color),
+            TextShadow {
+                offset: Vec2::new(0.0, size * 0.06 + 1.0),
+                color: Color::srgba_u8(0x0C, 0x0A, 0x18, 0xD8),
+            },
+        ))
+        .id()
+}
+
 fn spawn_title_overlay(mut commands: Commands, fonts: Res<UiFonts>) {
+    // Night falls over the top and bottom of the screen, leaving the court lit between.
+    let dusk = |alpha| Color::srgba_u8(0x10, 0x0B, 0x1E, alpha);
     let root = commands
         .spawn((
             TitleOverlay,
             GlobalZIndex(10),
             Node {
                 position_type: PositionType::Absolute,
-                top: percent(16),
-                left: percent(0),
                 width: percent(100),
-                height: percent(42),
+                height: percent(100),
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::SpaceBetween,
                 align_items: AlignItems::Center,
+                padding: UiRect::axes(px(0), px(46)),
                 ..default()
             },
+            BackgroundGradient::from(LinearGradient::to_bottom(vec![
+                ColorStop::percent(dusk(0xF4), 0.0),
+                ColorStop::percent(dusk(0xB0), 30.0),
+                ColorStop::percent(dusk(0x10), 48.0),
+                ColorStop::percent(dusk(0x20), 66.0),
+                ColorStop::percent(dusk(0xF0), 100.0),
+            ])),
             Visibility::Hidden,
         ))
         .id();
@@ -936,54 +1041,87 @@ fn spawn_title_overlay(mut commands: Commands, fonts: Res<UiFonts>) {
         .spawn(Node {
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
-            row_gap: px(10),
+            row_gap: px(4),
             ..default()
         })
         .id();
-    let title = commands
-        .spawn((
-            Text::new("LIVE SHELLS"),
-            TextFont {
-                font: fonts.display.clone().into(),
-                font_size: FontSize::Px(52.0),
-                ..default()
-            },
-            TextColor(Color::srgba_u8(0x1E, 0x20, 0x30, 0xEE)),
-            TextShadow {
-                offset: Vec2::new(0.0, 1.0),
-                color: Color::srgba_u8(0xFF, 0xF8, 0xEC, 0x70),
-            },
-        ))
+    let gems = commands
+        .spawn(Node {
+            align_items: AlignItems::Center,
+            column_gap: px(20),
+            margin: UiRect::bottom(px(10)),
+            ..default()
+        })
         .id();
-    let rule = commands
-        .spawn((
-            Node {
-                width: px(120),
-                height: px(1.5),
-                ..default()
-            },
-            BackgroundColor(Color::srgba_u8(0x8C, 0x62, 0x28, 0xC8)),
-        ))
-        .id();
-    commands.entity(header).add_children(&[title, rule]);
+    let row = [
+        gem(&mut commands, 11.0, TEXT_ACCENT),
+        gem(&mut commands, 17.0, Color::srgb_u8(0xFF, 0xD1, 0x66)),
+        gem(&mut commands, 11.0, Color::srgb_u8(0xFF, 0x7B, 0x54)),
+    ];
+    commands.entity(gems).add_children(&row);
+    let title = label(
+        &mut commands,
+        "LIVE SHELLS",
+        &fonts.display,
+        96.0,
+        10.0,
+        TEXT_IVORY,
+    );
+    let sub = label(
+        &mut commands,
+        "&  R E C A L L",
+        &fonts.display,
+        27.0,
+        3.0,
+        TEXT_BRASS,
+    );
+    commands.entity(header).add_children(&[gems, title, sub]);
 
-    let prompt = commands
-        .spawn((
-            TitlePrompt,
-            Text::new("PRESS ANY KEY"),
-            TextFont {
-                font: fonts.ui.clone().into(),
-                font_size: FontSize::Px(13.0),
-                ..default()
-            },
-            TextColor(Color::srgba_u8(0x1E, 0x20, 0x30, 0xD0)),
-            TextShadow {
-                offset: Vec2::new(0.0, 1.0),
-                color: Color::srgba_u8(0xFF, 0xF8, 0xEC, 0x80),
-            },
-        ))
+    let footer = commands
+        .spawn(Node {
+            flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
+            row_gap: px(22),
+            ..default()
+        })
         .id();
-    commands.entity(root).add_children(&[header, prompt]);
+    let prompt = label(
+        &mut commands,
+        "PRESS ANY KEY",
+        &fonts.ui,
+        21.0,
+        6.0,
+        TEXT_IVORY,
+    );
+    commands.entity(prompt).insert(TitlePrompt);
+    let keys = commands
+        .spawn(Node {
+            align_items: AlignItems::Center,
+            column_gap: px(26),
+            ..default()
+        })
+        .id();
+    for (key, does) in [
+        ("WASD", "skate"),
+        ("MOUSE", "aim"),
+        ("LEFT CLICK", "fire"),
+        ("HOLD RIGHT", "recall"),
+        ("SPACE", "dash"),
+    ] {
+        let pair = commands
+            .spawn(Node {
+                align_items: AlignItems::Center,
+                column_gap: px(8),
+                ..default()
+            })
+            .id();
+        let key = label(&mut commands, key, &fonts.ui, 13.0, 1.0, TEXT_ACCENT);
+        let does = label(&mut commands, does, &fonts.ui, 13.0, 0.0, TEXT_MUTED);
+        commands.entity(pair).add_children(&[key, does]);
+        commands.entity(keys).add_child(pair);
+    }
+    commands.entity(footer).add_children(&[prompt, keys]);
+    commands.entity(root).add_children(&[header, footer]);
 }
 
 fn spawn_death_overlay(mut commands: Commands, fonts: Res<UiFonts>) {
@@ -1010,9 +1148,10 @@ fn spawn_death_overlay(mut commands: Commands, fonts: Res<UiFonts>) {
     let title = commands
         .spawn((
             Text::new("FALLEN"),
+            LetterSpacing::Px(12.0),
             TextFont {
                 font: fonts.display.clone().into(),
-                font_size: FontSize::Px(44.0),
+                font_size: FontSize::Px(72.0),
                 ..default()
             },
             TextColor(Color::srgba_u8(0xFA, 0xF7, 0xF0, 0xF0)),
@@ -1034,10 +1173,10 @@ fn spawn_death_overlay(mut commands: Commands, fonts: Res<UiFonts>) {
             Text::new(""),
             TextFont {
                 font: fonts.ui.clone().into(),
-                font_size: FontSize::Px(13.5),
+                font_size: FontSize::Px(18.0),
                 ..default()
             },
-            TextColor(TEXT_MUTED.with_alpha(0.88)),
+            TextColor(TEXT_MUTED),
         ))
         .id();
     let prompt = commands
@@ -1046,9 +1185,10 @@ fn spawn_death_overlay(mut commands: Commands, fonts: Res<UiFonts>) {
             Text::new("PRESS ANY KEY"),
             TextFont {
                 font: fonts.ui.clone().into(),
-                font_size: FontSize::Px(12.5),
+                font_size: FontSize::Px(16.0),
                 ..default()
             },
+            LetterSpacing::Px(5.0),
             TextColor(TEXT_IVORY.with_alpha(0.0)),
         ))
         .id();
@@ -1082,7 +1222,7 @@ fn handle_title_and_death_input(
         RunPhase::Title { .. } => {
             **title_vis = Visibility::Visible;
             **death_vis = Visibility::Hidden;
-            title_prompt.0 = Color::srgba(0.118, 0.125, 0.188, pulse.max(0.28));
+            title_prompt.0 = TEXT_IVORY.with_alpha(0.45 + pulse * 0.6);
             if any_pressed {
                 session.run.phase = RunPhase::Launching { timer: 0.0 };
                 **title_vis = Visibility::Hidden;

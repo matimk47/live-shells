@@ -6,8 +6,10 @@
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
+use bevy::window::PrimaryWindow;
 use sim::shell::ShellState;
 
+use crate::camera::PixelMode;
 use crate::session::{RunPhase, Session};
 use crate::style::Style;
 use crate::ui::Paused;
@@ -230,8 +232,8 @@ fn scarcity_scale(total_foes: usize) -> f32 {
 fn ui_exclusion_rects(vp_size: Vec2, combo_active: bool, cleared: bool) -> Vec<Rect> {
     let cx = vp_size.x * 0.5;
     let mut rects = vec![
-        // Top-left HealthHud diamonds.
-        Rect::new(0.0, 0.0, 148.0, 74.0),
+        // Top-left HealthHud gems.
+        Rect::new(0.0, 0.0, 190.0, 84.0),
         // Top-right ScoreHud (+ ClearedBadge when room is cleared).
         Rect::new(
             vp_size.x - 172.0,
@@ -316,6 +318,9 @@ struct PlacedPip {
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn update_edge_pips(
+    ui_scale: Res<UiScale>,
+    window: Query<&Window, With<PrimaryWindow>>,
+    pixel: Res<PixelMode>,
     time: Res<Time>,
     paused: Res<Paused>,
     session: Res<Session>,
@@ -355,9 +360,17 @@ fn update_edge_pips(
     }
 
     let (cam, cam_xform) = camera.into_inner();
-    let vp_size = cam
-        .logical_viewport_size()
-        .unwrap_or(Vec2::new(1280.0, 720.0));
+    // The pips are UI nodes, so everything here is measured in scaled UI pixels.
+    let unit = ui_scale.0.max(0.1);
+    // In Pixel Mode the camera draws to a small image, so map its points back to the window.
+    let window_size = window.single().map_or(Vec2::new(1280.0, 720.0), |w| {
+        Vec2::new(w.width(), w.height())
+    });
+    let vp_size = window_size / unit;
+    let on_screen = |at: Vec3| {
+        cam.world_to_viewport(cam_xform, at)
+            .map(|vp| pixel.to_window(vp, window_size) / unit)
+    };
     let center = vp_size * 0.5;
     let half_w = (center.x - EDGE_MARGIN_PX).max(40.0);
     let half_h = (center.y - EDGE_MARGIN_PX).max(40.0);
@@ -367,9 +380,7 @@ fn update_edge_pips(
 
     let mut targets: Vec<PipTarget> = Vec::new();
     let is_offscreen = |pos: Vec2| -> Option<Vec2> {
-        let vp = cam
-            .world_to_viewport(cam_xform, Vec3::new(pos.x, 0.6, pos.y))
-            .ok()?;
+        let vp = on_screen(Vec3::new(pos.x, 0.6, pos.y)).ok()?;
         let out = vp.x < 18.0 || vp.x > vp_size.x - 18.0 || vp.y < 18.0 || vp.y > vp_size.y - 18.0;
         out.then_some(vp)
     };
@@ -446,8 +457,7 @@ fn update_edge_pips(
     let ui_rects = ui_exclusion_rects(vp_size, combo_active, session.game.world.cleared);
     let mut placed = Vec::with_capacity(targets.len());
     for target in &targets {
-        let Ok(vp) = cam.world_to_viewport(cam_xform, Vec3::new(target.pos.x, 0.6, target.pos.y))
-        else {
+        let Ok(vp) = on_screen(Vec3::new(target.pos.x, 0.6, target.pos.y)) else {
             continue;
         };
         let dir = (vp - center).normalize_or(Vec2::NEG_Y);

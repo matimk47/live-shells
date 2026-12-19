@@ -3,6 +3,7 @@
 
 mod clouds;
 mod foliage;
+mod glow;
 mod indicators;
 mod juice;
 mod particles;
@@ -10,6 +11,7 @@ mod ribbons;
 
 use bevy::prelude::*;
 
+pub use glow::Glows;
 pub use juice::Shake;
 
 pub fn plugin(app: &mut App) {
@@ -17,6 +19,7 @@ pub fn plugin(app: &mut App) {
         clouds::plugin,
         juice::plugin,
         foliage::plugin,
+        glow::plugin,
         indicators::plugin,
         ribbons::plugin,
         particles::plugin,

@@ -1,15 +1,15 @@
-// Animated ground-patch & floor-trap shader:
-//   mode 0 = Ice   (crystalline glacial sheen, frost bevel border, diagonal facet glint)
-//   mode 1 = Tar   (dark viscous bubbling amber-umber bog with glossy oil swirl)
-//   mode 2 = Boost (scrolling turquoise & brass chevron slipstream strip)
-//   mode 3 = Spike (recessed bronze pressure grate; warms amber->crimson while Armed/Active)
+// Ground patches and floor traps in the world's flat facets, measured in metres:
+//   mode 0 = Ice   (a sheet of pale crystal plates with bright seams)
+//   mode 1 = Tar   (a flat black pool with round bubbles)
+//   mode 2 = Boost (a dark inlaid channel with solid chevrons lighting in turn)
+//   mode 3 = Spike (bronze-framed pit; the sockets fill with red light as it arms)
 
 import bevy_pbr::render::forward_io::VertexOutput;
 
 struct PatchUniform {
-    // rgb: primary color, a: opacity
-    color: vec4<f32>,
-    // rgb: accent color, a: elapsed seconds
+    // xy: half extents in metres.
+    half: vec4<f32>,
+    // rgb: the region's glow colour, a: elapsed seconds.
     accent: vec4<f32>,
     // x: mode (0..3), y: trap state/progress (0 idle, 0..1 armed, 2 active, -1 cooldown),
     // z: aspect (half.x / half.y), w: phase seed
@@ -24,98 +24,172 @@ fn hash2(p: vec2<f32>) -> f32 {
     return fract(r.x * r.y);
 }
 
-fn vnoise(p: vec2<f32>) -> f32 {
-    let i = floor(p);
-    let f = fract(p);
-    let u = f * f * (3.0 - 2.0 * f);
-    return mix(
-        mix(hash2(i), hash2(i + vec2<f32>(1.0, 0.0)), u.x),
-        mix(hash2(i + vec2<f32>(0.0, 1.0)), hash2(i + vec2<f32>(1.0, 1.0)), u.x),
-        u.y,
-    );
+struct Cell {
+    id: vec2<f32>,
+    edge: f32,
+}
+
+// Irregular flat plates.
+fn plates(p: vec2<f32>) -> Cell {
+    let cell = floor(p);
+    var first = 8.0;
+    var second = 8.0;
+    var id = cell;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let c = cell + vec2<f32>(f32(x), f32(y));
+            let at = c + 0.15 + 0.7 * vec2<f32>(hash2(c), hash2(c + vec2<f32>(7.3, 2.9)));
+            let d = distance(p, at);
+            if d < first {
+                second = first;
+                first = d;
+                id = c;
+            } else if d < second {
+                second = d;
+            }
+        }
+    }
+    return Cell(id, second - first);
+}
+
+// A rectangle with its corners cut flat.
+fn cut_box(p: vec2<f32>, half: vec2<f32>, cut: f32) -> f32 {
+    let q = abs(p) - half;
+    return max(max(q.x, q.y), (q.x + q.y + cut) * 0.7071);
+}
+
+fn inside(d: f32) -> f32 {
+    let aa = max(fwidth(d), 0.01);
+    return 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+}
+
+fn ice(p: vec2<f32>, half: vec2<f32>, t: f32, seed: f32) -> vec4<f32> {
+    let plate = plates(p * 1.1 + seed);
+    let roll = hash2(plate.id);
+    var d = cut_box(p, half - 0.04, 0.6);
+    var col = mix(vec3<f32>(0.12, 0.40, 0.55), vec3<f32>(0.36, 0.68, 0.80), floor(roll * 3.0) * 0.5);
+    let seam = inside(plate.edge - 0.045);
+    col = mix(col, vec3<f32>(0.78, 0.94, 1.0), seam * 0.85);
+    // Plates light up as a slow sweep crosses them.
+    let sweep = step(0.93, fract((plate.id.x + plate.id.y) * 0.11 - t * 0.14 + roll * 0.08));
+    col += vec3<f32>(0.3, 0.42, 0.5) * sweep;
+    let rim = 1.0 - inside(d + 0.13);
+    col = mix(col, vec3<f32>(0.70, 0.90, 0.98), rim);
+    return vec4<f32>(col, inside(d) * 0.94);
+}
+
+fn tar(p: vec2<f32>, half: vec2<f32>, t: f32, seed: f32) -> vec4<f32> {
+    // The shore wanders in straight runs.
+    let turn = atan2(p.y / half.y, p.x / half.x) * 2.2 + seed;
+    let a = hash2(vec2<f32>(floor(turn), seed));
+    let b = hash2(vec2<f32>(floor(turn) + 1.0, seed));
+    let d = cut_box(p, half - 0.06, 0.8) + mix(a, b, fract(turn)) * 0.24;
+    var col = vec3<f32>(0.012, 0.006, 0.022);
+    if d > -0.22 {
+        col = vec3<f32>(0.11, 0.045, 0.17);
+    }
+    if d > -0.07 {
+        col = vec3<f32>(0.34, 0.17, 0.50);
+    }
+    let grid = p * 1.2;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let id = floor(grid) + vec2<f32>(f32(x), f32(y));
+            let at = id + vec2<f32>(hash2(id + seed), hash2(id + 3.1));
+            let age = fract(t * (0.2 + 0.2 * hash2(id + 9.0)) + hash2(id));
+            let radius = (0.05 + 0.2 * hash2(id + 5.0)) * min(age * 1.6, 1.0);
+            if d < -0.3 && age < 0.9 {
+                let off = grid - at;
+                col = mix(col, vec3<f32>(0.13, 0.055, 0.2), inside(length(off) - radius));
+                col = mix(col, vec3<f32>(0.55, 0.36, 0.75), inside(length(off + radius * 0.35) - radius * 0.3));
+            }
+        }
+    }
+    return vec4<f32>(col, inside(d) * 0.97);
+}
+
+fn boost(p: vec2<f32>, half: vec2<f32>, t: f32) -> vec4<f32> {
+    let d = cut_box(p, half - 0.02, 0.45);
+    var col = vec3<f32>(0.012, 0.045, 0.06);
+    // A flat frame with its two faces lit differently.
+    if d > -0.2 {
+        col = vec3<f32>(0.05, 0.20, 0.23);
+    }
+    if d > -0.09 {
+        col = vec3<f32>(0.10, 0.75, 0.70);
+    }
+    let along = p.y - abs(p.x) * 0.6;
+    let lane = along / 1.0 + t * 2.0;
+    let chevron = inside(abs(fract(lane) - 0.3) - 0.17) * inside(abs(p.x) - (half.x - 0.34))
+        * inside(abs(p.y) - (half.y - 0.3));
+    // One chevron in three burns brightest, so the run reads even when still.
+    let step_of = fract(floor(lane) / 3.0);
+    col = mix(col, vec3<f32>(0.16, 1.0, 0.9) * (0.5 + 2.0 * step(0.6, step_of)), chevron);
+    return vec4<f32>(col, inside(d) * 0.95);
+}
+
+fn spikes(p: vec2<f32>, half: vec2<f32>, t: f32, state: f32) -> vec4<f32> {
+    let d = cut_box(p, half - 0.02, 0.3);
+
+    var heat = vec3<f32>(0.0);
+    var bronze = vec3<f32>(0.20, 0.12, 0.045);
+    if state > 1.5 {
+        heat = vec3<f32>(3.4, 0.55, 0.16);
+        bronze = vec3<f32>(0.9, 0.42, 0.12);
+    } else if state > 0.0 {
+        let pulse = 0.55 + 0.45 * sin(t * (10.0 + state * 18.0));
+        heat = vec3<f32>(2.6, 0.28, 0.08) * state * pulse;
+        bronze = mix(bronze, vec3<f32>(0.75, 0.22, 0.08), state);
+    } else if state > -0.5 {
+        heat = vec3<f32>(0.14, 0.012, 0.01);
+    }
+    if state < -1.5 {
+        bronze = vec3<f32>(0.045, 0.048, 0.065);
+    }
+
+    var col = vec3<f32>(0.016, 0.012, 0.018);
+    // Frame of flat faces: the two towards the light are brighter.
+    if d > -0.24 {
+        let q = p / half;
+        let facing = select(select(1.5, 0.55, q.y > 0.0), select(1.15, 0.75, q.x > 0.0), abs(q.x) > abs(q.y));
+        let dash = step(0.5, fract((p.x + p.y) * 2.2));
+        col = bronze * facing * mix(0.65, 1.2, dash);
+    }
+
+    // One square socket under each spike.
+    let cell = half * 0.56;
+    var near = 10.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let off = abs(p - vec2<f32>(f32(x), f32(y)) * cell);
+            near = min(near, off.x + off.y);
+        }
+    }
+    col = mix(col, bronze, inside(near - 0.34));
+    col = mix(col, vec3<f32>(0.004) + heat, inside(near - 0.22));
+    return vec4<f32>(col, inside(d) * 0.97);
 }
 
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
-    let uv = in.uv;
-    let p = uv * 2.0 - 1.0;
+    let half = gp.half.xy;
+    let p = (in.uv * 2.0 - 1.0) * half;
     let t = gp.accent.w;
-    let mode = i32(round(gp.params.x));
-    let state = gp.params.y;
-    let aspect = max(gp.params.z, 0.25);
     let seed = gp.params.w;
+    let mode = i32(round(gp.params.x));
 
-    // Rounded rectangle mask so every patch blends into stone with a crisp carved rim.
-    let q = abs(p) - vec2<f32>(0.88, 0.88);
-    let sdf = length(max(q, vec2<f32>(0.0))) + min(max(q.x, q.y), 0.0) - 0.10;
-    let mask = 1.0 - smoothstep(-0.02, 0.04, sdf);
-    if mask < 0.01 {
+    var out: vec4<f32>;
+    if mode == 0 {
+        out = ice(p, half, t, seed);
+    } else if mode == 1 {
+        out = tar(p, half, t, seed);
+    } else if mode == 2 {
+        out = boost(p, half, t);
+    } else {
+        out = spikes(p, half, t, gp.params.y);
+    }
+    if out.a < 0.01 {
         discard;
     }
-    let rim = smoothstep(-0.14, -0.02, sdf) * mask;
-
-    var col = gp.color.rgb;
-    var alpha = mask * gp.color.a;
-
-    if mode == 0 {
-        // Ice: glacial cyan crystalline slab with diagonal specular sweep & crack veins.
-        let wp = vec2<f32>(p.x * aspect, p.y) * 2.2 + seed;
-        let n1 = vnoise(wp * 1.4);
-        let n2 = vnoise(wp * 3.1 - vec2<f32>(2.3, 1.1));
-        let crack = smoothstep(0.47, 0.50, abs(n1 - 0.5) * 2.0 + n2 * 0.22);
-        let sweep = pow(max(0.0, 1.0 - abs(fract((p.x + p.y) * 0.45 - t * 0.12) - 0.5) * 6.0), 2.0);
-        let body = mix(vec3<f32>(0.50, 0.82, 0.94), vec3<f32>(0.86, 0.97, 1.0), n2 * 0.55 + crack * 0.28);
-        col = body + vec3<f32>(0.55, 0.82, 1.0) * sweep * 0.45 + vec3<f32>(0.90, 0.98, 1.0) * rim * 0.55;
-        alpha = mask * (0.76 + rim * 0.20);
-    } else if mode == 1 {
-        // Tar: viscous amber-umber bog with slow undulating oil-slick iridescence & bubbles.
-        let wp = vec2<f32>(p.x * aspect, p.y) * 1.9 + seed;
-        let swirl = vnoise(wp + vec2<f32>(sin(t * 0.35 + wp.y), cos(t * 0.28 + wp.x)) * 0.35);
-        let bubbles = smoothstep(0.76, 0.86, vnoise(wp * 3.6 + vec2<f32>(0.0, t * 0.4)));
-        let sheen = sin(swirl * 10.0 + t * 0.6) * 0.5 + 0.5;
-        let base = mix(vec3<f32>(0.08, 0.06, 0.07), vec3<f32>(0.24, 0.15, 0.11), swirl);
-        let oil = mix(vec3<f32>(0.36, 0.22, 0.12), vec3<f32>(0.18, 0.24, 0.28), sheen);
-        col = mix(base, oil, 0.38) + vec3<f32>(0.88, 0.62, 0.28) * bubbles * 0.42;
-        alpha = mask * (0.86 + rim * 0.10);
-    } else if mode == 2 {
-        // Boost: scrolling turquoise & brass chevron runway pointing along local -Y (uv -y).
-        let lane = fract(uv.y * 4.5 + t * 2.4);
-        let chev = abs(p.x) * 0.68;
-        let stripe = smoothstep(0.18, 0.05, abs(fract(lane - chev) - 0.5));
-        let rail = smoothstep(0.74, 0.88, abs(p.x));
-        let bg = vec3<f32>(0.08, 0.28, 0.32);
-        let glow = vec3<f32>(0.26, 1.35, 1.25);
-        let brass = vec3<f32>(0.95, 0.78, 0.38);
-        col = mix(bg, glow, stripe * 0.92) + brass * rail * 0.72;
-        alpha = mask * (0.58 + stripe * 0.36 + rail * 0.25);
-    } else {
-        // Spike trap: recessed bronze grate grid; pulses warm amber -> fiery crimson when Armed/Active.
-        let gx = abs(fract(p.x * 2.5 + 0.5) - 0.5);
-        let gy = abs(fract(p.y * 2.5 + 0.5) - 0.5);
-        let bar = smoothstep(0.12, 0.04, min(gx, gy));
-        let hole = 1.0 - smoothstep(0.24, 0.34, length(vec2<f32>(gx, gy)));
-        var core = vec3<f32>(0.10, 0.08, 0.09);
-        var frame = vec3<f32>(0.42, 0.34, 0.24);
-        if state > 1.5 {
-            // Active eruption flash!
-            core = vec3<f32>(1.9, 0.42, 0.22);
-            frame = vec3<f32>(1.4, 0.88, 0.35);
-        } else if state > 0.0 {
-            // Armed telegraph pulse climbing quickly.
-            let pulse = 0.55 + 0.45 * sin(t * (10.0 + state * 18.0));
-            core = mix(vec3<f32>(0.55, 0.20, 0.12), vec3<f32>(1.65, 0.45, 0.18), state * pulse);
-            frame = mix(frame, vec3<f32>(1.1, 0.52, 0.24), state * 0.75);
-        } else if state < -1.5 {
-            // Disabled after room clear: dark cooled shutter grate, completely safe.
-            core = vec3<f32>(0.06, 0.07, 0.09);
-            frame = vec3<f32>(0.18, 0.20, 0.24);
-        } else if state < -0.5 {
-            // Cooldown muted slate.
-            frame = vec3<f32>(0.24, 0.24, 0.28);
-        }
-        col = mix(vec3<f32>(0.18, 0.15, 0.14), core, hole) + frame * (bar * 0.65 + rim * 0.85);
-        alpha = mask * 0.90;
-    }
-
-    return vec4<f32>(col, alpha);
+    return out;
 }

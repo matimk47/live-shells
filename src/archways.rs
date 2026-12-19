@@ -130,7 +130,13 @@ fn rebuild(
         let runner_mesh = meshes.add(Cuboid::new(3.1, 0.04, 2.35));
         let chevron_mesh = meshes.add(Cuboid::new(1.55, 0.05, 0.24));
         let orb_mesh = meshes.add(Sphere::new(0.46).mesh().ico(0).unwrap());
-        let halo_mesh = meshes.add(Torus::new(0.56, 0.62).mesh().build());
+        let halo_mesh = meshes.add(
+            Torus::new(0.56, 0.62)
+                .mesh()
+                .major_resolution(8)
+                .minor_resolution(4)
+                .build(),
+        );
 
         for (i, arch) in session.run.archways.iter().enumerate() {
             let phase = i as f32 * 1.7;

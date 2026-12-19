@@ -13,9 +13,10 @@ use crate::entities::rock;
 use crate::session::Session;
 use crate::shading::{EditionKind, EditionMat, Surface, make_edition_mat};
 use crate::style::{Style, Tints};
+use crate::vfx::Glows;
 
 /// Visual size is a little generous for reading from a couch.
-const VISUAL_RADIUS: f32 = tune::RADIUS * 1.15;
+const VISUAL_RADIUS: f32 = tune::RADIUS;
 const HOVER: f32 = 0.6;
 const ORBIT_RADIUS: f32 = 1.15;
 const ORBIT_RATE: f32 = 1.8;
@@ -112,7 +113,11 @@ fn match_clip(
             base_intensity,
             index as f32 * 0.28,
         ));
-        let ball = Mesh::from(Sphere::new(VISUAL_RADIUS));
+        // Few enough faces that each one reads as a cut.
+        let ball = Sphere::new(VISUAL_RADIUS)
+            .mesh()
+            .ico(1)
+            .expect("one subdivision is well within limits");
         let core = match behavior {
             "heavy_slug" => rock(VISUAL_RADIUS, 7),
             // A cut gem.
@@ -201,6 +206,7 @@ fn animate(
     mut views: Query<(&mut ShellView, &mut Transform), Without<ContactShadow>>,
     mut shadows: Query<(&ContactShadow, &mut Transform), Without<ShellView>>,
     mut lights: Query<&mut PointLight>,
+    mut glows: ResMut<Glows>,
 ) {
     let game = &session.game;
     let alpha = fixed.overstep_fraction();
@@ -227,7 +233,7 @@ fn animate(
                         * ORBIT_RADIUS
                 };
                 scale = if shell.state == ShellState::Caught {
-                    1.7
+                    1.35
                 } else if is_next {
                     1.0
                 } else {
@@ -251,6 +257,19 @@ fn animate(
         transform.scale = Vec3::splat(scale * view.size);
         placed[view.index] = position;
 
+        let (tint, strength) = if shell.supercharged || shell.overdrive || shell.heat > 0.0 {
+            (LinearRgba::from(Color::srgb(1.0, 0.72, 0.22)), 1.5)
+        } else if matches!(shell.state, ShellState::Recalling) {
+            (LinearRgba::from(Color::srgb(1.0, 0.45, 0.22)), 1.3)
+        } else if shell.is_out() || is_next {
+            (LinearRgba::from(view.base_color), 1.0)
+        } else {
+            (LinearRgba::from(view.base_color), 0.5)
+        };
+        let reach = scale * view.size;
+        glows.air(transform.translation, 1.15 * reach, tint, 0.5 * strength);
+        glows.floor(position, 2.0 * reach, tint, 0.14 * strength);
+
         if let Some(mut mat) = editions.get_mut(&view.edition) {
             if shell.supercharged || shell.overdrive || shell.heat > 0.0 {
                 // Supercharged shells blaze golden Polychrome iridescent!
@@ -263,7 +282,7 @@ fn animate(
                 mat.extension.data.params.y = 1.55;
             } else {
                 mat.base.emissive =
-                    LinearRgba::from(mat.base.base_color) * if is_next { 1.35 } else { 0.8 };
+                    LinearRgba::from(mat.base.base_color) * if is_next { 0.9 } else { 0.5 };
                 mat.extension.data.params.x = view.base_kind.index();
                 mat.extension.data.params.y = if is_next {
                     view.base_intensity * 1.4

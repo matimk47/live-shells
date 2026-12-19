@@ -1,0 +1,113 @@
+//! Soft light around the things that matter in play: shells, shots, the player and foes. Whatever
+//! wants to shine pushes a glow each frame, and they are all drawn together as one additive mesh.
+
+use bevy::light::NotShadowCaster;
+use bevy::prelude::*;
+
+use crate::mesh::Brush;
+use crate::style::Style;
+
+const SIDES: u32 = 14;
+/// Radius and strength of each ring, from the middle out.
+const FALLOFF: [(f32, f32); 4] = [(0.0, 1.0), (0.3, 0.45), (0.62, 0.13), (1.0, 0.0)];
+/// Height of the pools cast on the floor, clear of the paving and the ground patches.
+const FLOOR_Y: f32 = 0.05;
+
+struct Glow {
+    at: Vec3,
+    radius: f32,
+    color: LinearRgba,
+    flat: bool,
+}
+
+/// This frame's glows. Emptied once they have been drawn.
+#[derive(Resource, Default)]
+pub struct Glows(Vec<Glow>);
+
+impl Glows {
+    /// A glow hanging in the air, turned to the camera.
+    pub fn air(&mut self, at: Vec3, radius: f32, color: LinearRgba, strength: f32) {
+        self.0.push(Glow {
+            at,
+            radius,
+            color: color.with_alpha(strength),
+            flat: false,
+        });
+    }
+
+    /// A pool of light lying on the floor.
+    pub fn floor(&mut self, at: Vec2, radius: f32, color: LinearRgba, strength: f32) {
+        self.0.push(Glow {
+            at: Vec3::new(at.x, FLOOR_Y, at.y),
+            radius,
+            color: color.with_alpha(strength),
+            flat: true,
+        });
+    }
+}
+
+#[derive(Resource)]
+struct GlowMesh(Handle<Mesh>);
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Glows>()
+        .add_systems(Startup, setup)
+        .add_systems(PostUpdate, draw);
+}
+
+fn setup(mut commands: Commands, style: Res<Style>, mut meshes: ResMut<Assets<Mesh>>) {
+    let mesh = meshes.add(Brush::default().mesh());
+    commands.spawn((
+        Mesh3d(mesh.clone()),
+        MeshMaterial3d(style.glow.clone()),
+        bevy::camera::visibility::NoFrustumCulling,
+        NotShadowCaster,
+    ));
+    commands.insert_resource(GlowMesh(mesh));
+}
+
+fn draw(
+    camera: Single<&Transform, With<Camera3d>>,
+    target: Res<GlowMesh>,
+    mut glows: ResMut<Glows>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut brush: Local<Brush>,
+) {
+    let facing = [camera.right().as_vec3(), camera.up().as_vec3()];
+    let toward = camera.back().as_vec3();
+    brush.clear();
+    for glow in glows.0.drain(..) {
+        let ([right, up], centre) = if glow.flat {
+            ([Vec3::X, Vec3::Z], glow.at)
+        } else {
+            // Pulled towards the eye, so the light lies over the thing that casts it.
+            (facing, glow.at + toward * 0.45)
+        };
+        let point = |ring: usize, side: u32| {
+            let angle = side as f32 / SIDES as f32 * std::f32::consts::TAU;
+            centre + (right * angle.cos() + up * angle.sin()) * glow.radius * FALLOFF[ring].0
+        };
+        let tint = |ring: usize| glow.color.with_alpha(glow.color.alpha * FALLOFF[ring].1);
+        for side in 0..SIDES {
+            brush.triangle(
+                [centre, point(1, side), point(1, side + 1)],
+                [tint(0), tint(1), tint(1)],
+            );
+            for ring in 1..FALLOFF.len() - 1 {
+                let out = ring + 1;
+                brush.quad(
+                    [
+                        point(ring, side),
+                        point(out, side),
+                        point(out, side + 1),
+                        point(ring, side + 1),
+                    ],
+                    [tint(ring), tint(out), tint(out), tint(ring)],
+                );
+            }
+        }
+    }
+    if let Some(mut mesh) = meshes.get_mut(&target.0) {
+        brush.write(&mut mesh);
+    }
+}

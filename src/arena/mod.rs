@@ -1,8 +1,6 @@
-//! Architectural sunlit courtyard: floor, deeply detailed monolith plinth with buttresses,
-//! ledges and hanging vines, tall carved ruin colonnades with hanging banners and bronze
-//! lanterns, free-standing fluted pillars, urns, stepping stones, and distant stepped aqueduct
-//! ruins emerging from horizon mist. Every upright collision face sits exactly where the sim
-//! collides.
+//! Ruined courtyard: floor, deep plinth with buttresses and vines, carved colonnades with
+//! banners and lanterns, built stone walls, ground traps, and ruined islands floating in the drop
+//! around it all. Every upright collision face sits exactly where the sim collides.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
@@ -16,13 +14,14 @@ use sim::content::{PatchKind, WallKind};
 
 use crate::GameContent;
 use crate::entities::rock;
-use crate::mesh::{block, scatter};
+use crate::mesh::{Brush, block, scatter};
 use crate::session::Session;
 use crate::shading::{
-    EditionKind, EditionMat, Floor, PONDS, PatchMat, PatchUniform, StoneMat, Surface,
+    EditionKind, EditionMat, Floor, PONDS, POSTS, PatchMat, PatchUniform, StoneMat, Surface,
     make_edition_mat,
 };
 use crate::style::Style;
+use crate::vfx::Glows;
 
 pub const WALL_HEIGHT: f32 = 1.45;
 /// Walls on the viewer's side stay low so they do not hide shells behind them.
@@ -62,12 +61,29 @@ struct ArenaLight {
 #[derive(Component)]
 struct Sun;
 
+/// An island riding slowly up and down in the drop.
+#[derive(Component)]
+struct Drift {
+    height: f32,
+    phase: f32,
+}
+
+/// A soft light from the viewer's side, so the faces turned to the camera are not left black.
+#[derive(Component)]
+struct Fill;
+
 pub fn plugin(app: &mut App) {
     app.insert_resource(DirectionalLightShadowMap { size: 2048 })
         .add_systems(Startup, spawn_sun)
         .add_systems(
             Update,
-            (rebuild, aim_sun, update_arena_lights, animate_patches),
+            (
+                rebuild,
+                aim_sun,
+                update_arena_lights,
+                animate_patches,
+                drift_islands,
+            ),
         );
 }
 
@@ -88,6 +104,14 @@ fn spawn_sun(mut commands: Commands) {
         }
         .build(),
     ));
+    commands.spawn((
+        Fill,
+        DirectionalLight {
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_rotation(Quat::from_euler(EulerRot::YXZ, 0.45, -0.42, 0.0)),
+    ));
 }
 
 fn aim_sun(
@@ -95,7 +119,15 @@ fn aim_sun(
     content: Res<GameContent>,
     day_cycle: Res<crate::style::DayCycle>,
     sun: Single<(&mut Transform, &mut DirectionalLight), With<Sun>>,
+    mut fill: Single<&mut DirectionalLight, (With<Fill>, Without<Sun>)>,
 ) {
+    fill.color = Color::from(
+        day_cycle
+            .ambient_color
+            .mix(&day_cycle.sun_color, 0.35 * day_cycle.daylight),
+    );
+    fill.illuminance = day_cycle.sun_illuminance * 0.3 + 500.0;
+
     let (mut transform, mut light) = sun.into_inner();
     let base_az = content
         .0
@@ -183,16 +215,6 @@ impl Builder<'_, '_, '_> {
         self.stone_block_at(footprint, 0.0, height, bevel, side, crown);
     }
 
-    fn add_no_shadow(&mut self, mesh: Mesh, material: &Handle<Surface>, transform: Transform) {
-        self.commands.spawn((
-            ArenaPart,
-            Mesh3d(self.meshes.add(mesh)),
-            MeshMaterial3d(material.clone()),
-            transform,
-            NotShadowCaster,
-        ));
-    }
-
     fn block_at(
         &mut self,
         footprint: &[Vec2],
@@ -229,6 +251,146 @@ impl Builder<'_, '_, '_> {
                 .with_rotation(turn)
                 .with_scale(Vec3::new(1.05, squash, 0.88)),
         );
+    }
+
+    /// One floating island with whatever survives on top of it.
+    fn island(&mut self, at: Vec3, radius: f32, seed: u32, style: &Style) {
+        let (rock_mesh, crown) = island(radius, radius * 1.9 + 1.2, seed);
+        let mut parts: Vec<(Mesh, Handle<Surface>, Transform)> = vec![
+            (rock_mesh, style.wall.clone(), Transform::default()),
+            (crown, style.grass.clone(), Transform::default()),
+        ];
+        let spot = |roll: u32, reach: f32| {
+            let p = Vec2::from_angle(scatter(roll) * TAU) * radius * reach * scatter(roll + 1);
+            Vec3::new(p.x, 0.0, p.y)
+        };
+        for i in 0..4 {
+            let roll = seed + 200 + i * 5;
+            let size = radius * (0.1 + scatter(roll + 2) * 0.16);
+            parts.push((
+                rock(size, roll),
+                style.pale.clone(),
+                Transform::from_translation(spot(roll, 0.7) + Vec3::Y * size * 0.3),
+            ));
+        }
+        // Round shrubs, clustered towards one side.
+        for i in 0..5 {
+            let roll = seed + 400 + i * 5;
+            let size = (radius * (0.14 + scatter(roll + 2) * 0.16)).min(0.8);
+            let mut at = spot(roll, 0.55) + spot(seed + 450, 0.35);
+            at.y = size * 0.55;
+            parts.push((
+                rock(size, roll),
+                style.grass.clone(),
+                Transform::from_translation(at).with_scale(Vec3::new(1.0, 0.8, 1.0)),
+            ));
+        }
+        let fate = scatter(seed + 9);
+        if fate < 0.34 {
+            // Crystals that light the drop.
+            for i in 0..4 {
+                let roll = seed + 300 + i * 5;
+                let size = 0.22 + scatter(roll + 2) * 0.24;
+                let lean = Quat::from_rotation_z((scatter(roll + 3) - 0.5) * 0.7)
+                    * Quat::from_rotation_x((scatter(roll + 4) - 0.5) * 0.7);
+                parts.push((
+                    faceted(
+                        Sphere::new(size)
+                            .mesh()
+                            .ico(0)
+                            .expect("no subdivision is always valid"),
+                    ),
+                    style.fissure.clone(),
+                    Transform::from_translation(spot(roll, 0.35) + Vec3::Y * size * 1.4)
+                        .with_rotation(lean)
+                        .with_scale(Vec3::new(0.45, 2.2, 0.45)),
+                ));
+            }
+        } else if fate < 0.62 && radius > 1.8 {
+            // A broken arch.
+            let turn = Quat::from_rotation_y(scatter(seed + 13) * PI);
+            let half = turn * Vec3::X * radius * 0.45;
+            let tall = 1.2 + scatter(seed + 15) * 1.8;
+            for (side, height) in [(-1.0, tall), (1.0, tall * (0.5 + scatter(seed + 17) * 0.5))] {
+                parts.push((
+                    Cuboid::new(0.55, height, 0.55).into(),
+                    style.wall.clone(),
+                    Transform::from_translation(half * side + Vec3::Y * height * 0.5)
+                        .with_rotation(turn),
+                ));
+                parts.push((
+                    Cuboid::new(0.72, 0.18, 0.72).into(),
+                    style.wall_top.clone(),
+                    Transform::from_translation(half * side + Vec3::Y * height).with_rotation(turn),
+                ));
+            }
+            parts.push((
+                Cuboid::new(radius * 0.7, 0.28, 0.5).into(),
+                style.wall_top.clone(),
+                Transform::from_translation(-half * 0.35 + Vec3::Y * (tall + 0.2))
+                    .with_rotation(turn * Quat::from_rotation_z(-0.07)),
+            ));
+        }
+        let root = self
+            .commands
+            .spawn((
+                ArenaPart,
+                Drift {
+                    height: at.y,
+                    phase: scatter(seed + 21) * TAU,
+                },
+                Transform::from_translation(at),
+                Visibility::default(),
+            ))
+            .id();
+        for (mesh, material, transform) in parts {
+            let child = self
+                .commands
+                .spawn((
+                    Mesh3d(self.meshes.add(mesh)),
+                    MeshMaterial3d(material),
+                    transform,
+                    NotShadowCaster,
+                ))
+                .id();
+            self.commands.entity(root).add_child(child);
+        }
+    }
+
+    /// A loose chunk of rock drifting on its own.
+    fn boulder(&mut self, at: Vec3, radius: f32, seed: u32, style: &Style) {
+        let turn = Quat::from_euler(
+            EulerRot::YXZ,
+            scatter(seed + 1) * TAU,
+            scatter(seed + 2) - 0.5,
+            scatter(seed + 3) - 0.5,
+        );
+        self.commands.spawn((
+            ArenaPart,
+            Drift {
+                height: at.y,
+                phase: scatter(seed + 4) * TAU,
+            },
+            Mesh3d(self.meshes.add(rock(radius, seed))),
+            MeshMaterial3d(style.wall.clone()),
+            Transform::from_translation(at).with_rotation(turn),
+            NotShadowCaster,
+        ));
+    }
+
+    /// A soft cushion of moss and a few pebbles resting on a stone top.
+    fn moss(&mut self, at: Vec3, size: f32, seed: u32, style: &Style) {
+        for i in 0..3u32 {
+            let roll = seed + i * 7;
+            let off = Vec2::from_angle(scatter(roll) * TAU) * size * 0.7 * scatter(roll + 1);
+            let radius = size * (0.45 + scatter(roll + 2) * 0.55);
+            self.add(
+                rock(radius, roll),
+                &style.grass,
+                Transform::from_translation(at + Vec3::new(off.x, 0.0, off.y))
+                    .with_scale(Vec3::new(1.0, 0.24, 0.8)),
+            );
+        }
     }
 
     /// A carved stepped sanctuary brazier with a dynamic ember core and time-of-day PointLight.
@@ -489,138 +651,6 @@ impl Builder<'_, '_, '_> {
             Transform::from_translation(Vec3::new(at.x, -7.4, at.y)).with_rotation(turn),
         );
     }
-
-    /// A stepped ruin aqueduct / paired monolith arch rising out of the distant canyon haze.
-    fn distant_arch(
-        &mut self,
-        center: Vec2,
-        yaw: f32,
-        span: f32,
-        top_y: f32,
-        style: &Style,
-        with_lower_tier: bool,
-    ) {
-        let turn = Quat::from_rotation_y(yaw);
-        let right = Vec2::from_angle(-yaw);
-        let h = top_y + PLINTH_DEPTH + 10.0;
-        for side in [-1.0, 1.0] {
-            let p = center + right * (side * span * 0.5);
-            self.add_no_shadow(
-                Cuboid::new(2.2, h, 2.2).into(),
-                &style.cliff,
-                Transform::from_xyz(p.x, top_y - h * 0.5, p.y).with_rotation(turn),
-            );
-            self.add_no_shadow(
-                Cuboid::new(2.45, 0.42, 2.45).into(),
-                &style.wall_top,
-                Transform::from_xyz(p.x, top_y + 0.21, p.y).with_rotation(turn),
-            );
-        }
-        self.add_no_shadow(
-            Cuboid::new(span + 2.8, 1.05, 2.0).into(),
-            &style.wall_alt,
-            Transform::from_xyz(center.x, top_y - 0.52, center.y).with_rotation(turn),
-        );
-        self.add_no_shadow(
-            Cuboid::new(span + 3.1, 0.28, 2.3).into(),
-            &style.wall_top,
-            Transform::from_xyz(center.x, top_y + 0.14, center.y).with_rotation(turn),
-        );
-        if with_lower_tier {
-            self.add_no_shadow(
-                Cuboid::new(span + 1.8, 0.72, 1.65).into(),
-                &style.cliff,
-                Transform::from_xyz(center.x, top_y - 6.2, center.y).with_rotation(turn),
-            );
-        }
-    }
-
-    /// A slender stone causeway bridge with side parapets stretching outward from the courtyard
-    /// into the surrounding cloud sea and canyon walls.
-    fn causeway(&mut self, from: Vec2, dir: Vec2, length: f32, y: f32, style: &Style) {
-        let mid = from + dir * (length * 0.5);
-        let yaw = -dir.to_angle();
-        let turn = Quat::from_rotation_y(yaw);
-        let side = dir.perp();
-        self.add_no_shadow(
-            Cuboid::new(length, 1.2, 4.4).into(),
-            &style.wall_alt,
-            Transform::from_xyz(mid.x, y - 0.6, mid.y).with_rotation(turn),
-        );
-        self.add_no_shadow(
-            Cuboid::new(length, 0.16, 4.6).into(),
-            &style.wall_top,
-            Transform::from_xyz(mid.x, y + 0.08, mid.y).with_rotation(turn),
-        );
-        // Parapet curb walls and brass center runner stripe.
-        self.add_no_shadow(
-            Cuboid::new(length, 0.18, 0.24).into(),
-            &style.brass,
-            Transform::from_xyz(mid.x, y + 0.09, mid.y).with_rotation(turn),
-        );
-        for s in [-1.0, 1.0] {
-            let p = mid + side * (s * 2.05);
-            self.add_no_shadow(
-                Cuboid::new(length, 0.65, 0.42).into(),
-                &style.wall,
-                Transform::from_xyz(p.x, y + 0.40, p.y).with_rotation(turn),
-            );
-        }
-        // Support piers descending through the cloud bank.
-        for t in [0.35, 0.72] {
-            let pier = from + dir * (length * t);
-            let h = PLINTH_DEPTH + y;
-            self.add_no_shadow(
-                Cuboid::new(1.4, h, 3.4).into(),
-                &style.cliff,
-                Transform::from_xyz(pier.x, y - h * 0.5, pier.y).with_rotation(turn),
-            );
-        }
-    }
-
-    /// A massive enclosing canyon wall segment wrapping around the outer amphitheatre perimeter.
-    fn canyon_wall(
-        &mut self,
-        center: Vec2,
-        yaw: f32,
-        width: f32,
-        top_y: f32,
-        depth: f32,
-        style: &Style,
-        lit_windows: bool,
-    ) {
-        let turn = Quat::from_rotation_y(yaw);
-        let h = top_y + PLINTH_DEPTH + 10.0;
-        self.add_no_shadow(
-            Cuboid::new(width, h, depth).into(),
-            &style.cliff,
-            Transform::from_xyz(center.x, top_y - h * 0.5, center.y).with_rotation(turn),
-        );
-        // Sunlit top mesa rim.
-        self.add_no_shadow(
-            Cuboid::new(width * 1.02, 0.65, depth * 1.06).into(),
-            &style.wall_top,
-            Transform::from_xyz(center.x, top_y + 0.32, center.y).with_rotation(turn),
-        );
-        // Horizontal stone strata terrace band.
-        self.add_no_shadow(
-            Cuboid::new(width * 1.03, 1.35, depth * 1.12).into(),
-            &style.wall_alt,
-            Transform::from_xyz(center.x, top_y - 4.8, center.y).with_rotation(turn),
-        );
-        if lit_windows {
-            // Subtle warm amber sanctuary beacon slits nestled far into the cliff face.
-            let right = Vec2::from_angle(-yaw);
-            for offset in [-0.28, 0.0, 0.28] {
-                let p = center + right * (width * offset);
-                self.add_no_shadow(
-                    Cuboid::new(0.45, 1.25, depth * 1.04).into(),
-                    &style.gold,
-                    Transform::from_xyz(p.x, top_y - 2.6, p.y).with_rotation(turn),
-                );
-            }
-        }
-    }
 }
 
 /// The direction out of the clearing across the edge from `a` to `b`.
@@ -634,7 +664,7 @@ fn outward(arena: &Arena, a: Vec2, b: Vec2) -> Vec2 {
 }
 
 /// Clean ashlar rim walls, carved plinth buttresses and moldings, tall colonnades with hanging
-/// banners and glowing braziers, urns, vines and distant aqueduct ruins.
+/// banners and glowing braziers, urns, vines and the islands beyond.
 fn rim(build: &mut Builder, arena: &Arena, style: &Style) {
     let points = &arena.boundary;
     let count = points.len();
@@ -907,95 +937,106 @@ fn rim(build: &mut Builder, arena: &Arena, style: &Style) {
         }
     }
 
-    // Distant multi-tiered aqueducts, causeway bridges and enclosing canyon amphitheatre walls.
-    let center = arena.center();
-    let max_r = arena
-        .boundary
-        .iter()
-        .map(|p| p.distance(center))
-        .fold(14.0, f32::max);
+    islands(build, arena, style);
+}
 
-    // Causeway bridges radiating outward from the courtyard into the surrounding cloud sea.
-    for (angle, length, y) in [
-        (-PI * 0.5, 22.0, -0.4),
-        (-PI, 20.0, -1.6),
-        (0.0, 20.0, -1.6),
-        (PI * 0.76, 16.0, -3.4),
-        (PI * 0.24, 16.0, -3.4),
-    ] {
-        let dir = Vec2::from_angle(angle);
-        let start = center + dir * (max_r - 2.0);
-        build.causeway(start, dir, length, y, style);
-    }
+/// Distance from `p` to the nearest edge of the clearing.
+fn clearance(arena: &Arena, p: Vec2) -> f32 {
+    let points = &arena.boundary;
+    (0..points.len())
+        .map(|i| {
+            let (a, b) = (points[i], points[(i + 1) % points.len()]);
+            let t = ((p - a).dot(b - a) / (b - a).length_squared().max(1e-4)).clamp(0.0, 1.0);
+            p.distance(a.lerp(b, t))
+        })
+        .fold(f32::MAX, f32::min)
+}
 
-    for (angle, dist, span, top_y, tiered) in [
-        (-PI * 0.5, max_r + 12.5, 9.5, 4.2, true),
-        (-PI * 0.82, max_r + 13.0, 7.2, 2.4, false),
-        (-PI * 0.18, max_r + 13.5, 7.8, 3.0, true),
-    ] {
-        let pos = center + Vec2::from_angle(angle) * dist;
-        build.distant_arch(pos, -(angle + FRAC_PI_2), span, top_y, style, tiered);
-    }
-
-    // Sweeping ring of stepped outer canyon citadel walls enclosing the left, back and right
-    // horizons (with a lower shelf in the foreground so sightlines stay wide open).
-    const WALL_SEGMENTS: u32 = 16;
-    for k in 0..WALL_SEGMENTS {
-        let angle = k as f32 / WALL_SEGMENTS as f32 * TAU;
-        let front = angle.sin() > 0.55;
-        let dist = max_r
-            + if front {
-                26.0
-            } else {
-                22.0 + scatter(k * 19 + 3) * 11.0
-            };
-        let at = center + Vec2::from_angle(angle) * dist;
-        let width = 18.0 + scatter(k * 23 + 5) * 8.0;
-        let top_y = if front {
-            -11.5 - scatter(k * 29) * 3.0
-        } else {
-            1.5 + scatter(k * 31 + 7) * 9.5
-        };
-        let depth = 7.5 + scatter(k * 37) * 4.5;
-        let yaw = -(angle + FRAC_PI_2);
-        let lit = !front && k % 3 == 0;
-        build.canyon_wall(at, yaw, width, top_y, depth, style, lit);
-    }
-
-    for k in 0..14u32 {
-        let angle = k as f32 / 14.0 * TAU + scatter(k * 13 + 7) * 0.26;
-        if angle.sin() > 0.45 {
-            continue;
+/// A rough lump of rock, flat on top and tapering to a point. Returns the rock, then its crown.
+fn island(radius: f32, depth: f32, seed: u32) -> (Mesh, Mesh) {
+    const SIDES: u32 = 9;
+    let ring = |level: u32, y: f32, scale: f32| {
+        (0..SIDES)
+            .map(|i| {
+                let roll = seed + level * 101 + i * 7;
+                let angle = (i as f32 + (scatter(roll) - 0.5) * 0.6) / SIDES as f32 * TAU;
+                let r = radius * scale * (0.78 + scatter(roll + 1) * 0.44);
+                let lift = if level == 0 {
+                    0.0
+                } else {
+                    scatter(roll + 2) - 0.5
+                };
+                Vec3::new(angle.cos() * r, y + lift * depth * 0.12, angle.sin() * r)
+            })
+            .collect::<Vec<_>>()
+    };
+    let rings = [
+        ring(0, 0.0, 1.0),
+        ring(1, -depth * 0.2, 0.9),
+        ring(2, -depth * 0.55, 0.52),
+    ];
+    let tip = Vec3::new(
+        (scatter(seed + 3) - 0.5) * radius * 0.5,
+        -depth,
+        (scatter(seed + 4) - 0.5) * radius * 0.5,
+    );
+    let (mut rock, mut crown) = (Vec::new(), Vec::new());
+    for i in 0..SIDES as usize {
+        let j = (i + 1) % SIDES as usize;
+        for pair in rings.windows(2) {
+            let (upper, lower) = (&pair[0], &pair[1]);
+            rock.extend([upper[i], upper[j], lower[j], upper[i], lower[j], lower[i]]);
         }
-        let dist = max_r + 9.0 + scatter(k * 29 + 3) * 12.0;
-        let at = center + Vec2::from_angle(angle) * dist;
-        let w = 2.4 + scatter(k * 17 + 1) * 3.2;
-        let d = 2.2 + scatter(k * 31 + 9) * 3.0;
-        let top_y = -1.8 + scatter(k * 37 + 2) * 8.5;
-        let h = top_y + PLINTH_DEPTH + 10.0;
-        let yaw = scatter(k * 41) * 0.28;
-        build.add_no_shadow(
-            Cuboid::new(w, h, d).into(),
-            if k % 2 == 0 {
-                &style.cliff
-            } else {
-                &style.wall_alt
-            },
-            Transform::from_xyz(at.x, top_y - h * 0.5, at.y)
-                .with_rotation(Quat::from_rotation_y(yaw)),
-        );
-        build.add_no_shadow(
-            Cuboid::new(w * 1.08, 0.36, d * 1.08).into(),
-            &style.wall_top,
-            Transform::from_xyz(at.x, top_y + 0.18, at.y).with_rotation(Quat::from_rotation_y(yaw)),
-        );
-        if k % 4 == 0 {
-            build.add_no_shadow(
-                Cuboid::new(w * 0.22, 1.4, d * 1.03).into(),
-                &style.brass,
-                Transform::from_xyz(at.x, top_y - 1.6, at.y)
-                    .with_rotation(Quat::from_rotation_y(yaw)),
-            );
+        rock.extend([rings[2][i], rings[2][j], tip]);
+        crown.extend([Vec3::Y * 0.18, rings[0][j], rings[0][i]]);
+    }
+    let mesh = |points: Vec<Vec3>| {
+        Mesh::new(
+            PrimitiveTopology::TriangleList,
+            RenderAssetUsages::default(),
+        )
+        .with_inserted_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            points.iter().map(|p| p.to_array()).collect::<Vec<_>>(),
+        )
+        .with_computed_flat_normals()
+    };
+    (mesh(rock), mesh(crown))
+}
+
+/// Ruined islands hanging in the drop all round the clearing.
+fn islands(build: &mut Builder, arena: &Arena, style: &Style) {
+    const SPACING: f32 = 6.5;
+    let points = &arena.boundary;
+    let mut seed = 4000;
+    for i in 0..points.len() {
+        let (a, b) = (points[i], points[(i + 1) % points.len()]);
+        let out = outward(arena, a, b);
+        let count = (a.distance(b) / SPACING).ceil().max(1.0) as u32;
+        for j in 0..count {
+            // A ledge-sized island close by, a big one behind it, then loose boulders.
+            for (tier, size, gap, depth) in [
+                (0, 1.3, 1.2, 0.8),
+                (1, 2.9, 7.5, 2.4),
+                (2, 0.35, 0.6, 0.0),
+                (3, 0.45, 4.0, 1.0),
+            ] {
+                seed += 37;
+                let t = (j as f32 + scatter(seed)) / count as f32;
+                let radius = size * (0.65 + scatter(seed + 1) * 0.8);
+                let gap = gap + scatter(seed + 2) * 4.0;
+                let p = a.lerp(b, t) + out * (RIM_THICKNESS + radius + gap);
+                if point_in_polygon(p, points) || clearance(arena, p) < radius + 1.8 {
+                    continue;
+                }
+                let y = -0.6 - depth - scatter(seed + 5) * 2.6;
+                let at = Vec3::new(p.x, y, p.y);
+                if tier < 2 {
+                    build.island(at, radius, seed, style);
+                } else {
+                    build.boulder(at, radius, seed, style);
+                }
+            }
         }
     }
 }
@@ -1011,6 +1052,98 @@ fn capsule([a, b]: [Vec2; 2], radius: f32) -> Vec<Vec2> {
         })
     };
     cap(b, -FRAC_PI_2).chain(cap(a, FRAC_PI_2)).collect()
+}
+
+/// The same footprint as [`capsule`], cut across into blocks about `length` long.
+fn courses([a, b]: [Vec2; 2], radius: f32, length: f32) -> Vec<Vec<Vec2>> {
+    const STEPS: usize = 5;
+    let along = (b - a).normalize_or(Vec2::X);
+    let side = along.perp() * radius;
+    let cap = |center: Vec2, start: f32| {
+        (0..=STEPS).map(move |i| {
+            let angle = start + PI * i as f32 / STEPS as f32;
+            center + Vec2::from_angle(angle).rotate(along) * radius
+        })
+    };
+    let count = (a.distance(b) / length).round().max(1.0) as usize;
+    (0..count)
+        .map(|i| {
+            let from = a.lerp(b, i as f32 / count as f32);
+            let to = a.lerp(b, (i + 1) as f32 / count as f32);
+            let mut outline = Vec::new();
+            if i + 1 == count {
+                outline.extend(cap(to, -FRAC_PI_2));
+            } else {
+                outline.extend([to - side, to + side]);
+            }
+            if i == 0 {
+                outline.extend(cap(from, FRAC_PI_2));
+            } else {
+                outline.extend([from + side, from - side]);
+            }
+            outline
+        })
+        .collect()
+}
+
+/// A jagged glowing fissure running along the top of a wall and dropping down both faces.
+fn fissures([a, b]: [Vec2; 2], radius: f32, heights: &[f32], seed: u32, width: f32) -> Mesh {
+    let mut brush = Brush::default();
+    let along = (b - a).normalize_or(Vec2::X);
+    let side = along.perp();
+    let white = [LinearRgba::WHITE; 4];
+    let len = a.distance(b).max(0.2);
+    let height_at = |t: f32| heights[((t * heights.len() as f32) as usize).min(heights.len() - 1)];
+    let at = |p: Vec2, y: f32| Vec3::new(p.x, y, p.y);
+
+    // Across the crown, block by block, so it follows each block's height.
+    let steps = (len / 0.34).ceil().max(2.0) as u32;
+    let mut last: Option<Vec2> = None;
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        let jag = (scatter(seed + i * 3) - 0.5) * radius * 0.9;
+        let p = a.lerp(b, 0.04 + t * 0.92) + side * jag;
+        if let Some(q) = last {
+            let y = height_at((t - 0.5 / steps as f32).clamp(0.0, 0.999)) + 0.012;
+            let across = (p - q).normalize_or_zero().perp() * width / 2.0;
+            brush.quad(
+                [
+                    at(q - across, y),
+                    at(p - across, y),
+                    at(p + across, y),
+                    at(q + across, y),
+                ],
+                white,
+            );
+        }
+        last = Some(p);
+    }
+    // Down the faces.
+    let drops = (len / 1.25).round().max(1.0) as u32;
+    for i in 0..drops {
+        let t = (i as f32 + 0.3 + scatter(seed + 71 + i) * 0.4) / drops as f32;
+        let top = height_at(t);
+        for face in [-1.0, 1.0] {
+            let base = a.lerp(b, t) + side * face * (radius + 0.012);
+            let mut q = (base, top - 0.02);
+            for k in 1..=3u32 {
+                let slip = (scatter(seed + i * 11 + k + (face > 0.0) as u32 * 29) - 0.5) * 0.5;
+                let next = (base + along * slip, top * (1.0 - k as f32 * 0.27));
+                let half = along * width * 0.5 * (1.0 - k as f32 * 0.22);
+                brush.quad(
+                    [
+                        at(q.0 - half, q.1),
+                        at(q.0 + half, q.1),
+                        at(next.0 + half * 0.6, next.1),
+                        at(next.0 - half * 0.6, next.1),
+                    ],
+                    white,
+                );
+                q = next;
+            }
+        }
+    }
+    brush.mesh()
 }
 
 fn pillar(center: Vec2, radius: f32) -> Vec<Vec2> {
@@ -1049,6 +1182,20 @@ fn rebuild(
             *slot = Vec4::new(center.x, center.y, radius, 0.0);
         }
         uniform.marks.z = session.water.len().min(PONDS) as f32;
+
+        // What the floor gathers shade and growth against.
+        let arena = &session.game.arena;
+        let standing = arena.walls.iter().filter(|w| w.alive).map(|w| w.seg);
+        let mut count = 0;
+        for (slot, [a, b]) in uniform.edges.iter_mut().zip(arena.edges().chain(standing)) {
+            *slot = Vec4::new(a.x, a.y, b.x, b.y);
+            count += 1;
+        }
+        uniform.counts.x = count as f32;
+        for (slot, &(center, radius)) in uniform.posts.iter_mut().zip(&arena.pillars) {
+            *slot = Vec4::new(center.x, center.y, radius, 0.0);
+        }
+        uniform.counts.y = arena.pillars.len().min(POSTS) as f32;
     }
     let arena = &session.game.arena;
     commands.spawn((
@@ -1073,18 +1220,6 @@ fn rebuild(
         unlit: true,
         ..default()
     });
-    let crack_glow = surfaces.add(StandardMaterial {
-        base_color: Color::srgb(1.0, 0.62, 0.18),
-        emissive: LinearRgba::new(1.8, 0.78, 0.14, 1.0),
-        unlit: true,
-        ..default()
-    });
-    let crack_dark = surfaces.add(StandardMaterial {
-        base_color: Color::srgb(0.16, 0.12, 0.12),
-        perceptual_roughness: 0.95,
-        ..default()
-    });
-
     // Ground patches & floor traps rendered with `patch.wesl`.
     for (index, patch) in arena.patches.iter().enumerate() {
         let mode = match patch.kind {
@@ -1096,8 +1231,8 @@ fn rebuild(
         let aspect = (patch.half.x / patch.half.y.max(0.1)).max(0.25);
         let mat = patch_mats.add(PatchMat {
             data: PatchUniform {
-                color: Vec4::new(0.6, 0.85, 0.95, 0.82),
-                accent: Vec4::new(0.2, 1.0, 0.95, 0.0),
+                half: Vec4::new(patch.half.x, patch.half.y, 0.0, 0.0),
+                accent: style.glow_color.to_linear().to_vec3().extend(0.0),
                 params: Vec4::new(mode, 0.0, aspect, index as f32 * 1.7),
             },
         });
@@ -1167,42 +1302,45 @@ fn rebuild(
         let len = a.distance(b).max(0.2);
         let mid = wall.mid();
         let yaw = -dir.y.atan2(dir.x);
+        let seed = ((a.x * 31.7 + a.y * 57.3 + b.x * 11.1).abs() * 7.0) as u32;
         match wall.kind {
             WallKind::Stone => {
-                build.stone_block(
-                    &fp,
-                    FREE_WALL_HEIGHT,
-                    BEVEL * 0.85,
-                    &style.wall_stone,
-                    &style.wall_top_stone,
-                );
-                build.block_at(
-                    &fp,
-                    FREE_WALL_HEIGHT - 0.24,
-                    0.05,
-                    0.0,
-                    &style.brass,
-                    &style.brass,
-                );
-                build.stone_block_at(
-                    &fp,
-                    0.0,
-                    0.14,
-                    0.0,
-                    &style.cliff_stone,
-                    &style.wall_alt_stone,
-                );
+                for (i, block_fp) in courses([a, b], WALL_HALF_THICKNESS, 1.5)
+                    .into_iter()
+                    .enumerate()
+                {
+                    let roll = seed + i as u32 * 13;
+                    let height = FREE_WALL_HEIGHT * (0.9 + scatter(roll) * 0.16);
+                    let side = if i % 2 == 0 {
+                        &style.wall_stone
+                    } else {
+                        &style.wall_alt_stone
+                    };
+                    build.stone_block(&block_fp, height, 0.16, side, &style.wall_top_stone);
+                    if scatter(roll + 5) > 0.55 {
+                        let t = (i as f32 + 0.5) * 1.5 / len.max(1.5);
+                        let at = a.lerp(b, t.min(0.95));
+                        build.moss(Vec3::new(at.x, height, at.y), 0.3, roll, &style);
+                    }
+                }
             }
             WallKind::Mirror => {
                 // Shimmering Holographic crystal reflector mounted inside a sleek brass frame.
                 build.block_at(&fp, 0.0, 0.22, 0.03, &style.slate, &style.brass);
-                build.commands.spawn((
-                    ArenaPart,
-                    Mesh3d(build.meshes.add(Cuboid::new(len + 0.1, 0.92, 0.26))),
-                    MeshMaterial3d(mirror_ed.clone()),
-                    Transform::from_xyz(mid.x, 0.68, mid.y)
-                        .with_rotation(Quat::from_rotation_y(yaw)),
-                ));
+                // Panes set a little askew, so each catches the light on its own.
+                let panes = (len / 0.7).round().max(1.0) as usize;
+                let wide = (len + 0.1) / panes as f32;
+                for i in 0..panes {
+                    let at = a.lerp(b, (i as f32 + 0.5) / panes as f32);
+                    let askew = if i % 2 == 0 { 0.09 } else { -0.09 };
+                    build.commands.spawn((
+                        ArenaPart,
+                        Mesh3d(build.meshes.add(Cuboid::new(wide, 0.92, 0.2))),
+                        MeshMaterial3d(mirror_ed.clone()),
+                        Transform::from_xyz(at.x, 0.68, at.y)
+                            .with_rotation(Quat::from_rotation_y(yaw + askew)),
+                    ));
+                }
                 build.commands.spawn((
                     ArenaPart,
                     Mesh3d(build.meshes.add(Cuboid::new(len + 0.3, 0.11, 0.44))),
@@ -1220,40 +1358,40 @@ fn rebuild(
                 ));
             }
             WallKind::Cracked => {
-                // Fractured masonry with dark fissures and warm amber seams showing destructibility.
+                // Loose, uneven rubble split by ember-bright fissures: this one can be broken.
                 let damaged = wall.hp < wall.max_hp;
-                build.stone_block(
-                    &fp,
-                    FREE_WALL_HEIGHT,
-                    BEVEL * 0.7,
-                    &style.wall_alt_stone,
-                    &style.cliff_stone,
-                );
-                let seam_count = ((len / 1.4).round() as usize).max(2);
-                for s in 0..seam_count {
-                    let frac = (s as f32 + 0.5) / seam_count as f32 - 0.5;
-                    let off = dir * (frac * len);
-                    let tilt = if s % 2 == 0 { 0.36 } else { -0.38 };
-                    let thick = if damaged { 0.14 } else { 0.09 };
-                    build.commands.spawn((
-                        ArenaPart,
-                        Mesh3d(
-                            build
-                                .meshes
-                                .add(Cuboid::new(thick, FREE_WALL_HEIGHT + 0.06, 0.68)),
-                        ),
-                        MeshMaterial3d(if damaged || s % 2 == 0 {
-                            crack_glow.clone()
-                        } else {
-                            crack_dark.clone()
-                        }),
-                        Transform::from_xyz(mid.x + off.x, FREE_WALL_HEIGHT * 0.52, mid.y + off.y)
-                            .with_rotation(
-                                Quat::from_rotation_y(yaw) * Quat::from_rotation_z(tilt),
-                            ),
-                        NotShadowCaster,
-                    ));
+                let mut heights = Vec::new();
+                for (i, block_fp) in courses([a, b], WALL_HALF_THICKNESS, 0.85)
+                    .into_iter()
+                    .enumerate()
+                {
+                    let roll = seed + i as u32 * 17;
+                    let mut height = FREE_WALL_HEIGHT * (0.72 + scatter(roll) * 0.3);
+                    if damaged {
+                        height *= 0.82;
+                    }
+                    heights.push(height);
+                    build.stone_block(
+                        &block_fp,
+                        height,
+                        0.13,
+                        &style.wall_stone,
+                        &style.wall_top_stone,
+                    );
                 }
+                let width = if damaged { 0.15 } else { 0.085 };
+                build.commands.spawn((
+                    ArenaPart,
+                    Mesh3d(build.meshes.add(fissures(
+                        [a, b],
+                        WALL_HALF_THICKNESS,
+                        &heights,
+                        seed,
+                        width,
+                    ))),
+                    MeshMaterial3d(style.fissure.clone()),
+                    NotShadowCaster,
+                ));
             }
             WallKind::Grate => {
                 // Bronze ironwork lattice: blocks walkers, clearly open for shells and bullets!
@@ -1359,13 +1497,22 @@ fn rebuild(
     }
 }
 
+fn drift_islands(time: Res<Time>, mut islands: Query<(&Drift, &mut Transform)>) {
+    let t = time.elapsed_secs();
+    for (drift, mut transform) in &mut islands {
+        transform.translation.y = drift.height + (t * 0.45 + drift.phase).sin() * 0.22;
+    }
+}
+
 fn update_arena_lights(
     time: Res<Time>,
     day_cycle: Res<crate::style::DayCycle>,
-    mut lights: Query<(&ArenaLight, &mut PointLight)>,
+    mut lights: Query<(&ArenaLight, &mut PointLight, &Transform)>,
+    mut glows: ResMut<Glows>,
 ) {
     let t = time.elapsed_secs();
-    for (spec, mut light) in &mut lights {
+    let flame = LinearRgba::from(Color::srgb(1.0, 0.58, 0.2));
+    for (spec, mut light, at) in &mut lights {
         let on = day_cycle.lantern_factor(spec.threshold_offset);
         if on <= 0.001 {
             light.intensity = 0.0;
@@ -1375,6 +1522,12 @@ fn update_arena_lights(
         let flicker =
             0.90 + 0.07 * (t * 4.3 + spec.phase).sin() + 0.03 * (t * 9.7 + spec.phase * 1.9).cos();
         light.intensity = spec.base_intensity * on * flicker;
+        glows.air(
+            at.translation - Vec3::Y * 0.3,
+            1.3,
+            flame,
+            0.32 * on * flicker,
+        );
     }
 }
 

@@ -49,6 +49,25 @@ fn fbm(p_in: vec2<f32>) -> f32 {
     return sum;
 }
 
+// The point of the flat facet that `p` falls in, so that flowing effects move in cut pieces.
+fn facet(p: vec2<f32>) -> vec2<f32> {
+    let cell = floor(p);
+    var best = 8.0;
+    var at = p;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let c = cell + vec2<f32>(f32(x), f32(y));
+            let point = c + 0.15 + 0.7 * vec2<f32>(hash21(c), hash21(c + vec2<f32>(7.3, 2.9)));
+            let d = distance(p, point);
+            if d < best {
+                best = d;
+                at = point;
+            }
+        }
+    }
+    return at;
+}
+
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let mode = i32(round(fx.params.x));
@@ -108,25 +127,29 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         alpha = clamp(energy * fx.color.a, 0.0, 0.92);
     } else if mode == 2 {
         // EXIT GATE PORTAL VEIL: domain-warped swirling Hades-like astral energy curtain.
+        let piece = facet(p * 4.5) / 4.5;
         let q = vec2<f32>(
-            fbm(p * 2.4 + vec2<f32>(t * 0.35, -t * 0.25)),
-            fbm(p * 2.4 + vec2<f32>(-t * 0.28, t * 0.42)),
+            fbm(piece * 2.4 + vec2<f32>(t * 0.35, -t * 0.25)),
+            fbm(piece * 2.4 + vec2<f32>(-t * 0.28, t * 0.42)),
         );
-        let swirl_angle = a + (1.0 - r) * 1.8 - t * 0.9;
-        let swirl_p = vec2<f32>(cos(swirl_angle), sin(swirl_angle)) * r + (q - 0.5) * 0.65 * warp_amt;
+        let off = length(piece);
+        let swirl_angle = atan2(piece.y, piece.x) + (1.0 - off) * 1.8 - t * 0.9;
+        let swirl_p = vec2<f32>(cos(swirl_angle), sin(swirl_angle)) * off + (q - 0.5) * 0.65 * warp_amt;
         let n = fbm(swirl_p * 3.1 + vec2<f32>(0.0, -t * 0.65));
 
         let edge_frame = smoothstep(0.75, 0.98, max(abs(p.x), abs(p.y)));
         let vignette = 1.0 - smoothstep(0.72, 1.06, max(abs(p.x) * 0.94, abs(p.y) * 0.96));
-        let bands = smoothstep(0.32, 0.82, n);
+        let bands = floor(smoothstep(0.32, 0.82, n) * 3.0 + 0.5) / 3.0;
         let energy = (0.35 + bands * 1.15 + edge_frame * 0.95) * vignette;
         rgb = mix(fx.color.rgb, fx.accent.rgb, bands * 0.65 + edge_frame * 0.5) * energy;
         alpha = clamp(energy * fx.color.a, 0.0, 0.94);
     } else if mode == 3 {
         // THERMAL VENT SPIRAL: twisted UV plasma/steam vortex.
-        let twist = a + r * 4.5 - t * 2.8;
-        let spiral = 0.5 + 0.5 * sin(twist * 3.0);
-        let n = fbm(vec2<f32>(cos(twist), sin(twist)) * r * 3.2 - vec2<f32>(0.0, t * 1.4));
+        let piece = facet(p * 6.0) / 6.0;
+        let off = length(piece);
+        let twist = atan2(piece.y, piece.x) + off * 4.5 - t * 2.8;
+        let spiral = step(0.5, 0.5 + 0.5 * sin(twist * 3.0));
+        let n = fbm(vec2<f32>(cos(twist), sin(twist)) * off * 3.2 - vec2<f32>(0.0, t * 1.4));
         let core = pow(max(1.0 - r * 1.05, 0.0), 1.8);
         let ring = 1.0 - smoothstep(0.02, 0.09, abs(r - 0.72 - 0.04 * sin(a * 4.0 + t * 3.0)));
         let energy = (spiral * n * 1.15 + core * 0.9 + ring * 0.85) * (1.0 - smoothstep(0.78, 1.0, r));

@@ -22,7 +22,7 @@ use crate::vfx::Shake;
 
 /// Tight follow distance so characters, carved stone, and bullet fans read boldly while
 /// large ~80×53 m labyrinth rooms scroll smoothly offscreen.
-const FOLLOW_DISTANCE: f32 = 27.0;
+const FOLLOW_DISTANCE: f32 = 24.5;
 const TITLE_DISTANCE: f32 = 19.5;
 const LOOK_AHEAD: f32 = 2.3;
 /// Critically damped spring for the look-ahead and camera focus.
@@ -45,6 +45,23 @@ pub struct PixelMode {
 }
 
 impl PixelMode {
+    pub fn on() -> Self {
+        Self {
+            enabled: true,
+            ..default()
+        }
+    }
+
+    /// Where a point of the world camera's viewport lands in the window.
+    pub fn to_window(&self, at: Vec2, window_size: Vec2) -> Vec2 {
+        if !self.enabled {
+            return at;
+        }
+        let target = Vec2::new(PIXEL_WIDTH as f32, PIXEL_HEIGHT as f32);
+        let scale = (window_size.x / target.x).min(window_size.y / target.y);
+        (window_size - target * scale) * 0.5 + at * scale
+    }
+
     /// Maps a primary-window cursor position into the 640×360 render target when active.
     pub fn map_cursor(&self, cursor: Vec2, window_size: Vec2) -> Option<Vec2> {
         if !self.enabled {
@@ -105,13 +122,13 @@ fn spawn(mut commands: Commands) {
         },
         // Crisp selective bloom (kept tight so sunlit stone stays sharp and high-contrast).
         Bloom {
-            intensity: 0.14,
-            low_frequency_boost: 0.42,
+            intensity: 0.26,
+            low_frequency_boost: 0.55,
             low_frequency_boost_curvature: 0.85,
             high_pass_frequency: 1.0,
             prefilter: BloomPrefilter {
-                threshold: 1.22,
-                threshold_softness: 0.28,
+                threshold: 0.9,
+                threshold_softness: 0.4,
             },
             composite_mode: BloomCompositeMode::Additive,
             ..default()
@@ -123,7 +140,7 @@ fn spawn(mut commands: Commands) {
             ..default()
         },
         Film {
-            params: Vec4::new(0.0, 0.012, 0.50, 1.0),
+            params: Vec4::new(0.0, 0.006, 0.68, 1.0),
             ..default()
         },
         Projection::from(PerspectiveProjection {

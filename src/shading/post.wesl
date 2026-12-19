@@ -89,7 +89,7 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let grade = post.params.w;
 
     // Crisp filmic S-curve contrast (deepens shadow pools while keeping sunlit stone crisp).
-    let curved = mix(color, smoothstep(vec3<f32>(-0.02), vec3<f32>(0.98), color), 0.62 * grade);
+    let curved = mix(color, smoothstep(vec3<f32>(-0.02), vec3<f32>(0.98), color), 0.32 * grade);
     color = max(curved, vec3<f32>(0.0));
 
     // Split toning: velvety cool violet-slate shadows, warm sunlit highlights.

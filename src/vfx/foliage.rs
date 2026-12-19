@@ -1,220 +1,611 @@
-//! Reactive swaying grass tufts around the rim, pillars and pond banks.
+//! The garden growing through the ruins: grass along walls and pillars, ferns, glowing flowers
+//! and mushrooms, reeds and lily pads at the pools, fallen leaves and fireflies. It sways in
+//! the wind and parts for whatever moves through it.
+
+use std::f32::consts::TAU;
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use sim::collision::{closest_on_segment, point_in_polygon};
 
-fn distance_to_segment(point: Vec2, a: Vec2, b: Vec2) -> f32 {
-    point.distance(closest_on_segment(point, a, b))
-}
-
 use crate::mesh::{Brush, scatter};
 use crate::session::Session;
-use crate::style::Style;
+use crate::style::{DayCycle, Style};
 
-const TUFT_COUNT: usize = 84;
-const BEND_RADIUS: f32 = 2.0;
+/// Only what could be on screen is rebuilt each frame.
+const REACH: Vec2 = Vec2::new(30.0, 24.0);
+const FIREFLIES: usize = 90;
+/// Screen right and screen up for a sprite facing the camera.
+const FACING: [Vec3; 2] = [Vec3::X, Vec3::new(0.0, 0.59, -0.81)];
+const FLAT: [Vec3; 2] = [Vec3::X, Vec3::Z];
 
-struct Blade {
-    yaw: f32,
-    lean: f32,
-    height: f32,
-    width: f32,
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Grass,
+    Fern,
+    Flowers,
+    Shrooms,
+    Reeds,
+    Lily,
+    Leaf,
 }
 
-struct Tuft {
+struct Plant {
     pos: Vec2,
-    phase: f32,
+    kind: Kind,
+    size: f32,
+    seed: u32,
+    /// How far something passing has pushed it over.
     bend: Vec2,
-    blades: [Blade; 5],
 }
 
 #[derive(Resource, Default)]
-struct GrassField {
-    tufts: Vec<Tuft>,
-    last_layout: Option<u32>,
+struct Garden {
+    plants: Vec<Plant>,
+    /// Where fireflies hang about.
+    haunts: Vec<Vec2>,
+    built: Option<(u32, u32)>,
 }
 
+/// The two meshes rebuilt every frame: lit leaves, and things that shine.
 #[derive(Resource)]
-struct GrassTarget(Handle<Mesh>);
+struct GardenMeshes {
+    leaves: Handle<Mesh>,
+    bright: Handle<Mesh>,
+    halos: Handle<Mesh>,
+}
 
 pub fn plugin(app: &mut App) {
-    app.init_resource::<GrassField>()
+    app.init_resource::<Garden>()
         .add_systems(Startup, setup)
         .add_systems(Update, draw);
 }
 
-fn setup(mut commands: Commands, style: Res<Style>, mut meshes: ResMut<Assets<Mesh>>) {
-    let mesh = meshes.add(Brush::default().mesh());
-    commands.spawn((
-        Mesh3d(mesh.clone()),
-        MeshMaterial3d(style.grass.clone()),
-        NotShadowCaster,
-    ));
-    commands.insert_resource(GrassTarget(mesh));
+fn setup(
+    mut commands: Commands,
+    style: Res<Style>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+) {
+    let leaf_material = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        perceptual_roughness: 0.92,
+        reflectance: 0.2,
+        cull_mode: None,
+        ..default()
+    });
+    let bright_material = materials.add(StandardMaterial {
+        base_color: Color::WHITE,
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
+    let mut layer = |material: Handle<StandardMaterial>| {
+        let mesh = meshes.add(Brush::default().mesh());
+        commands.spawn((
+            Mesh3d(mesh.clone()),
+            MeshMaterial3d(material),
+            NotShadowCaster,
+            // The mesh spans the room and changes every frame.
+            bevy::camera::visibility::NoFrustumCulling,
+        ));
+        mesh
+    };
+    let leaves = layer(leaf_material);
+    let bright = layer(bright_material);
+    let halos = layer(style.glow.clone());
+    commands.insert_resource(GardenMeshes {
+        leaves,
+        bright,
+        halos,
+    });
 }
 
-fn seed(field: &mut GrassField, session: &Session) {
-    field.tufts.clear();
-    let arena = &session.game.arena;
-    let center = arena.center();
-    let half = arena
-        .boundary
-        .iter()
-        .fold(Vec2::ONE, |m, &p| m.max((p - center).abs()));
+/// A repeatable stream of values in `0..1`.
+struct Dice(u32);
 
-    let mut s = 4200u32 + session.layout.wrapping_mul(97);
-    let mut next = || {
-        s = s.wrapping_add(1);
-        scatter(s)
-    };
-
-    let clear_of_obstacles = |p: Vec2| {
-        if !point_in_polygon(p, &arena.boundary) {
-            return false;
-        }
-        if arena
-            .edges()
-            .any(|[a, b]| distance_to_segment(p, a, b) < 0.7)
-        {
-            return false;
-        }
-        if arena
-            .walls
-            .iter()
-            .filter(|w| w.alive)
-            .any(|w| distance_to_segment(p, w.seg[0], w.seg[1]) < 1.1)
-        {
-            return false;
-        }
-        if arena.pillars.iter().any(|&(c, r)| p.distance(c) < r + 0.55) {
-            return false;
-        }
-        if session.water.iter().any(|&(c, r)| p.distance(c) < r + 0.25) {
-            return false;
-        }
-        // Keep grass out of chasms, thermal vents and other floor fixtures.
-        if session
-            .game
-            .world
-            .bodies()
-            .any(|b| b.floor && p.distance(b.pos) < b.radius + 0.45)
-        {
-            return false;
-        }
-        true
-    };
-
-    let mut tries = 0;
-    while field.tufts.len() < TUFT_COUNT && tries < TUFT_COUNT * 16 {
-        tries += 1;
-        // Prefer clustering near rim walls, pillars and pond banks.
-        let p = match tries % 3 {
-            0 if !session.water.is_empty() => {
-                let (c, r) = session.water[tries % session.water.len()];
-                let angle = next() * std::f32::consts::TAU;
-                c + Vec2::from_angle(angle) * (r + 0.35 + next() * 1.1)
-            }
-            1 if !arena.pillars.is_empty() => {
-                let (c, r) = arena.pillars[tries % arena.pillars.len()];
-                let angle = next() * std::f32::consts::TAU;
-                c + Vec2::from_angle(angle) * (r + 0.65 + next() * 1.2)
-            }
-            _ => {
-                let x = center.x + (next() * 2.0 - 1.0) * half.x * 0.94;
-                let z = center.y + (next() * 2.0 - 1.0) * half.y * 0.94;
-                let candidate = Vec2::new(x, z);
-                // Bias away from the very middle so the combat space stays wide open.
-                let from_center = candidate.distance(center) / half.length();
-                if from_center < 0.35 {
-                    continue;
-                }
-                candidate
-            }
-        };
-        if !clear_of_obstacles(p) {
-            continue;
-        }
-        let blades = std::array::from_fn(|i| Blade {
-            yaw: i as f32 / 5.0 * std::f32::consts::TAU + next() * 0.7,
-            lean: 0.24 + next() * 0.30,
-            height: 0.56 + next() * 0.48,
-            width: 0.12 + next() * 0.06,
-        });
-        field.tufts.push(Tuft {
-            pos: p,
-            phase: next() * std::f32::consts::TAU,
-            bend: Vec2::ZERO,
-            blades,
-        });
+impl Dice {
+    fn roll(&mut self) -> f32 {
+        self.0 = self.0.wrapping_add(1);
+        scatter(self.0)
     }
+
+    fn between(&mut self, low: f32, high: f32) -> f32 {
+        low + (high - low) * self.roll()
+    }
+}
+
+fn near_segment(p: Vec2, a: Vec2, b: Vec2, reach: f32) -> bool {
+    p.distance(closest_on_segment(p, a, b)) < reach
+}
+
+fn grow(garden: &mut Garden, session: &Session) {
+    garden.plants.clear();
+    garden.haunts.clear();
+    let game = &session.game;
+    let arena = &game.arena;
+    let mut dice = Dice(7_700 + session.layout.wrapping_mul(131));
+    let entrance = game.spawn();
+
+    // Ground that something else needs, and doorways.
+    let open = |p: Vec2| {
+        point_in_polygon(p, &arena.boundary)
+            && !arena
+                .walls
+                .iter()
+                .any(|w| w.alive && near_segment(p, w.seg[0], w.seg[1], 0.42))
+            && !arena.pillars.iter().any(|&(c, r)| p.distance(c) < r + 0.15)
+            && !arena.patches.iter().any(|patch| patch.contains(p, 0.35))
+            && !game
+                .world
+                .bodies()
+                .any(|b| b.floor && p.distance(b.pos) < b.radius + 0.4)
+            && p.distance(entrance) > 3.0
+            && !session.run.archways.iter().any(|a| p.distance(a.pos) < 3.4)
+    };
+    let wet = |p: Vec2| session.water.iter().any(|&(c, r)| p.distance(c) < r + 0.15);
+    let plant = |garden: &mut Garden, dice: &mut Dice, pos: Vec2, kind: Kind, size: f32| {
+        if open(pos) && (matches!(kind, Kind::Reeds | Kind::Lily | Kind::Leaf) || !wet(pos)) {
+            garden.plants.push(Plant {
+                pos,
+                kind,
+                size,
+                seed: (dice.roll() * 1_000_000.0) as u32,
+                bend: Vec2::ZERO,
+            });
+            true
+        } else {
+            false
+        }
+    };
+    let pick = |dice: &mut Dice| match (dice.roll() * 100.0) as u32 {
+        0..66 => Kind::Grass,
+        66..78 => Kind::Fern,
+        78..92 => Kind::Flowers,
+        _ => Kind::Shrooms,
+    };
+
+    // Thick along the foot of the rim.
+    let count = arena.boundary.len();
+    for i in 0..count {
+        let (a, b) = (arena.boundary[i], arena.boundary[(i + 1) % count]);
+        let along = (b - a).normalize_or_zero();
+        let mut inward = along.perp();
+        if !point_in_polygon((a + b) / 2.0 + inward * 0.1, &arena.boundary) {
+            inward = -inward;
+        }
+        let steps = (a.distance(b) / 0.52) as usize;
+        for step in 0..steps {
+            // Gaps and thickets, not a hedge.
+            let t = (step as f32 + dice.roll()) / steps as f32;
+            let thicket = ((t * a.distance(b) * 0.45 + i as f32 * 2.0).sin() + 1.0) * 0.5;
+            if dice.roll() > 0.35 + thicket * 0.6 {
+                continue;
+            }
+            let depth = 0.2 + dice.roll().powi(2) * (0.5 + thicket * 1.6);
+            let pos = a.lerp(b, t) + inward * depth;
+            let kind = pick(&mut dice);
+            let size = dice.between(0.75, 1.35) * (1.2 - depth * 0.18).max(0.6);
+            if plant(garden, &mut dice, pos, kind, size) && dice.roll() < 0.12 {
+                garden.haunts.push(pos);
+            }
+        }
+    }
+    // Round the foot of walls and pillars.
+    for wall in arena.walls.iter().filter(|w| w.alive) {
+        let [a, b] = wall.seg;
+        let side = (b - a).normalize_or_zero().perp();
+        let steps = (a.distance(b) / 0.5) as usize + 1;
+        for _ in 0..steps {
+            if dice.roll() > 0.5 {
+                continue;
+            }
+            let flip = if dice.roll() < 0.5 { 1.0 } else { -1.0 };
+            let pos = a.lerp(b, dice.roll()) + side * flip * dice.between(0.45, 0.9);
+            let kind = pick(&mut dice);
+            let size = dice.between(0.55, 0.95);
+            plant(garden, &mut dice, pos, kind, size);
+        }
+    }
+    for &(center, radius) in &arena.pillars {
+        for _ in 0..16 {
+            let pos =
+                center + Vec2::from_angle(dice.roll() * TAU) * (radius + dice.between(0.2, 0.9));
+            let kind = pick(&mut dice);
+            let size = dice.between(0.55, 1.0);
+            plant(garden, &mut dice, pos, kind, size);
+        }
+    }
+    // Reeds on the banks and pads on the water.
+    for &(center, radius) in &session.water {
+        for _ in 0..(radius * 9.0) as usize {
+            let angle = dice.roll() * TAU;
+            let pos = center + Vec2::from_angle(angle) * (radius + dice.between(-0.15, 0.55));
+            let kind = if dice.roll() < 0.55 {
+                Kind::Reeds
+            } else {
+                Kind::Grass
+            };
+            let size = dice.between(0.7, 1.2);
+            plant(garden, &mut dice, pos, kind, size);
+        }
+        for _ in 0..(radius * 2.6) as usize {
+            let pos =
+                center + Vec2::from_angle(dice.roll() * TAU) * (radius * dice.roll().sqrt() * 0.78);
+            let size = dice.between(0.6, 1.25);
+            plant(garden, &mut dice, pos, Kind::Lily, size);
+        }
+        garden.haunts.push(center);
+        garden.haunts.push(center + Vec2::new(radius, 0.0));
+    }
+    // Loose patches out in the open, low enough to read shells over.
+    let (low, high) = arena.bounds();
+    let span = high - low;
+    for _ in 0..70 {
+        let seat = low + span * Vec2::new(dice.roll(), dice.roll());
+        for _ in 0..(3.0 + dice.roll() * 9.0) as usize {
+            let pos = seat + Vec2::from_angle(dice.roll() * TAU) * dice.roll() * 1.3;
+            let kind = if dice.roll() < 0.14 {
+                Kind::Flowers
+            } else {
+                Kind::Grass
+            };
+            let size = dice.between(0.35, 0.65);
+            plant(garden, &mut dice, pos, kind, size);
+        }
+    }
+    for _ in 0..650 {
+        let pos = low + span * Vec2::new(dice.roll(), dice.roll());
+        let size = dice.between(0.6, 1.4);
+        plant(garden, &mut dice, pos, Kind::Leaf, size);
+    }
+}
+
+/// The colours plants are painted with, from the region.
+struct Paint {
+    root: LinearRgba,
+    leaf: LinearRgba,
+    tip: LinearRgba,
+    bloom: LinearRgba,
+    glow: LinearRgba,
+}
+
+fn times(c: LinearRgba, k: f32) -> LinearRgba {
+    LinearRgba::new(c.red * k, c.green * k, c.blue * k, c.alpha)
 }
 
 fn draw(
     time: Res<Time>,
     session: Res<Session>,
-    target: Res<GrassTarget>,
-    mut field: ResMut<GrassField>,
+    style: Res<Style>,
+    day: Res<DayCycle>,
+    target: Res<GardenMeshes>,
+    mut garden: ResMut<Garden>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut brush: Local<Brush>,
+    mut brushes: Local<[Brush; 3]>,
 ) {
-    if field.last_layout != Some(session.layout) {
-        field.last_layout = Some(session.layout);
-        seed(&mut field, &session);
+    let key = (session.layout, session.game.arena.version);
+    if garden.built != Some(key) {
+        garden.built = Some(key);
+        grow(&mut garden, &session);
     }
     let dt = time.delta_secs();
-    let elapsed = time.elapsed_secs();
-    let wind_dir = Vec2::new(0.75, 0.66);
+    let now = time.elapsed_secs();
     let game = &session.game;
+    let focus = game.player.pos;
 
-    // Collect movers that part the grass.
-    let mut movers = Vec::with_capacity(game.shells.len() + 8);
-    movers.push((game.player.pos, 1.35));
-    for shell in game.shells.iter().filter(|s| s.is_out()) {
-        movers.push((shell.pos, 0.85));
+    // What parts the grass.
+    let mut movers = vec![(focus, 1.2)];
+    movers.extend(
+        game.shells
+            .iter()
+            .filter(|s| s.is_out())
+            .map(|s| (s.pos, 0.9)),
+    );
+    movers.extend(
+        game.world
+            .bodies()
+            .filter(|b| !b.floor && !b.airborne && b.vel.length_squared() > 0.25)
+            .map(|b| (b.pos, b.radius + 0.4)),
+    );
+
+    let night = day.lantern_factor(0.05);
+    let foliage = LinearRgba::from(style.foliage_color);
+    let tip = LinearRgba::from(style.foliage_tip_color);
+    let glow = LinearRgba::from(style.glow_color);
+    let paint = Paint {
+        root: times(foliage, 0.28),
+        leaf: foliage,
+        tip,
+        bloom: times(tip.mix(&LinearRgba::WHITE, 0.25), 1.15 + night * 1.2),
+        glow: times(glow, 1.1 + night * 1.6),
+    };
+
+    for brush in brushes.iter_mut() {
+        brush.clear();
     }
-    for body in game.world.bodies() {
-        if body.alive() && !body.floor && !body.airborne && body.vel.length_squared() > 0.25 {
-            movers.push((body.pos, body.radius + 0.5));
+    let [leaves, bright, halos] = &mut *brushes;
+    let ease = 1.0 - (-7.0 * dt).exp();
+    for plant in &mut garden.plants {
+        let off = (plant.pos - focus).abs();
+        if off.x > REACH.x || off.y > REACH.y {
+            continue;
         }
-    }
-
-    let base_col = LinearRgba::WHITE;
-    let tip_col = LinearRgba::new(1.12, 1.15, 0.92, 1.0);
-    let ease = 1.0 - (-8.0 * dt).exp();
-
-    brush.clear();
-    for tuft in &mut field.tufts {
         let mut push = Vec2::ZERO;
-        for &(pos, reach) in &movers {
-            let delta = tuft.pos - pos;
-            let dist = delta.length();
-            let range = BEND_RADIUS * 0.5 + reach;
-            if dist < range {
-                let strength = (1.0 - dist / range).clamp(0.0, 1.0);
-                push += delta.normalize_or(Vec2::X) * (strength * 0.42);
+        if !matches!(plant.kind, Kind::Lily | Kind::Leaf) {
+            for &(pos, reach) in &movers {
+                let delta = plant.pos - pos;
+                let distance = delta.length();
+                if distance < reach {
+                    push += delta.normalize_or(Vec2::X) * (1.0 - distance / reach) * 0.6;
+                }
             }
         }
-        tuft.bend = tuft.bend.lerp(push.clamp_length_max(0.45), ease);
+        plant.bend = plant.bend.lerp(push.clamp_length_max(0.5), ease);
+        let phase = plant.seed as f32 * 0.013;
+        let gust = (now * 1.5 - plant.pos.x * 0.34 - plant.pos.y * 0.2).sin() * 0.09
+            + (now * 3.3 + phase).sin() * 0.025;
+        let sway = Vec2::new(0.8, 0.6) * gust + plant.bend;
+        draw_plant(plant, sway, now, &paint, leaves, bright, halos);
+    }
 
-        let gust = (elapsed * 2.1 + tuft.phase + tuft.pos.x * 0.22).sin() * 0.12
-            + (elapsed * 3.7 + tuft.phase * 1.9).sin() * 0.04;
-        let sway = wind_dir * gust + tuft.bend;
-
-        for blade in &tuft.blades {
-            let out = Vec2::from_angle(blade.yaw);
-            let side = out.perp() * blade.width;
-            let base = Vec3::new(tuft.pos.x, 0.0, tuft.pos.y);
-            let tip_xz = tuft.pos + out * blade.lean + sway;
-            let squash = (1.0 - tuft.bend.length() * 0.7).clamp(0.45, 1.0);
-            let tip = Vec3::new(tip_xz.x, blade.height * squash, tip_xz.y);
-            let left = base + Vec3::new(side.x, 0.0, side.y);
-            let right = base - Vec3::new(side.x, 0.0, side.y);
-            brush.triangle([left, right, tip], [base_col, base_col, tip_col]);
+    // Fireflies, brighter as the light goes.
+    let strength = 0.35 + night * 0.9;
+    if !garden.haunts.is_empty() {
+        for i in 0..FIREFLIES {
+            let seed = 31_000 + i as u32 * 7;
+            let home = garden.haunts[i % garden.haunts.len()];
+            let turn = now * (0.25 + scatter(seed) * 0.4) + scatter(seed + 1) * TAU;
+            let at =
+                home + Vec2::new(turn.cos(), (turn * 1.3).sin()) * (0.5 + scatter(seed + 2) * 1.8);
+            let height = 0.5 + scatter(seed + 3) * 1.1 + (now * 1.7 + turn).sin() * 0.18;
+            let blink =
+                0.55 + 0.45 * (now * (1.4 + scatter(seed + 4)) + scatter(seed + 5) * TAU).sin();
+            let spot = Vec3::new(at.x, height, at.y);
+            bright.disc(
+                spot,
+                FACING,
+                0.028,
+                6,
+                times(glow, 3.0 * blink * strength + 0.4),
+            );
+            halos.disc(
+                spot,
+                FACING,
+                0.16,
+                10,
+                times(glow, 0.22 * blink * strength).with_alpha(1.0),
+            );
         }
     }
 
-    if let Some(mut mesh) = meshes.get_mut(&target.0) {
-        brush.write(&mut mesh);
+    for (brush, handle) in brushes
+        .iter()
+        .zip([&target.leaves, &target.bright, &target.halos])
+    {
+        if let Some(mut mesh) = meshes.get_mut(handle) {
+            brush.write(&mut mesh);
+        }
+    }
+}
+
+fn draw_plant(
+    plant: &Plant,
+    sway: Vec2,
+    now: f32,
+    paint: &Paint,
+    leaves: &mut Brush,
+    bright: &mut Brush,
+    halos: &mut Brush,
+) {
+    let mut dice = Dice(plant.seed);
+    let size = plant.size;
+    let at = |p: Vec2, height: f32| Vec3::new(p.x, height, p.y);
+    let shade = dice.between(0.78, 1.18);
+    let warmth = dice.roll() * 0.45;
+    let leaf = times(paint.leaf.mix(&paint.tip, warmth), shade);
+    let tip = times(paint.tip, shade);
+    let root = paint.root;
+
+    // One curved blade in two pieces.
+    let blade = |leaves: &mut Brush, yaw: f32, lean: f32, height: f32, width: f32| {
+        let out = Vec2::from_angle(yaw);
+        let side = out.perp() * width;
+        let base = plant.pos + out * 0.06 * size;
+        let squash = (1.0 - plant.bend.length() * 0.6).clamp(0.5, 1.0);
+        let middle = base + out * lean * 0.35 + sway * 0.4 * height;
+        let end = base + out * lean + sway * height * 1.5;
+        let (low, high) = (height * 0.62 * squash, height * squash);
+        leaves.quad(
+            [
+                at(base - side, 0.0),
+                at(base + side, 0.0),
+                at(middle + side * 0.7, low),
+                at(middle - side * 0.7, low),
+            ],
+            [root, root, leaf, leaf],
+        );
+        leaves.triangle(
+            [
+                at(middle - side * 0.7, low),
+                at(middle + side * 0.7, low),
+                at(end, high),
+            ],
+            [leaf, leaf, tip],
+        );
+    };
+
+    match plant.kind {
+        Kind::Grass => {
+            let blades = 7 + (dice.roll() * 5.0) as usize;
+            for i in 0..blades {
+                let yaw = i as f32 / blades as f32 * TAU + dice.roll();
+                let lean = dice.between(0.1, 0.34) * size;
+                let height = dice.between(0.22, 0.5) * size;
+                blade(leaves, yaw, lean, height, 0.035 * size);
+            }
+        }
+        Kind::Reeds => {
+            for i in 0..6 {
+                let yaw = i as f32 / 6.0 * TAU + dice.roll();
+                let height = dice.between(0.55, 1.05) * size;
+                blade(leaves, yaw, 0.16 * size, height, 0.028 * size);
+                if i % 3 == 0 {
+                    let top = plant.pos + Vec2::from_angle(yaw) * 0.12 + sway * height;
+                    let head = times(paint.glow, 0.34);
+                    leaves.disc(at(top, height), FACING, 0.055 * size, 6, head);
+                    leaves.disc(at(top, height + 0.09), FACING, 0.045 * size, 6, head);
+                }
+            }
+        }
+        Kind::Fern => {
+            for i in 0..7 {
+                let yaw = i as f32 / 7.0 * TAU + dice.roll() * 0.6;
+                let out = Vec2::from_angle(yaw);
+                let side = out.perp();
+                let reach = dice.between(0.4, 0.72) * size;
+                let crest = plant.pos + out * reach * 0.5 + sway * 0.3;
+                let end = plant.pos + out * reach + sway * 0.5;
+                let width = 0.13 * size;
+                let lift = dice.between(0.22, 0.38) * size;
+                let base = at(plant.pos, 0.04);
+                leaves.triangle(
+                    [base, at(crest + side * width, lift), at(crest, lift + 0.03)],
+                    [root, leaf, leaf],
+                );
+                leaves.triangle(
+                    [base, at(crest, lift + 0.03), at(crest - side * width, lift)],
+                    [root, leaf, leaf],
+                );
+                leaves.triangle(
+                    [
+                        at(crest + side * width, lift),
+                        at(end, 0.1),
+                        at(crest, lift + 0.03),
+                    ],
+                    [leaf, tip, leaf],
+                );
+                leaves.triangle(
+                    [
+                        at(crest, lift + 0.03),
+                        at(end, 0.1),
+                        at(crest - side * width, lift),
+                    ],
+                    [leaf, tip, leaf],
+                );
+            }
+        }
+        Kind::Flowers => {
+            for i in 0..5 {
+                let yaw = i as f32 / 5.0 * TAU + dice.roll();
+                blade(leaves, yaw, 0.18 * size, 0.2 * size, 0.045 * size);
+            }
+            for _ in 0..(2 + (dice.roll() * 3.0) as usize) {
+                let seat =
+                    plant.pos + Vec2::from_angle(dice.roll() * TAU) * dice.roll() * 0.26 * size;
+                let height = dice.between(0.26, 0.46) * size;
+                let head = seat + sway * height;
+                let side = Vec2::new(0.012, 0.0);
+                leaves.triangle(
+                    [at(seat - side, 0.0), at(seat + side, 0.0), at(head, height)],
+                    [root, root, leaf],
+                );
+                bright.disc(at(head, height), FACING, 0.062 * size, 5, paint.bloom);
+                bright.disc(
+                    at(head, height + 0.008),
+                    FACING,
+                    0.022 * size,
+                    5,
+                    paint.glow,
+                );
+            }
+        }
+        Kind::Shrooms => {
+            for _ in 0..(2 + (dice.roll() * 3.0) as usize) {
+                let seat =
+                    plant.pos + Vec2::from_angle(dice.roll() * TAU) * dice.roll() * 0.3 * size;
+                let height = dice.between(0.12, 0.3) * size;
+                let wide = height * dice.between(0.55, 0.8);
+                let stem = times(paint.tip, 0.55);
+                let side = Vec2::new(wide * 0.2, 0.0);
+                leaves.quad(
+                    [
+                        at(seat - side, 0.0),
+                        at(seat + side, 0.0),
+                        at(seat + side, height),
+                        at(seat - side, height),
+                    ],
+                    [root, root, stem, stem],
+                );
+                let apex = at(seat, height + wide * 0.75);
+                let rim = times(paint.glow, 0.55);
+                for k in 0..8 {
+                    let edge =
+                        |k: u32| at(seat + Vec2::from_angle(k as f32 / 8.0 * TAU) * wide, height);
+                    bright.triangle([apex, edge(k), edge(k + 1)], [paint.glow, rim, rim]);
+                }
+                halos.disc(
+                    at(seat, height),
+                    FLAT,
+                    wide * 2.6,
+                    12,
+                    times(paint.glow, 0.07).with_alpha(1.0),
+                );
+            }
+        }
+        Kind::Lily => {
+            let bob = (now * 1.3 + plant.seed as f32).sin() * 0.008;
+            let start = dice.roll() * TAU;
+            let radius = 0.3 * size;
+            let pad = times(paint.leaf, shade * 0.9);
+            let centre = at(plant.pos, 0.028 + bob);
+            for k in 0..11 {
+                // A wedge is left out of the round.
+                let edge = |k: u32| {
+                    let angle = start + k as f32 / 12.0 * TAU;
+                    at(plant.pos + Vec2::from_angle(angle) * radius, 0.024 + bob)
+                };
+                leaves.triangle(
+                    [centre, edge(k), edge(k + 1)],
+                    [pad, root.mix(&pad, 0.6), root.mix(&pad, 0.6)],
+                );
+            }
+            if dice.roll() < 0.3 {
+                for k in 0..6 {
+                    let out = Vec2::from_angle(start + k as f32 / 6.0 * TAU);
+                    let side = out.perp() * 0.06 * size;
+                    bright.triangle(
+                        [
+                            at(plant.pos + side, 0.05 + bob),
+                            at(plant.pos + out * 0.19 * size, 0.13 + bob),
+                            at(plant.pos - side, 0.05 + bob),
+                        ],
+                        [paint.bloom; 3],
+                    );
+                }
+                bright.disc(
+                    at(plant.pos, 0.11 + bob),
+                    FACING,
+                    0.04 * size,
+                    6,
+                    paint.glow,
+                );
+            }
+        }
+        Kind::Leaf => {
+            let yaw = dice.roll() * TAU;
+            let out = Vec2::from_angle(yaw) * 0.11 * size;
+            let side = out.perp() * 0.5;
+            let color = times(paint.tip.mix(&paint.glow, dice.roll()), 0.55);
+            leaves.quad(
+                [
+                    at(plant.pos - out, 0.012),
+                    at(plant.pos + side, 0.02),
+                    at(plant.pos + out, 0.012),
+                    at(plant.pos - side, 0.016),
+                ],
+                [color; 4],
+            );
+        }
     }
 }

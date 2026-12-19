@@ -1,119 +1,99 @@
-// Layered procedural cloud sea shader: domain-warped quintic gradient fBM with directional
-// height-derivative self-shading (warm golden sunlit crests, cool peach-lavender troughs),
-// gentle contact mist hugging the arena plinth and seamless horizon fade.
+// The drop around the arena: the region's night-deep sky far below, two sheets of drifting mist
+// lit from within by the region's glow, and stars seen through the gaps. Each layer slides at its
+// own rate under the camera, so the void has depth.
 
 import bevy_pbr::render::forward_io::VertexOutput;
 
 struct CloudUniform {
-    // rgb: sunlit cloud crest colour, a: elapsed seconds.
-    crest: vec4<f32>,
-    // rgb: shaded cloud trough colour, a: arena half-radius for plinth contact mist.
-    trough: vec4<f32>,
-    // rgb: distant horizon mist / fog colour, a: unused.
-    horizon: vec4<f32>,
-    // xy: sun direction on XZ plane (towards sun), zw: arena center XZ.
-    sun: vec4<f32>,
+    // rgb: deep sky colour, a: elapsed seconds.
+    deep: vec4<f32>,
+    // rgb: mist colour, a: arena outer radius.
+    mist: vec4<f32>,
+    // rgb: glow colour, a: how dark the hour is.
+    glow: vec4<f32>,
+    // xy: the player's position on the ground, zw: arena center.
+    at: vec4<f32>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(0) var<uniform> cloud: CloudUniform;
 
-const TAU: f32 = 6.2831853;
-
-fn hash22(cell: vec2<f32>) -> vec2<f32> {
-    var x = bitcast<u32>(i32(cell.x));
-    var y = bitcast<u32>(i32(cell.y));
-    var h1 = (x * 0x27d4eb2du) ^ (y * 0x165667b1u);
-    var h2 = (x * 0x85ebca6bu) ^ (y * 0xc2b2ae35u);
-    h1 = (h1 ^ (h1 >> 15u)) * 0x2c1b3c6du;
-    h2 = (h2 ^ (h2 >> 15u)) * 0x297a2d39u;
-    h1 = h1 ^ (h1 >> 12u);
-    h2 = h2 ^ (h2 >> 12u);
-    return vec2<f32>(f32(h1 & 0x00ffffffu), f32(h2 & 0x00ffffffu)) / f32(0x01000000u);
+fn hash21(p: vec2<f32>) -> f32 {
+    let q = vec2<u32>(bitcast<u32>(i32(p.x)), bitcast<u32>(i32(p.y)));
+    var h = (q.x * 0x27d4eb2du) ^ (q.y * 0x165667b1u);
+    h = (h ^ (h >> 15u)) * 0x85ebca6bu;
+    h = (h ^ (h >> 13u)) * 0xc2b2ae35u;
+    return f32((h ^ (h >> 16u)) & 0x00ffffffu) / f32(0x01000000u);
 }
 
-fn grad2(cell: vec2<f32>) -> vec2<f32> {
-    let angle = hash22(cell).x * TAU;
-    return vec2<f32>(cos(angle), sin(angle));
-}
-
-fn gnoise(p: vec2<f32>) -> f32 {
-    let cell = floor(p);
+fn noise(p: vec2<f32>) -> f32 {
+    let i = floor(p);
     let f = fract(p);
-    let s = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
-    let a = dot(grad2(cell), f);
-    let b = dot(grad2(cell + vec2<f32>(1.0, 0.0)), f - vec2<f32>(1.0, 0.0));
-    let c = dot(grad2(cell + vec2<f32>(0.0, 1.0)), f - vec2<f32>(0.0, 1.0));
-    let d = dot(grad2(cell + vec2<f32>(1.0, 1.0)), f - vec2<f32>(1.0, 1.0));
-    return mix(mix(a, b, s.x), mix(c, d, s.x), s.y) * 0.72 + 0.5;
+    let u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash21(i), hash21(i + vec2<f32>(1.0, 0.0)), u.x),
+        mix(hash21(i + vec2<f32>(0.0, 1.0)), hash21(i + vec2<f32>(1.0, 1.0)), u.x),
+        u.y,
+    );
 }
 
-// 4-octave billowing fBM rotated slightly between octaves to break any axis alignment.
-fn billow_fbm(p_in: vec2<f32>) -> f32 {
+fn fbm(p_in: vec2<f32>) -> f32 {
     var p = p_in;
     var sum = 0.0;
-    var amp = 0.52;
-    let rot = mat2x2<f32>(0.80, -0.60, 0.60, 0.80);
-    for (var i = 0; i < 4; i++) {
-        // Soft abs-inverted ridge gives rounded cumulus tops instead of sharp valleys.
-        let n = gnoise(p) * 2.0 - 1.0;
-        let billow = 1.0 - abs(n);
-        sum += billow * billow * amp;
-        p = rot * p * 2.04 + vec2<f32>(11.3, 5.7);
-        amp *= 0.49;
+    var amp = 0.5;
+    let turn = mat2x2<f32>(0.80, -0.60, 0.60, 0.80);
+    for (var i = 0; i < 5; i++) {
+        sum += noise(p) * amp;
+        p = turn * p * 2.03 + vec2<f32>(11.3, 5.7);
+        amp *= 0.5;
     }
     return sum;
 }
 
-fn cloud_height(p: vec2<f32>, t: f32) -> f32 {
-    let drift_a = vec2<f32>(t * 0.045, t * 0.022);
-    let drift_b = vec2<f32>(t * 0.026, -t * 0.015);
-    let warp = vec2<f32>(
-        gnoise(p * 0.05 + drift_b),
-        gnoise(p * 0.05 + vec2<f32>(9.1, 4.7) + drift_b),
-    ) - 0.5;
-    let q = p * 0.068 + warp * 1.45 + drift_a;
-    let main = billow_fbm(q);
-    let fine = billow_fbm(p * 0.145 - drift_a * 0.7 + warp * 0.8);
-    return main * 0.74 + fine * 0.26;
+fn stars(p: vec2<f32>, t: f32, share: f32) -> f32 {
+    let id = floor(p);
+    if hash21(id + 31.0) > share {
+        return 0.0;
+    }
+    let spot = 0.15 + 0.7 * vec2<f32>(hash21(id + 3.0), hash21(id + 9.0));
+    let d = distance(fract(p), spot);
+    let twinkle = 0.6 + 0.4 * sin(t * (0.7 + 2.0 * hash21(id + 5.0)) + hash21(id) * 40.0);
+    return (1.0 - smoothstep(0.02, 0.09, d)) * twinkle + exp(-d * 14.0) * 0.25 * twinkle;
 }
 
 @fragment
 fn fragment(vertex: VertexOutput) -> @location(0) vec4<f32> {
-    let world_xz = vertex.world_position.xz;
-    let t = cloud.crest.a;
-    let sun_dir = normalize(cloud.sun.xy);
-    let rel = world_xz - cloud.sun.zw;
-    let radial = length(rel);
+    let world = vertex.world_position.xz;
+    let t = cloud.deep.a;
+    let player = cloud.at.xy;
+    let dark = cloud.glow.a;
 
-    // Sample main cloud deck and a second lower parallax deck.
-    let h = cloud_height(world_xz, t);
-    let h_sun = cloud_height(world_xz + sun_dir * 2.4, t);
-    let h_low = cloud_height(world_xz * 0.72 + vec2<f32>(18.4, -9.2), t * 0.55);
+    // Farther layers follow the player more closely, so they appear to lie deeper.
+    let far = world - player * 0.75;
+    let middle = world - player * 0.45;
+    let near = world - player * 0.15;
 
-    // Directional slope shading fakes real volumetric sunlit cloud thickness.
-    let slope = clamp((h - h_sun) * 3.6 + 0.52, 0.0, 1.0);
-    let density = smoothstep(0.28, 0.78, h);
-    let lower_mix = smoothstep(0.22, 0.76, h_low);
+    var color = cloud.deep.rgb * (0.55 + 0.45 * fbm(far * 0.02));
+    let pin = stars(far * 0.75, t, 0.22) * 0.8 + stars(middle * 0.33 + 17.0, t, 0.14);
+    color += mix(vec3<f32>(1.0), cloud.glow.rgb, 0.45) * pin * (0.55 + 1.6 * dark);
 
-    // Deep troughs show cool dusty lavender-peach; sunlit tops glow warm creamy ivory.
-    var color = mix(cloud.trough.rgb * 0.88, cloud.trough.rgb, lower_mix);
-    let lit_factor = clamp(slope * 0.78 + density * 0.34, 0.0, 1.0);
-    let billow_col = mix(cloud.trough.rgb, cloud.crest.rgb, smoothstep(0.18, 0.86, lit_factor));
-    color = mix(color, billow_col, smoothstep(0.12, 0.65, h));
+    // A deep nebula of mist.
+    let warp = vec2<f32>(fbm(far * 0.045 + t * 0.008), fbm(far * 0.045 + vec2<f32>(7.0, 3.0) - t * 0.006));
+    let deep_cloud = fbm(far * 0.055 + warp * 2.2 + vec2<f32>(t * 0.01, 0.0));
+    color = mix(color, cloud.mist.rgb * 0.55, smoothstep(0.42, 0.72, deep_cloud) * 0.85);
+    let heart = smoothstep(0.60, 0.80, deep_cloud);
+    color += cloud.glow.rgb * heart * heart * (0.10 + 0.12 * dark);
 
-    // Soft silver-gold rim highlight along ridges facing the sun.
-    let rim = smoothstep(0.56, 0.92, slope) * smoothstep(0.45, 0.82, h);
-    color += vec3<f32>(0.12, 0.09, 0.05) * rim;
+    // Wisps passing close under the plinth.
+    let swirl = fbm(near * 0.09 - vec2<f32>(t * 0.03, t * 0.012));
+    let wisp = fbm(middle * 0.11 + swirl * 2.6 + vec2<f32>(t * 0.022, 0.0));
+    let veil = smoothstep(0.50, 0.82, wisp);
+    color = mix(color, cloud.mist.rgb, veil * 0.62);
+    color += cloud.glow.rgb * pow(veil, 3.0) * 0.08;
 
-    // Soft luminous mist collar hugging the courtyard plinth & causeway foundations so no hard
-    // wall edges ever cut out against a flat background.
-    let arena_r = cloud.trough.a;
-    let contact_mist = 1.0 - smoothstep(arena_r * 0.78, arena_r * 1.48, radial);
-    color = mix(color, cloud.crest.rgb, contact_mist * 0.42);
-
-    // Subtle seamless horizon fade into the region fog colour.
-    let far_fade = smoothstep(38.0, 92.0, radial);
-    color = mix(color, cloud.horizon.rgb, far_fade * 0.88);
+    // A luminous collar where the plinth sinks into the mist.
+    let radial = distance(world, cloud.at.zw);
+    let collar = 1.0 - smoothstep(cloud.mist.a * 0.55, cloud.mist.a * 1.35, radial);
+    color = mix(color, cloud.mist.rgb * 1.15, collar * (0.20 + 0.25 * swirl));
 
     return vec4<f32>(color, 1.0);
 }
