@@ -4,3 +4,4 @@ pub mod enemies;
 pub mod hazards;
 pub mod mods;
 pub mod shells;
+pub mod wardens;

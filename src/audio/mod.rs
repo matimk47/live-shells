@@ -382,6 +382,9 @@ fn forward_events(
             Event::PlayerHit { pos } => SoundEvent::PlayerHit {
                 pan: pan_for(pos.x, center_x),
             },
+            Event::PetalLost { .. } => continue,
+            Event::PetalRegrown { .. } => SoundEvent::Collected { pan: player_pan },
+            Event::RunLost => SoundEvent::Fell { pan: player_pan },
             Event::RoomCleared => SoundEvent::RoomCleared,
             Event::Dashed => SoundEvent::Dashed { pan: player_pan },
         };

@@ -1,0 +1,9 @@
+(
+    id: "trap_alley",
+    footprint_radius: 3.2,
+    items: [
+        (hazard: "rope_trap", offset: (0.0, -0.6)),
+        (hazard: "amber_crystal", offset: (-1.8, 0.8)),
+        (hazard: "amber_crystal", offset: (1.8, 0.8)),
+    ],
+)

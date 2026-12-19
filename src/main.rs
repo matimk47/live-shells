@@ -1,3 +1,4 @@
+mod archways;
 mod arena;
 mod audio;
 mod camera;
@@ -134,7 +135,18 @@ fn main() -> AppExit {
         eprintln!("content error: no shape called {DEFAULT_SHAPE:?}");
         return AppExit::error();
     };
-    let session = Session::new(shape, &catalog);
+    let mut session = if !args.demo
+        && !args.sandbox
+        && let Some(save) = persistence::load()
+        && let Some(resumed) = Session::resume(save, &catalog)
+    {
+        resumed
+    } else {
+        Session::new(shape, &catalog)
+    };
+    if args.demo || args.sandbox {
+        session.run.save_enabled = false;
+    }
 
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -160,6 +172,7 @@ fn main() -> AppExit {
         style::plugin,
         input::plugin,
         arena::plugin,
+        archways::plugin,
         entities::plugin,
         player::plugin,
         shells::plugin,

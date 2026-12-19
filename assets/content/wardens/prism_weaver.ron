@@ -1,0 +1,12 @@
+(
+    id: "prism_weaver",
+    name: "The Prism Weaver",
+    behavior_id: "prism_weaver",
+    tags: [breakable, reflector, conductive],
+    radius: 1.8,
+    health: 10.0,
+    body: (mass: 6.0, drag: 2.5, airborne: true, contact: true),
+    look: Crystal,
+    color: Some("#C9A45C"),
+    params: {"telegraph_secs": 1.0, "shot_speed": 10.5, "cooldown_secs": 2.4},
+)

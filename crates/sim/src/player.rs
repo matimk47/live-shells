@@ -26,6 +26,9 @@ pub struct Player {
     pub shimmer: f32,
     /// Seconds left of a speed pulse.
     pub boost: f32,
+    /// Diegetic shield petals (3 max, 0 triggers soft run reset).
+    pub petals: u8,
+    pub max_petals: u8,
     dash_dir: Vec2,
 }
 
@@ -45,7 +48,18 @@ impl Player {
             invuln: 0.0,
             shimmer: 0.0,
             boost: 0.0,
+            petals: 3,
+            max_petals: 3,
             dash_dir: Vec2::NEG_Y,
+        }
+    }
+
+    pub fn regrow_petal(&mut self) -> bool {
+        if self.petals < self.max_petals {
+            self.petals += 1;
+            true
+        } else {
+            false
         }
     }
 
@@ -72,7 +86,14 @@ impl Player {
         }
         self.invuln = rules::HURT_INVULN_SECS;
         self.vel += (self.pos - from).normalize_or(Vec2::Y) * rules::HURT_KNOCKBACK;
+        self.petals = self.petals.saturating_sub(1);
         events.push(Event::PlayerHit { pos: self.pos });
+        events.push(Event::PetalLost {
+            remaining: self.petals,
+        });
+        if self.petals == 0 {
+            events.push(Event::RunLost);
+        }
     }
 
     /// The hover cushion at a drop: cancels movement towards `center` more the deeper the

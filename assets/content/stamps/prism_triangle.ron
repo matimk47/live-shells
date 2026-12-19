@@ -1,0 +1,9 @@
+(
+    id: "prism_triangle",
+    footprint_radius: 3.6,
+    items: [
+        (hazard: "prism_mirror", offset: (-2.0, -1.0), rotation_deg: 35.0),
+        (hazard: "prism_mirror", offset: (2.0, -1.0), rotation_deg: -35.0),
+        (hazard: "amber_crystal", offset: (0.0, 1.5)),
+    ],
+)

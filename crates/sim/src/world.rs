@@ -411,8 +411,18 @@ impl World {
             !taken && p.left > 0.0
         });
         self.entities.retain(|e| !e.body.dead);
-        if self.had_foes && !self.cleared && !self.entities.iter().any(|e| e.body.foe) {
+        if self.had_foes
+            && !self.cleared
+            && !self.entities.iter().any(|e| e.body.foe && e.body.alive())
+        {
             self.cleared = true;
+            // Once all foes are down together (including linked Twin Pendulums), don't revive them.
+            for e in &mut self.entities {
+                if e.body.foe && e.body.down > 0.0 {
+                    e.body.dead = true;
+                    e.body.down = 0.0;
+                }
+            }
             events.push(Event::RoomCleared);
         }
     }

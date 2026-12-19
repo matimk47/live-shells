@@ -7,8 +7,33 @@
 | 2: Content registry and core verbs | Done (2026-12-18); owner playtested: "fine" |
 | 3: Art, shaders and juice | Done (2026-12-18); owner approved ("Its fine so lets continue") |
 | 4: Procedural audio | Done (2026-12-18); owner approved ("These are good") |
-| 5: Seamless world stitching, wardens and persistence | **In progress** |
-| 6 | Not started |
+| 5: Seamless world stitching, wardens and persistence | Done (2026-12-19); owner approved ("Continue to the next phase") |
+| 6: Pause menu, polish and verification | In progress |
+
+## Phase 5 handoff
+
+Branch `phase-5` (branched from `phase-4` commit `8410cf1`).
+
+Done:
+- **Content (`assets/content/`):**
+  - 3 regions: `01_sunlit_sandstone_canyon.ron`, `02_sunken_jade_oasis.ron`, `03_twilight_basalt_salt_flats.ron` (palettes, environments, scales and weighted pools matching `SPEC.md`).
+  - 4 playable shapes (`wide_basin`, `pillar_ring`, `canyon_bend`, `twin_islands`) — all pass obstacle gap, doorway and adversarial dummy-clearance checks.
+  - 4 stamps (`crystal_and_boulder`, `prism_triangle`, `crystal_cluster`, `trap_alley`).
+  - 3 Sanctum Wardens (`bastion_crab`, `twin_pendulums`, `prism_weaver`) — all tagged `breakable`, validated and registered.
+- **Sim (`crates/sim/`):**
+  - `src/behaviors/wardens.rs`: `BastionCrab` (rotating armor plates blocking light hits, vulnerable in gaps or to `Heavy`/blasts), `TwinPendulum` (linked jade bells with 4.5 s anti-stalemate revive; room clears when both are downed together in `world.rs`), and `PrismWeaver` (gliding diamond firing telegraphed 3-bolt fans).
+  - `src/worldgen.rs`: deterministic seeded clearing generator honoring ≥ 9.0 m entrance clearance, ≥ 3.2 m obstacle/stamp gaps, weighted pools, Risk vs. Chill exit archways, and Sanctum Warden encounters every 5 clearings (offering Frame Mods and transitioning to the next region).
+  - Diegetic shield petals on `Player` (`petals: 3`): lose 1 on hit (`PetalLost` / `RunLost` at 0), regrow 1 on no-hit room clear or 3+ enemy single-recall skewer (`PetalRegrown`).
+  - Integration tests in `crates/sim/tests/phase5.rs` (plus updated `verbs.rs` invuln assertion to count `PlayerHit`).
+- **Game & Persistence (`src/`):**
+  - `src/archways.rs`: architectural monolith exit archways with glowing turquoise (Chill) / amber-gold (Risk) portals when cleared, spinning reward orbs tinted from `.ron` definitions, and dropped-shell pickups when all 4 slots are full.
+  - `src/player/mod.rs`: 3 orbiting translucent shield petals synced to `player.petals`.
+  - `src/session.rs` & `src/persistence/mod.rs`: seamless archway transitions, clip expansion up to 4 slots (popping oldest shell when full), soft 0.52 s reset on `RunLost`, and zero-dependency atomic XDG auto-save/resume (`$XDG_DATA_HOME/live-shells/run.save`). Skipped during `--demo` / `--sandbox`.
+  - `src/audio/mod.rs`: wired `PetalLost`, `PetalRegrown` and `RunLost`.
+
+Open to verify during playtest:
+- Clear the starting room, try both Chill and Risk exit archways, fight a Warden at depth 5, test quit/resume from the XDG save, and check the visual look of the orbiting shield petals and archway portals.
+- Next (Phase 6): controller-navigable minimal Pause menu (volumes, Pixel Mode, Screenshake, Restart Run, Quit), final audit and `CONTENT_GUIDE.md`.
 
 ## Phase 4 handoff
 

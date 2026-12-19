@@ -344,7 +344,11 @@ fn one_hit_gives_a_moment_of_safety() {
     game.player.invuln = 0.0;
     game.player.hurt(Vec2::ZERO, &mut events);
     game.player.hurt(Vec2::ZERO, &mut events);
-    assert_eq!(events.len(), 1);
+    let hits = events
+        .iter()
+        .filter(|e| matches!(e, Event::PlayerHit { .. }))
+        .count();
+    assert_eq!(hits, 1);
     assert!(game.player.invuln >= rules::HURT_INVULN_SECS - 0.001);
 }
 

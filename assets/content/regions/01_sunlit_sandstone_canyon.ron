@@ -21,23 +21,37 @@
     // D major pentatonic.
     scale: (root_hz: 293.66, semitones: [0, 2, 4, 7, 9]),
     pools: (
-        shapes: [(id: "wide_basin", weight: 1.0)],
-        stamps: [(id: "crystal_and_boulder", weight: 1.0)],
+        shapes: [
+            (id: "wide_basin", weight: 1.2),
+            (id: "pillar_ring", weight: 1.0),
+            (id: "canyon_bend", weight: 0.9),
+            (id: "twin_islands", weight: 0.8),
+        ],
+        stamps: [
+            (id: "crystal_and_boulder", weight: 1.2),
+            (id: "prism_triangle", weight: 0.8),
+            (id: "crystal_cluster", weight: 1.0),
+            (id: "trap_alley", weight: 0.7),
+        ],
         hazards: [
-            (id: "amber_crystal", weight: 1.0),
+            (id: "amber_crystal", weight: 1.2),
             (id: "stone_boulder", weight: 1.0),
-            (id: "prism_mirror", weight: 1.0),
-            (id: "chasm", weight: 1.0),
-            (id: "thermal_vent", weight: 1.0),
-            (id: "rope_trap", weight: 1.0),
+            (id: "prism_mirror", weight: 0.9),
+            (id: "chasm", weight: 0.7),
+            (id: "thermal_vent", weight: 0.8),
+            (id: "rope_trap", weight: 0.7),
         ],
         enemies: [
             (id: "stone_sentinel", weight: 1.0),
             (id: "shield_crab", weight: 1.0),
-            (id: "bell_drone", weight: 1.0),
-            (id: "pebble_bot", weight: 1.0),
+            (id: "bell_drone", weight: 0.9),
+            (id: "pebble_bot", weight: 1.2),
         ],
-        wardens: [(id: "bastion_crab", weight: 1.0)],
+        wardens: [
+            (id: "bastion_crab", weight: 1.0),
+            (id: "twin_pendulums", weight: 0.8),
+            (id: "prism_weaver", weight: 0.8),
+        ],
         shells: [
             (id: "kinetic_standard", weight: 1.0),
             (id: "heavy_slug", weight: 1.0),

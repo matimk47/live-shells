@@ -1,0 +1,71 @@
+(
+    id: "twilight_basalt_salt_flats",
+    name: "Twilight Basalt & Salt Flats",
+    palette: (
+        ground: "#DCE0EA",
+        wall: "#3C4050",
+        wall_top: "#C9A45C",
+        shadow: "#544B6E",
+        accent: "#FFB347",
+        telegraph: "#F26C6C",
+        water: None,
+    ),
+    environment: (
+        ripple: 0.72,
+        cracks: 0.6,
+        friction: 0.88,
+        fog: 0.16,
+        sun_azimuth_deg: 155.0,
+        sun_elevation_deg: 28.0,
+        motes: 0.65,
+    ),
+    // C major pentatonic (cool, resonant twilight ring).
+    scale: (root_hz: 261.63, semitones: [0, 2, 4, 7, 9]),
+    pools: (
+        shapes: [
+            (id: "canyon_bend", weight: 1.3),
+            (id: "pillar_ring", weight: 1.2),
+            (id: "wide_basin", weight: 0.8),
+            (id: "twin_islands", weight: 0.8),
+        ],
+        stamps: [
+            (id: "crystal_cluster", weight: 1.3),
+            (id: "prism_triangle", weight: 1.2),
+            (id: "trap_alley", weight: 1.1),
+            (id: "crystal_and_boulder", weight: 0.9),
+        ],
+        hazards: [
+            (id: "amber_crystal", weight: 1.3),
+            (id: "stone_boulder", weight: 1.1),
+            (id: "prism_mirror", weight: 1.2),
+            (id: "chasm", weight: 1.1),
+            (id: "thermal_vent", weight: 1.0),
+            (id: "rope_trap", weight: 1.0),
+        ],
+        enemies: [
+            (id: "stone_sentinel", weight: 1.3),
+            (id: "shield_crab", weight: 1.2),
+            (id: "bell_drone", weight: 1.1),
+            (id: "pebble_bot", weight: 0.9),
+        ],
+        wardens: [
+            (id: "prism_weaver", weight: 1.4),
+            (id: "bastion_crab", weight: 1.0),
+            (id: "twin_pendulums", weight: 1.0),
+        ],
+        shells: [
+            (id: "kinetic_standard", weight: 0.7),
+            (id: "heavy_slug", weight: 1.2),
+            (id: "tether_shell", weight: 1.2),
+            (id: "prism_shell", weight: 1.3),
+            (id: "vortex_shell", weight: 1.1),
+            (id: "arc_shell", weight: 1.2),
+        ],
+        mods: [
+            (id: "curved_recall", weight: 1.2),
+            (id: "superheated_bounce", weight: 1.3),
+            (id: "wide_catch", weight: 1.0),
+            (id: "catch_shockwave", weight: 1.2),
+        ],
+    ),
+)

@@ -59,8 +59,7 @@ pub fn validate(content: &Content, registry: &Registry) -> Vec<String> {
     for (kind, list, has_behaviour) in [
         ("hazard", &content.hazards, true),
         ("enemy", &content.enemies, true),
-        // Wardens get theirs in Phase 5.
-        ("warden", &content.wardens, false),
+        ("warden", &content.wardens, true),
     ] {
         for def in list {
             let at = format!("{kind} `{}`", def.id);

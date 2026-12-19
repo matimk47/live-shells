@@ -1,0 +1,13 @@
+(
+    id: "twin_pendulums",
+    name: "The Twin Pendulums",
+    behavior_id: "twin_pendulum",
+    tags: [breakable, conductive, bouncy],
+    radius: 1.5,
+    health: 7.0,
+    body: (mass: 5.0, drag: 3.0, airborne: true, contact: true),
+    look: Bell,
+    color: Some("#3E9B9D"),
+    cluster: 2,
+    params: {"revive_secs": 4.5, "orbit_speed": 0.9},
+)

@@ -80,6 +80,9 @@ pub enum Event {
     ShotBroken { pos: Vec2 },
     Collected { pos: Vec2 },
     PlayerHit { pos: Vec2 },
+    PetalLost { remaining: u8 },
+    PetalRegrown { count: u8 },
+    RunLost,
     RoomCleared,
     Dashed,
 }
@@ -129,6 +132,9 @@ pub struct Game {
     fire_buffer: f32,
     dash_buffer: f32,
     catch: CatchWindow,
+    pub took_hit_this_room: bool,
+    recall_kills: u8,
+    recall_rewarded: bool,
 }
 
 impl Game {
@@ -149,6 +155,9 @@ impl Game {
             fire_buffer: 0.0,
             dash_buffer: 0.0,
             catch: CatchWindow::default(),
+            took_hit_this_room: false,
+            recall_kills: 0,
+            recall_rewarded: false,
         };
         game.set_clip_size(shell::START_CLIP);
         game
@@ -286,6 +295,9 @@ impl Game {
         self.fire_buffer = 0.0;
         self.dash_buffer = 0.0;
         self.catch = CatchWindow::default();
+        self.took_hit_this_room = false;
+        self.recall_kills = 0;
+        self.recall_rewarded = false;
     }
 
     /// The slot that fires next: the first ready shell in slot order after the last shot.
@@ -435,7 +447,35 @@ impl Game {
             &mut self.shells,
             events,
         );
+        if events[start..]
+            .iter()
+            .any(|e| matches!(e, Event::PlayerHit { .. }))
+        {
+            self.took_hit_this_room = true;
+        }
+        let any_recalling = self.shells.iter().any(|s| s.state == ShellState::Recalling);
+        if any_recalling {
+            let kills = events[start..]
+                .iter()
+                .filter(|e| matches!(e, Event::Destroyed { .. }))
+                .count() as u8;
+            self.recall_kills = self.recall_kills.saturating_add(kills);
+            if self.recall_kills >= 3 && !self.recall_rewarded && self.player.regrow_petal() {
+                self.recall_rewarded = true;
+                events.push(Event::PetalRegrown {
+                    count: self.player.petals,
+                });
+            }
+        } else {
+            self.recall_kills = 0;
+            self.recall_rewarded = false;
+        }
         if events[start..].contains(&Event::RoomCleared) {
+            if !self.took_hit_this_room && self.player.regrow_petal() {
+                events.push(Event::PetalRegrown {
+                    count: self.player.petals,
+                });
+            }
             for kit in &mut self.mods {
                 kit.hooks.on_room_clear(&mut self.player, &mut self.world);
             }

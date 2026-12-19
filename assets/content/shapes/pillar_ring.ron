@@ -1,0 +1,18 @@
+(
+    id: "pillar_ring",
+    boundary: [
+        (-16.5, -5.5), (-16.5, 5.5), (-10.5, 11.5), (10.5, 11.5),
+        (16.5, 5.5), (16.5, -5.5), (10.5, -11.5), (-10.5, -11.5),
+    ],
+    obstacles: [
+        Pillar(center: (-6.5, -4.5), radius: 1.35),
+        Pillar(center: (6.5, -4.5), radius: 1.35),
+        Pillar(center: (-6.5, 4.5), radius: 1.35),
+        Pillar(center: (6.5, 4.5), radius: 1.35),
+    ],
+    entrance: (0.0, 11.5),
+    exits: [(-7.5, -11.5), (0.0, -11.5), (7.5, -11.5)],
+    water: [
+        (center: (0.0, 0.0), radius: 3.1),
+    ],
+)
