@@ -13,24 +13,24 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::ui::IsDefaultUiCamera;
 use bevy::window::PrimaryWindow;
-use sim::framing::{center_offset, required_distance};
-use sim::tuning::camera::{DISTANCE, FOV_Y_DEG, MAX_ZOOM_OUT, PITCH_DEG};
+use sim::tuning::camera::{FOV_Y_DEG, MAX_ZOOM_OUT, PITCH_DEG};
 
-use crate::arena::WALL_HEIGHT;
-use crate::session::Session;
+use crate::session::{LAUNCH_SECS, RESET_FADE_SECS, RunPhase, Session};
 use crate::shading::Film;
 use crate::style::Style;
 use crate::vfx::Shake;
 
-const LOOK_AHEAD: f32 = 0.9;
-/// Critically damped spring for the look-ahead.
+/// Tight follow distance so characters, carved stone, and bullet fans read boldly while
+/// large ~80×53 m labyrinth rooms scroll smoothly offscreen.
+const FOLLOW_DISTANCE: f32 = 27.0;
+const TITLE_DISTANCE: f32 = 19.5;
+const LOOK_AHEAD: f32 = 2.3;
+/// Critically damped spring for the look-ahead and camera focus.
 const SPRING: f32 = 36.0;
 const DAMPING: f32 = 12.0;
-/// Room left around the outline for the look-ahead and rim walls.
-const MARGIN: f32 = 1.0;
-/// Shells beyond this share of the way to the edge ease the camera out.
-const EDGE: f32 = 0.75;
-const EDGE_ZOOM: f32 = 1.1;
+const FOCUS_EASE: f32 = 7.5;
+/// Shells beyond this distance from the player gently nudge zoom out during recall.
+const RECALL_ZOOM_OUT: f32 = 1.16;
 
 /// Resolution of the optional low-res Pixel Mode render target.
 pub const PIXEL_WIDTH: u32 = 640;
@@ -73,9 +73,11 @@ struct PixelCamera;
 
 #[derive(Component, Default)]
 struct Rig {
+    focus: Vec2,
     lean: Vec2,
     lean_velocity: Vec2,
     zoom: f32,
+    target: Vec3,
 }
 
 pub fn plugin(app: &mut App) {
@@ -101,15 +103,15 @@ fn spawn(mut commands: Commands) {
             },
             ..default()
         },
-        // Lush selective bloom giving warm halation on brass glints, opal shells and energy slits.
+        // Crisp selective bloom (kept tight so sunlit stone stays sharp and high-contrast).
         Bloom {
-            intensity: 0.22,
-            low_frequency_boost: 0.72,
-            low_frequency_boost_curvature: 0.92,
+            intensity: 0.14,
+            low_frequency_boost: 0.42,
+            low_frequency_boost_curvature: 0.85,
             high_pass_frequency: 1.0,
             prefilter: BloomPrefilter {
-                threshold: 1.05,
-                threshold_softness: 0.35,
+                threshold: 1.22,
+                threshold_softness: 0.28,
             },
             composite_mode: BloomCompositeMode::Additive,
             ..default()
@@ -122,6 +124,7 @@ fn spawn(mut commands: Commands) {
         },
         Film {
             params: Vec4::new(0.0, 0.012, 0.50, 1.0),
+            ..default()
         },
         Projection::from(PerspectiveProjection {
             fov: FOV_Y_DEG.to_radians(),
@@ -135,14 +138,17 @@ fn spawn(mut commands: Commands) {
     ));
 }
 
-fn update_film(style: Res<Style>, camera: Single<(&mut DistanceFog, &Transform), With<Camera3d>>) {
-    let (mut fog, transform) = camera.into_inner();
+fn update_film(
+    style: Res<Style>,
+    camera: Single<(&mut DistanceFog, &Transform, &Rig), With<Camera3d>>,
+) {
+    let (mut fog, transform, rig) = camera.into_inner();
     fog.color = style.fog_color;
-    // Anchor haze beyond the back wall so the entire courtyard stays crisp and steady.
-    let dist = transform.translation.length().max(28.0);
+    // Anchor haze to camera-to-target distance so scrolling across big rooms stays crisp.
+    let dist = transform.translation.distance(rig.target).max(20.0);
     fog.falloff = FogFalloff::Linear {
-        start: dist + 20.0,
-        end: dist + 62.0,
+        start: dist + 18.0,
+        end: dist + 58.0,
     };
 }
 
@@ -217,62 +223,81 @@ fn sync_pixel_mode(
 
 fn follow(
     time: Res<Time>,
+    fixed: Res<Time<Fixed>>,
     session: Res<Session>,
     shake: Res<Shake>,
     camera: Single<(&Camera, &mut Transform, &mut Rig), With<Camera3d>>,
 ) {
     let (camera, mut transform, mut rig) = camera.into_inner();
     let game = &session.game;
+    let player_pos = game
+        .player
+        .prev_pos
+        .lerp(game.player.pos, fixed.overstep_fraction());
     let pitch = PITCH_DEG.to_radians();
     let fov = FOV_Y_DEG.to_radians();
     let aspect = camera
         .logical_viewport_size()
         .map_or(16.0 / 9.0, |size| size.x / size.y.max(1.0));
+    let (min_b, max_b) = game.arena.bounds();
+    let center = (min_b + max_b) * 0.5;
+    let half = ((max_b - min_b) * 0.5).max(Vec2::ONE);
 
-    let center = game.arena.center();
-    let outline = || {
-        game.arena.boundary.iter().flat_map(move |&p| {
-            let p = p + (p - center).normalize_or_zero() * MARGIN;
-            [Vec3::new(p.x, 0.0, p.y), Vec3::new(p.x, WALL_HEIGHT, p.y)]
-        })
-    };
-    let look_at = |distance: f32, lean: Vec2| {
-        Vec3::new(
-            center.x + lean.x,
-            0.0,
-            center.y + lean.y + center_offset(distance, pitch, fov),
-        )
-    };
-    let mut distance = DISTANCE;
-    for _ in 0..3 {
-        distance = required_distance(outline(), look_at(distance, Vec2::ZERO), pitch, fov, aspect)
-            .max(DISTANCE);
-    }
-
-    let half = game
-        .arena
-        .boundary
-        .iter()
-        .fold(Vec2::ONE, |half, &p| half.max((p - center).abs()));
-    let spread = game
+    // Subtle zoom-out when shells are far away or recall is held.
+    let farthest = game
         .shells
         .iter()
         .filter(|s| s.is_out())
-        .map(|s| ((s.pos - center).abs() / half).max_element())
-        .fold(0.0, f32::max);
-    let edge = ((spread - EDGE) / (1.0 - EDGE)).clamp(0.0, 1.0);
-    let zoom_goal = (1.0 + (EDGE_ZOOM - 1.0) * edge).min(MAX_ZOOM_OUT);
+        .map(|s| s.pos.distance(game.player.pos))
+        .fold(0.0_f32, f32::max);
+    let spread_t = ((farthest - 10.0) / 16.0).clamp(0.0, 1.0);
+    let recall_bias = if game.recall_held { 0.06 } else { 0.0 };
+    let zoom_goal = (1.0 + (RECALL_ZOOM_OUT - 1.0) * spread_t + recall_bias).min(MAX_ZOOM_OUT);
 
     // Capped so a long hitch cannot make the spring explode.
     let dt = time.delta_secs().min(0.05);
+    rig.zoom += (zoom_goal - rig.zoom) * (1.0 - (-2.8 * dt).exp());
+
+    let distance = match session.run.phase {
+        RunPhase::Title { .. } => TITLE_DISTANCE,
+        RunPhase::Launching { timer } => {
+            let t = (timer / LAUNCH_SECS).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - t) * (1.0 - t);
+            TITLE_DISTANCE + (FOLLOW_DISTANCE * rig.zoom - TITLE_DISTANCE) * ease
+        }
+        RunPhase::Dying { timer } => {
+            let t = (timer / RESET_FADE_SECS).clamp(0.0, 1.0);
+            let ease = t * t * (3.0 - 2.0 * t);
+            FOLLOW_DISTANCE * rig.zoom * (1.0 - 0.18 * ease)
+        }
+        RunPhase::Playing => FOLLOW_DISTANCE * rig.zoom,
+    };
     let pull = (game.player.aim * LOOK_AHEAD - rig.lean) * SPRING - rig.lean_velocity * DAMPING;
     rig.lean_velocity += pull * dt;
     let step = rig.lean_velocity * dt;
     rig.lean += step;
-    rig.zoom += (zoom_goal - rig.zoom) * (1.0 - (-2.0 * dt).exp());
 
-    let distance = distance * rig.zoom;
-    let target = look_at(distance, rig.lean) + shake.offset;
+    // Gentle soft clamp so the viewport keeps the playable floor prominent while still showing
+    // the monolith rim and cloud sea along room edges.
+    let vis_half_y = (distance * (fov * 0.5).tan() / pitch.sin()).max(5.0);
+    let vis_half_x = (vis_half_y * aspect).max(7.0);
+    let clamp_x = (half.x - vis_half_x * 0.65).max(0.0);
+    let clamp_y = (half.y - vis_half_y * 0.62).max(0.0);
+
+    let desired = player_pos + rig.lean;
+    let clamped = Vec2::new(
+        desired.x.clamp(center.x - clamp_x, center.x + clamp_x),
+        desired.y.clamp(center.y - clamp_y, center.y + clamp_y),
+    );
+    if rig.focus.distance(clamped) > 22.0 {
+        // Snap cleanly across room transitions instead of panning across the cloud void.
+        rig.focus = clamped;
+    } else {
+        rig.focus = rig.focus.lerp(clamped, 1.0 - (-FOCUS_EASE * dt).exp());
+    }
+
+    let target = Vec3::new(rig.focus.x, 0.0, rig.focus.y) + shake.offset;
+    rig.target = target;
     *transform =
         Transform::from_translation(target + Vec3::new(0.0, pitch.sin(), pitch.cos()) * distance)
             .looking_at(target, Vec3::Y);

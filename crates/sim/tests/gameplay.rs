@@ -24,6 +24,7 @@ fn room(half: Vec2) -> Arena {
 /// An open room with aim assist off, so shots go exactly where aimed.
 fn game() -> Game {
     let mut game = Game::new(room(Vec2::new(16.0, 12.0)), Vec2::ZERO);
+    game.set_clip_size(3);
     game.tunables.assist_strength = 0.0;
     game
 }
@@ -285,7 +286,12 @@ fn no_shell_ever_escapes_a_concave_room() {
         .map(Vec2::from)
         .to_vec(),
         pillars: vec![(Vec2::new(-4.0, -2.0), 1.2)],
-        walls: vec![[Vec2::new(3.0, -3.0), Vec2::new(6.0, 0.0)]],
+        walls: vec![sim::arena::WallSeg::new(
+            Vec2::new(3.0, -3.0),
+            Vec2::new(6.0, 0.0),
+            sim::content::WallKind::Stone,
+        )],
+        ..Arena::default()
     };
     let mut seed = 7;
     let mut game = Game::new(arena, Vec2::new(0.0, -4.0));

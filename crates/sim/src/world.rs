@@ -3,13 +3,14 @@
 
 use glam::Vec2;
 
-use crate::arena::Arena;
+use crate::arena::{Arena, SPIKE_DAMAGE};
 use crate::collision::{Hit, closest_on_segment, reflect, segments_distance};
-use crate::content::Tag;
+use crate::content::{Tag, WallKind};
 use crate::entity::{
     Behavior, Body, Cause, Damage, Effects, Ink, Mark, Outcome, Peer, Seen, Senses, Tags,
 };
 use crate::game::Event;
+use crate::nav::NavField;
 use crate::player::Player;
 use crate::shell::{Shell, ShellState};
 use crate::tuning::{player as player_tune, shell as shell_tune, world as tune};
@@ -18,6 +19,16 @@ use crate::tuning::{player as player_tune, shell as shell_tune, world as tune};
 pub struct Entity {
     pub body: Body,
     pub mind: Box<dyn Behavior>,
+}
+
+/// Visual projectile archetype set by the firing behavior (no pairwise ID checks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ShotKind {
+    #[default]
+    Dart,
+    Chime,
+    Bastion,
+    Prism,
 }
 
 /// An enemy projectile.
@@ -29,16 +40,22 @@ pub struct Shot {
     /// Turned back by a mirror, it now hurts foes instead.
     pub friendly: bool,
     pub left: f32,
+    pub kind: ShotKind,
 }
 
 impl Shot {
     pub fn new(pos: Vec2, vel: Vec2) -> Self {
+        Self::with_kind(pos, vel, ShotKind::Dart)
+    }
+
+    pub fn with_kind(pos: Vec2, vel: Vec2, kind: ShotKind) -> Self {
         Self {
             pos,
             prev_pos: pos,
             vel,
             friendly: false,
             left: tune::SHOT_SECS,
+            kind,
         }
     }
 }
@@ -80,6 +97,8 @@ pub struct Impact {
     pub fuse: f32,
     /// Show where it will land while the fuse burns.
     pub warn: bool,
+    /// True for hostile detonations (such as charging bombers) that hurt the skater.
+    pub hurts_player: bool,
 }
 
 /// A mark that fades on its own.
@@ -107,14 +126,37 @@ pub struct Pickup {
     pub left: f32,
 }
 
+/// A beam segment emitted by a laser behavior (rebuilt each fixed tick).
+/// `hot` segments damage the skater and ignite explosive props; preview segments warn safely.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LaserSeg {
+    pub a: Vec2,
+    pub b: Vec2,
+    pub hot: bool,
+    /// True after bouncing off a `Mirror` wall or `Tag::Reflector` prism.
+    pub mirrored: bool,
+}
+
+/// How fast foes reload, as a share of what their `.ron` files say.
+#[derive(Debug, Clone, Copy)]
+pub struct Tempo(pub f32);
+
+impl Default for Tempo {
+    fn default() -> Self {
+        Self(1.0)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct World {
+    pub tempo: Tempo,
     pub entities: Vec<Entity>,
     pub shots: Vec<Shot>,
     pub shards: Vec<Shard>,
     pub impacts: Vec<Impact>,
     pub flashes: Vec<Flash>,
     pub pickups: Vec<Pickup>,
+    pub lasers: Vec<LaserSeg>,
     last_uid: u32,
     had_foes: bool,
     pub cleared: bool,
@@ -137,6 +179,7 @@ impl World {
     pub fn clear(&mut self) {
         *self = Self {
             last_uid: self.last_uid,
+            tempo: self.tempo,
             ..Self::default()
         };
     }
@@ -230,6 +273,7 @@ impl World {
                 tags: body.tags,
                 fuse: tune::BLAST_FUSE_SECS,
                 warn: false,
+                hurts_player: false,
             });
         }
         if body.respawn_secs > 0.0 {
@@ -348,6 +392,7 @@ impl World {
         self.impacts.extend(fx.impacts);
         self.flashes.extend(fx.flashes);
         self.pickups.extend(fx.pickups);
+        self.lasers.extend(fx.lasers);
     }
 
     /// Ground markings from behaviours, pending impacts and fading flashes.
@@ -370,20 +415,24 @@ impl World {
         &mut self,
         dt: f32,
         time: f32,
-        arena: &Arena,
+        arena: &mut Arena,
+        nav: Option<&NavField>,
         player: &mut Player,
         shells: &mut [Shell],
         events: &mut Vec<Event>,
     ) {
         let start = events.len();
-        let fx = self.think(dt, time, arena, player, shells);
+        self.lasers.clear();
+        let fx = self.think(dt, time, arena, nav, player, shells);
         self.apply_effects(fx, arena, player, shells, events);
-        self.move_bodies(dt, arena);
+        self.move_bodies(dt, arena, events);
         self.collide_bodies(arena, events);
         self.touch_player(arena, player, events);
         self.step_shots(dt, arena, player, shells, events);
         self.step_shards(dt, arena, events);
-        self.step_impacts(dt, player, shells, events);
+        self.step_lasers(player, events);
+        self.step_impacts(dt, arena, player, shells, events);
+        self.step_patches(dt, arena, player, events);
         if events[start..]
             .iter()
             .any(|e| matches!(e, Event::PlayerHit { .. }))
@@ -422,7 +471,13 @@ impl World {
                     e.body.dead = true;
                     e.body.down = 0.0;
                 }
+                e.mind.on_room_cleared(&mut e.body);
             }
+            // Disarm all spike grates, pending blasts, lasers, and leftover hostile projectiles.
+            arena.deactivate_traps();
+            self.shots.retain(|s| s.friendly);
+            self.impacts.clear();
+            self.lasers.clear();
             events.push(Event::RoomCleared);
         }
     }
@@ -433,6 +488,7 @@ impl World {
         dt: f32,
         time: f32,
         arena: &Arena,
+        nav: Option<&NavField>,
         player: &Player,
         shells: &[Shell],
     ) -> Effects {
@@ -459,10 +515,12 @@ impl World {
         let peers: Vec<Peer> = shells.iter().map(Shell::peer).collect();
         let senses = Senses {
             dt,
+            tempo: self.tempo.0,
             time,
             player_pos: player.pos,
             player_vel: player.vel,
             arena,
+            nav,
             others: &others,
             shells: &peers,
             drops: &drops,
@@ -542,22 +600,44 @@ impl World {
         self.absorb(fx);
     }
 
-    fn move_bodies(&mut self, dt: f32, arena: &Arena) {
+    fn move_bodies(&mut self, dt: f32, arena: &mut Arena, events: &mut Vec<Event>) {
         let mut bounces = Vec::new();
+        let mut cracked_hits = Vec::new();
         for e in &mut self.entities {
             let body = &mut e.body;
-            if !body.alive() || body.vel == Vec2::ZERO {
+            if !body.alive() {
                 continue;
             }
-            body.vel *= (-body.drag * dt).exp();
+            if !body.airborne && !body.floor {
+                let surf = arena.surface_at(body.pos, body.radius);
+                if surf.boost_vec != Vec2::ZERO && body.tags.has(Tag::Movable) {
+                    body.vel += surf.boost_vec * 0.85 * dt;
+                }
+                if body.vel != Vec2::ZERO {
+                    body.vel *= (-body.drag * surf.drag_scale * dt).exp();
+                }
+            } else if body.vel != Vec2::ZERO {
+                body.vel *= (-body.drag * dt).exp();
+            }
+            if body.vel == Vec2::ZERO {
+                continue;
+            }
             if body.vel.length() < 0.02 {
                 body.vel = Vec2::ZERO;
                 continue;
             }
             let delta = body.vel * dt;
+            let heavy_speed = body.tags.has(Tag::Heavy) && body.vel.length() > tune::CRUSH_SPEED;
             match arena.sweep(body.pos, delta, body.radius) {
                 Some(hit) => {
                     let contact = Arena::contact_point(body.pos, delta, hit);
+                    if heavy_speed
+                        && let Some((_, Some(wh))) =
+                            arena.sweep_projectile(body.pos, delta, body.radius)
+                        && wh.kind == WallKind::Cracked
+                    {
+                        cracked_hits.push(wh.index);
+                    }
                     body.pos = arena.hold_to_floor(body.pos, contact, body.radius);
                     bounces.push((body.uid, hit.normal));
                 }
@@ -566,6 +646,11 @@ impl World {
             if !crate::collision::point_in_polygon(body.pos, &arena.boundary) {
                 body.pos = arena.recover(body.pos, body.radius);
                 body.vel = Vec2::ZERO;
+            }
+        }
+        for wi in cracked_hits {
+            if let Some(pos) = arena.damage_wall(wi, 2.0) {
+                events.push(Event::WallBroken { pos });
             }
         }
         for (uid, normal) in bounces {
@@ -610,8 +695,10 @@ impl World {
                 for (heavy, speed, victim, side) in
                     [(&*a, into_b, &*b, -normal), (&*b, into_a, &*a, normal)]
                 {
+                    let friendly_fire_walk = heavy.foe && victim.foe && speed < 6.0;
                     if heavy.tags.has(Tag::Heavy)
                         && speed > tune::CRUSH_SPEED
+                        && !friendly_fire_walk
                         && victim.crush_cooldown <= 0.0
                     {
                         crushes.push((victim.uid, side, heavy.tags));
@@ -700,16 +787,22 @@ impl World {
                 shot.pos = Arena::contact_point(shot.pos, delta, hit);
                 shot.vel = reflect(shot.vel, hit.normal);
                 shot.friendly = true;
-            } else if arena.sweep(shot.pos, delta, tune::SHOT_RADIUS).is_some()
-                // Cover works: anything solid standing on the floor stops a shot. A turned
-                // shot is left to strike foes below.
-                || self.bodies().any(|b| {
-                    b.solid()
-                        && !b.airborne
-                        && !(shot.friendly && b.foe)
-                        && b.sweep(shot.pos, delta, tune::SHOT_RADIUS).is_some()
-                })
+            } else if let Some((hit, seg_hit)) =
+                arena.sweep_projectile(shot.pos, delta, tune::SHOT_RADIUS)
             {
+                if seg_hit.is_some_and(|w| w.kind == WallKind::Mirror) {
+                    shot.pos = Arena::contact_point(shot.pos, delta, hit);
+                    shot.vel = reflect(shot.vel, hit.normal) * 1.15;
+                    shot.friendly = true;
+                } else {
+                    return false;
+                }
+            } else if self.bodies().any(|b| {
+                b.solid()
+                    && !b.airborne
+                    && !(shot.friendly && b.foe)
+                    && b.sweep(shot.pos, delta, tune::SHOT_RADIUS).is_some()
+            }) {
                 return false;
             } else {
                 shot.pos += delta;
@@ -758,10 +851,10 @@ impl World {
             shard.left -= dt;
             shard.prev_pos = shard.pos;
             let delta = shard.vel * dt;
-            let wall = arena.sweep(shard.pos, delta, tune::SHARD_RADIUS);
+            let wall = arena.sweep_projectile(shard.pos, delta, tune::SHARD_RADIUS);
             let body = self
                 .first_hit(shard.pos, delta, tune::SHARD_RADIUS, &shard.touched)
-                .filter(|&(_, hit)| wall.is_none_or(|w| hit.t < w.t));
+                .filter(|&(_, hit)| wall.is_none_or(|(w, _)| hit.t < w.t));
             if let Some((uid, hit)) = body {
                 shard.touched.push(uid);
                 let damage = Damage {
@@ -777,7 +870,7 @@ impl World {
                         shard.vel = reflect(shard.vel, hit.normal);
                     }
                 }
-            } else if let Some(hit) = wall {
+            } else if let Some((hit, _)) = wall {
                 shard.pos = Arena::contact_point(shard.pos, delta, hit);
                 shard.vel = reflect(shard.vel, hit.normal);
             } else {
@@ -792,6 +885,7 @@ impl World {
     fn step_impacts(
         &mut self,
         dt: f32,
+        arena: &mut Arena,
         player: &mut Player,
         shells: &mut [Shell],
         events: &mut Vec<Event>,
@@ -805,6 +899,11 @@ impl World {
             .partition::<Vec<_>, _>(|i| i.fuse <= 0.0);
         self.impacts = waiting;
         for impact in due {
+            for pos in
+                arena.damage_walls_in_radius(impact.pos, impact.radius, impact.damage.max(2.0))
+            {
+                events.push(Event::WallBroken { pos });
+            }
             events.push(Event::Blast {
                 pos: impact.pos,
                 radius: impact.radius,
@@ -833,6 +932,11 @@ impl World {
                 self.apply_damage(uid, damage, events);
             }
             self.push_loose(impact.pos, impact.radius, impact.force, player, shells);
+            if impact.hurts_player
+                && player.pos.distance(impact.pos) <= impact.radius + player_tune::RADIUS * 0.4
+            {
+                player.hurt(impact.pos, events);
+            }
         }
     }
 
@@ -857,6 +961,84 @@ impl World {
         }
         self.shots
             .retain(|s| s.friendly || s.pos.distance(center) > radius);
+    }
+
+    fn step_lasers(&mut self, player: &mut Player, events: &mut Vec<Event>) {
+        if self.lasers.is_empty() {
+            return;
+        }
+        let mut ignited = Vec::new();
+        for seg in &self.lasers {
+            if !seg.hot {
+                continue;
+            }
+            if player.dash_left <= 0.0
+                && closest_on_segment(player.pos, seg.a, seg.b).distance(player.pos)
+                    <= player_tune::RADIUS + 0.16
+            {
+                player.hurt(seg.a, events);
+            }
+            for e in &self.entities {
+                let b = &e.body;
+                if b.solid()
+                    && b.tags.has(Tag::Explosive)
+                    && b.tags.has(Tag::Breakable)
+                    && closest_on_segment(b.pos, seg.a, seg.b).distance(b.pos) <= b.radius + 0.18
+                {
+                    ignited.push(b.uid);
+                }
+            }
+        }
+        for uid in ignited {
+            let damage = Damage {
+                amount: 2.0,
+                side: Vec2::Y,
+                tags: Tags::default(),
+                cause: Cause::Beam,
+            };
+            self.apply_damage(uid, damage, events);
+        }
+    }
+
+    fn step_patches(
+        &mut self,
+        dt: f32,
+        arena: &mut Arena,
+        player: &mut Player,
+        events: &mut Vec<Event>,
+    ) {
+        if arena.patches.is_empty() || self.cleared {
+            return;
+        }
+        let mut actors: Vec<Vec2> = self
+            .bodies()
+            .filter(|b| !b.airborne && !b.floor)
+            .map(|b| b.pos)
+            .collect();
+        actors.push(player.pos);
+        let erupted = arena.step_patches(dt, &actors);
+        for idx in erupted {
+            let patch = arena.patches[idx];
+            events.push(Event::TrapTriggered { pos: patch.center });
+            let victims: Vec<u32> = self
+                .bodies()
+                .filter(|b| !b.airborne && !b.floor && patch.contains(b.pos, b.radius * 0.6))
+                .map(|b| b.uid)
+                .collect();
+            for uid in victims {
+                let damage = Damage {
+                    amount: SPIKE_DAMAGE,
+                    side: Vec2::Y,
+                    tags: Tags::default(),
+                    cause: Cause::Blast,
+                };
+                self.apply_damage(uid, damage, events);
+                self.apply_force(uid, Vec2::ZERO);
+            }
+            if patch.contains(player.pos, player_tune::RADIUS * 0.5) && player.dash_left <= 0.0 {
+                player.hurt(patch.center, events);
+            }
+        }
     }
 }
 

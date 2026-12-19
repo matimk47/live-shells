@@ -17,9 +17,9 @@ const PREVIEW_HEIGHT: f32 = 0.065;
 /// Seconds a shell trail point stays visible.
 const TRAIL_LIFE: f32 = 0.24;
 const RECALL_TRAIL_LIFE: f32 = 0.32;
-const MAX_SAMPLES: usize = 24;
+const MAX_SAMPLES: usize = 30;
 /// Minimum world distance before pushing a fresh trail node.
-const SAMPLE_STEP: f32 = 0.14;
+const SAMPLE_STEP: f32 = 0.10;
 
 #[derive(Clone, Copy)]
 struct Sample {

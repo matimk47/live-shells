@@ -7,5 +7,5 @@
     health: 2.0,
     look: Turret,
     color: Some("#D6456B"),
-    params: {"telegraph_secs": 1.0, "shot_speed": 10.0, "cooldown_secs": 2.5},
+    params: {"telegraph_secs": 0.85, "shot_speed": 12.8, "cooldown_secs": 1.05},
 )

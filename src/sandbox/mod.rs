@@ -7,6 +7,8 @@ use bevy::prelude::*;
 use sim::arena::WALL_HALF_THICKNESS;
 use sim::entity::Body;
 use sim::game::Event;
+use sim::registry::Catalog;
+use sim::tuning::shell::MAX_CLIP;
 
 use crate::GameContent;
 use crate::input::{AimSource, Pointer};
@@ -126,6 +128,12 @@ fn wrap(index: usize, step: isize, len: usize) -> usize {
     (index as isize + step).rem_euclid(len.max(1) as isize) as usize
 }
 
+/// Steps the clip through every size a run can have.
+fn cycle_clip(session: &mut Session, step: isize, catalog: &Catalog) {
+    let size = wrap(session.game.shells.len() - 1, step, MAX_CLIP) + 1;
+    session.set_clip_size(size, catalog);
+}
+
 fn controls(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
@@ -153,8 +161,7 @@ fn controls(
         session.clear();
     }
     if pressed(KeyCode::KeyK, GamepadButton::North) {
-        let size = session.game.shells.len();
-        session.set_clip_size(if size == 3 { 4 } else { 3 }, catalog);
+        cycle_clip(&mut session, 1, catalog);
     }
     if pressed(KeyCode::KeyR, GamepadButton::RightThumb) {
         load_room(&sandbox, &mut session, &content);
@@ -213,10 +220,7 @@ fn controls(
             let turn = if act { 1 } else { step };
             sandbox.show = sandbox.show.turned(turn);
         }
-        Row::Clip => {
-            let size = session.game.shells.len();
-            session.set_clip_size(if size == 3 { 4 } else { 3 }, catalog);
-        }
+        Row::Clip => cycle_clip(&mut session, if act { 1 } else { step }, catalog),
         Row::Region => session.region = wrap(session.region, step, regions),
         Row::Drag | Row::RecallSpeed | Row::Assist => {
             let step = step as f32;
@@ -384,10 +388,17 @@ fn outlines(
     for [a, b] in arena.edges() {
         gizmos.line(at(a), at(b), color);
     }
-    for &[a, b] in &arena.walls {
+    for wall in arena.walls.iter().filter(|w| w.alive) {
+        let [a, b] = wall.seg;
         let side = (b - a).normalize_or_zero().perp() * WALL_HALF_THICKNESS;
-        gizmos.line(at(a + side), at(b + side), color);
-        gizmos.line(at(a - side), at(b - side), color);
+        let wc = match wall.kind {
+            sim::content::WallKind::Mirror => Color::srgb(0.25, 0.9, 1.0),
+            sim::content::WallKind::Cracked => Color::srgb(1.0, 0.65, 0.25),
+            sim::content::WallKind::Grate => Color::srgb(0.85, 0.72, 0.45),
+            sim::content::WallKind::Stone => color,
+        };
+        gizmos.line(at(a + side), at(b + side), wc);
+        gizmos.line(at(a - side), at(b - side), wc);
     }
     for &(center, radius) in &arena.pillars {
         gizmos.circle(Isometry3d::new(at(center), flat), radius, color);

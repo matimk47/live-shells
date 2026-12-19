@@ -26,6 +26,7 @@
             (id: "pillar_ring", weight: 1.1),
             (id: "wide_basin", weight: 0.9),
             (id: "canyon_bend", weight: 0.8),
+            (id: "cloister_maze", weight: 1.2),
         ],
         stamps: [
             (id: "prism_triangle", weight: 1.2),
@@ -46,6 +47,8 @@
             (id: "shield_crab", weight: 0.9),
             (id: "bell_drone", weight: 1.3),
             (id: "pebble_bot", weight: 1.0),
+            (id: "ember_charger", weight: 0.9),
+            (id: "prism_lancer", weight: 1.05),
         ],
         wardens: [
             (id: "twin_pendulums", weight: 1.3),

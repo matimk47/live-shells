@@ -10,21 +10,25 @@ use bevy::asset::RenderAssetUsages;
 use bevy::light::{CascadeShadowConfigBuilder, DirectionalLightShadowMap, NotShadowCaster};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use sim::arena::{Arena, WALL_HALF_THICKNESS};
+use sim::arena::{Arena, SPIKE_ARM_SECS, SpikePhase, WALL_HALF_THICKNESS};
 use sim::collision::{point_in_polygon, triangulate};
+use sim::content::{PatchKind, WallKind};
 
 use crate::GameContent;
 use crate::entities::rock;
 use crate::mesh::{block, scatter};
 use crate::session::Session;
-use crate::shading::{Floor, PONDS, Surface};
+use crate::shading::{
+    EditionKind, EditionMat, Floor, PONDS, PatchMat, PatchUniform, StoneMat, Surface,
+    make_edition_mat,
+};
 use crate::style::Style;
 
 pub const WALL_HEIGHT: f32 = 1.45;
 /// Walls on the viewer's side stay low so they do not hide shells behind them.
 const NEAR_WALL_HEIGHT: f32 = 0.24;
 const FREE_WALL_HEIGHT: f32 = 1.15;
-const PILLAR_HEIGHT: f32 = 2.65;
+const PILLAR_HEIGHT: f32 = 2.15;
 const RIM_THICKNESS: f32 = 1.05;
 /// Crisp architectural chamfer along top edges.
 const BEVEL: f32 = 0.12;
@@ -37,20 +41,42 @@ const PLINTH_DEPTH: f32 = 24.0;
 struct ArenaPart;
 
 #[derive(Component)]
+struct PatchView {
+    index: usize,
+    mat: Handle<PatchMat>,
+}
+
+#[derive(Component)]
+struct SpikeCluster {
+    index: usize,
+    base_y: f32,
+}
+
+#[derive(Component)]
+struct ArenaLight {
+    base_intensity: f32,
+    phase: f32,
+    threshold_offset: f32,
+}
+
+#[derive(Component)]
 struct Sun;
 
 pub fn plugin(app: &mut App) {
-    app.insert_resource(DirectionalLightShadowMap { size: 4096 })
+    app.insert_resource(DirectionalLightShadowMap { size: 2048 })
         .add_systems(Startup, spawn_sun)
-        .add_systems(Update, (rebuild, aim_sun));
+        .add_systems(
+            Update,
+            (rebuild, aim_sun, update_arena_lights, animate_patches),
+        );
 }
 
 fn spawn_sun(mut commands: Commands) {
     commands.spawn((
         Sun,
         DirectionalLight {
-            color: Color::srgb(1.0, 0.93, 0.82),
-            illuminance: 13_500.0,
+            color: Color::srgb(1.0, 0.94, 0.84),
+            illuminance: 16_500.0,
             shadow_maps_enabled: true,
             ..default()
         },
@@ -67,18 +93,21 @@ fn spawn_sun(mut commands: Commands) {
 fn aim_sun(
     session: Res<Session>,
     content: Res<GameContent>,
-    mut sun: Single<&mut Transform, With<Sun>>,
+    day_cycle: Res<crate::style::DayCycle>,
+    sun: Single<(&mut Transform, &mut DirectionalLight), With<Sun>>,
 ) {
-    if let Some(region) = content.0.content.regions.get(session.region) {
-        let env = &region.environment;
-        let elev = (env.sun_elevation_deg - 4.0).clamp(22.0, 55.0);
-        sun.rotation = Quat::from_euler(
-            EulerRot::YXZ,
-            env.sun_azimuth_deg.to_radians(),
-            -elev.to_radians(),
-            0.0,
-        );
-    }
+    let (mut transform, mut light) = sun.into_inner();
+    let base_az = content
+        .0
+        .content
+        .regions
+        .get(session.region)
+        .map_or(135.0, |r| r.environment.sun_azimuth_deg);
+    let az = base_az + day_cycle.azimuth_offset_deg;
+    let elev = day_cycle.elevation_deg.clamp(20.0, 56.0);
+    transform.rotation = Quat::from_euler(EulerRot::YXZ, az.to_radians(), -elev.to_radians(), 0.0);
+    light.color = Color::from(day_cycle.sun_color);
+    light.illuminance = day_cycle.sun_illuminance;
 }
 
 fn floor_mesh(arena: &Arena) -> Mesh {
@@ -117,6 +146,41 @@ impl Builder<'_, '_, '_> {
             MeshMaterial3d(material.clone()),
             transform,
         ));
+    }
+
+    fn add_stone(&mut self, mesh: Mesh, material: &Handle<StoneMat>, transform: Transform) {
+        self.commands.spawn((
+            ArenaPart,
+            Mesh3d(self.meshes.add(mesh)),
+            MeshMaterial3d(material.clone()),
+            transform,
+        ));
+    }
+
+    fn stone_block_at(
+        &mut self,
+        footprint: &[Vec2],
+        y_base: f32,
+        height: f32,
+        bevel: f32,
+        side: &Handle<StoneMat>,
+        crown: &Handle<StoneMat>,
+    ) {
+        let (sides, top) = block(footprint, height, bevel);
+        let at = Transform::from_xyz(0.0, y_base, 0.0);
+        self.add_stone(sides, side, at);
+        self.add_stone(top, crown, at);
+    }
+
+    fn stone_block(
+        &mut self,
+        footprint: &[Vec2],
+        height: f32,
+        bevel: f32,
+        side: &Handle<StoneMat>,
+        crown: &Handle<StoneMat>,
+    ) {
+        self.stone_block_at(footprint, 0.0, height, bevel, side, crown);
     }
 
     fn add_no_shadow(&mut self, mesh: Mesh, material: &Handle<Surface>, transform: Transform) {
@@ -167,7 +231,7 @@ impl Builder<'_, '_, '_> {
         );
     }
 
-    /// A carved stepped sanctuary brazier with a calm glowing amber crystal core.
+    /// A carved stepped sanctuary brazier with a dynamic ember core and time-of-day PointLight.
     fn lantern(&mut self, at: Vec3, scale: f32, style: &Style) {
         self.add(
             faceted(
@@ -200,7 +264,7 @@ impl Builder<'_, '_, '_> {
                     .ico(0)
                     .expect("no subdivision is always valid"),
             ),
-            &style.gold,
+            &style.lantern_ember,
             Transform::from_translation(at + Vec3::Y * (0.44 * scale))
                 .with_scale(Vec3::new(0.9, 1.35, 0.9)),
         );
@@ -214,6 +278,27 @@ impl Builder<'_, '_, '_> {
                 Transform::from_translation(at + off + Vec3::Y * (0.48 * scale)),
             );
         }
+        // Dynamic warm brazier light that turns on automatically at dusk/night.
+        let seed = ((at.x * 7.3 + at.z * 13.7).abs() * 100.0) as u32;
+        let phase = scatter(seed) * TAU;
+        let threshold_offset = (scatter(seed + 17) - 0.5) * 0.22;
+        self.commands.spawn((
+            ArenaPart,
+            ArenaLight {
+                base_intensity: 210_000.0 * scale.clamp(0.65, 1.25),
+                phase,
+                threshold_offset,
+            },
+            PointLight {
+                color: Color::srgb(1.0, 0.68, 0.32),
+                intensity: 0.0,
+                range: 14.0 + 4.5 * scale,
+                radius: 0.32 * scale,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_translation(at + Vec3::Y * (0.85 * scale)),
+        ));
     }
 
     /// A sculpted terracotta amphora / ruin urn placed outside collision lines.
@@ -625,6 +710,11 @@ fn rim(build: &mut Builder, arena: &Arena, style: &Style) {
                     scatter(seed + 23) > 0.4,
                 );
             }
+            // Perimeter rim-wall sconces spaced rhythmically so dusk/night lights hug the walls.
+            if !near && j > 0 && j.is_multiple_of(4) {
+                let sconce = from.lerp(to, 0.5) + out * (RIM_THICKNESS * 0.45);
+                build.lantern(Vec3::new(sconce.x, height - 0.02, sconce.y), 0.72, style);
+            }
             if !near && scatter(seed + 31) > 0.68 {
                 let spot =
                     from.lerp(to, 0.25 + scatter(seed + 37) * 0.5) + out * (RIM_THICKNESS + 0.04);
@@ -931,19 +1021,24 @@ fn pillar(center: Vec2, radius: f32) -> Vec<Vec2> {
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rebuild(
     mut commands: Commands,
     session: Res<Session>,
     style: Res<Style>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut floors: ResMut<Assets<Floor>>,
+    mut surfaces: ResMut<Assets<Surface>>,
+    mut editions: ResMut<Assets<EditionMat>>,
+    mut patch_mats: ResMut<Assets<PatchMat>>,
     parts: Query<Entity, With<ArenaPart>>,
-    mut built: Local<Option<u32>>,
+    mut built: Local<Option<(u32, u32)>>,
 ) {
-    if *built == Some(session.layout) {
+    let key = (session.layout, session.game.arena.version);
+    if *built == Some(key) {
         return;
     }
-    *built = Some(session.layout);
+    *built = Some(key);
     for part in &parts {
         commands.entity(part).despawn();
     }
@@ -962,39 +1057,248 @@ fn rebuild(
         MeshMaterial3d(style.ground.clone()),
     ));
 
+    // Shared materials for the 3 special wall classes.
+    let mirror_ed = editions.add(make_edition_mat(
+        Color::srgb(0.45, 0.92, 0.98),
+        LinearRgba::new(0.25, 0.95, 1.15, 1.0),
+        0.08,
+        0.85,
+        EditionKind::Holographic,
+        1.25,
+        0.15,
+    ));
+    let mirror_trim = surfaces.add(StandardMaterial {
+        base_color: Color::srgb(0.32, 0.96, 1.0),
+        emissive: LinearRgba::new(0.35, 1.5, 1.8, 1.0),
+        unlit: true,
+        ..default()
+    });
+    let crack_glow = surfaces.add(StandardMaterial {
+        base_color: Color::srgb(1.0, 0.62, 0.18),
+        emissive: LinearRgba::new(1.8, 0.78, 0.14, 1.0),
+        unlit: true,
+        ..default()
+    });
+    let crack_dark = surfaces.add(StandardMaterial {
+        base_color: Color::srgb(0.16, 0.12, 0.12),
+        perceptual_roughness: 0.95,
+        ..default()
+    });
+
+    // Ground patches & floor traps rendered with `patch.wesl`.
+    for (index, patch) in arena.patches.iter().enumerate() {
+        let mode = match patch.kind {
+            PatchKind::Ice => 0.0,
+            PatchKind::Tar => 1.0,
+            PatchKind::Boost => 2.0,
+            PatchKind::Spike => 3.0,
+        };
+        let aspect = (patch.half.x / patch.half.y.max(0.1)).max(0.25);
+        let mat = patch_mats.add(PatchMat {
+            data: PatchUniform {
+                color: Vec4::new(0.6, 0.85, 0.95, 0.82),
+                accent: Vec4::new(0.2, 1.0, 0.95, 0.0),
+                params: Vec4::new(mode, 0.0, aspect, index as f32 * 1.7),
+            },
+        });
+        let yaw = if patch.kind == PatchKind::Boost {
+            -patch.dir.y.atan2(patch.dir.x) - FRAC_PI_2
+        } else {
+            -patch.rot_rad
+        };
+        let mesh = meshes.add(Rectangle::new(patch.half.x * 2.0, patch.half.y * 2.0));
+        commands.spawn((
+            ArenaPart,
+            PatchView {
+                index,
+                mat: mat.clone(),
+            },
+            Mesh3d(mesh),
+            MeshMaterial3d(mat),
+            Transform::from_xyz(patch.center.x, 0.032, patch.center.y)
+                .with_rotation(Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-FRAC_PI_2)),
+            NotShadowCaster,
+        ));
+        if patch.kind == PatchKind::Spike {
+            let cone = meshes.add(
+                Cone {
+                    radius: 0.18,
+                    height: 0.95,
+                }
+                .mesh()
+                .resolution(6)
+                .build(),
+            );
+            let root = commands
+                .spawn((
+                    ArenaPart,
+                    SpikeCluster {
+                        index,
+                        base_y: -0.58,
+                    },
+                    Transform::from_xyz(patch.center.x, -0.58, patch.center.y)
+                        .with_rotation(Quat::from_rotation_y(yaw)),
+                    Visibility::default(),
+                ))
+                .id();
+            for sx in [-1.0_f32, 0.0, 1.0] {
+                for sz in [-1.0_f32, 0.0, 1.0] {
+                    let ox = sx * patch.half.x * 0.56;
+                    let oz = sz * patch.half.y * 0.56;
+                    commands.entity(root).with_child((
+                        Mesh3d(cone.clone()),
+                        MeshMaterial3d(style.brass.clone()),
+                        Transform::from_xyz(ox, 0.45, oz),
+                    ));
+                }
+            }
+        }
+    }
+
     let mut build = Builder {
         commands: &mut commands,
         meshes: &mut meshes,
     };
     rim(&mut build, arena, &style);
-    for &wall in &arena.walls {
-        let fp = capsule(wall, WALL_HALF_THICKNESS);
-        build.block(
-            &fp,
-            FREE_WALL_HEIGHT,
-            BEVEL * 0.85,
-            &style.wall,
-            &style.wall_top,
-        );
-        build.block_at(
-            &fp,
-            FREE_WALL_HEIGHT - 0.24,
-            0.05,
-            0.0,
-            &style.brass,
-            &style.brass,
-        );
-        // Low slate base plinth seam along free-standing walls.
-        build.block_at(&fp, 0.0, 0.14, 0.0, &style.slate, &style.wall_alt);
+    for wall in arena.walls.iter().filter(|w| w.alive) {
+        let [a, b] = wall.seg;
+        let fp = capsule([a, b], WALL_HALF_THICKNESS);
+        let dir = (b - a).normalize_or(Vec2::X);
+        let len = a.distance(b).max(0.2);
+        let mid = wall.mid();
+        let yaw = -dir.y.atan2(dir.x);
+        match wall.kind {
+            WallKind::Stone => {
+                build.stone_block(
+                    &fp,
+                    FREE_WALL_HEIGHT,
+                    BEVEL * 0.85,
+                    &style.wall_stone,
+                    &style.wall_top_stone,
+                );
+                build.block_at(
+                    &fp,
+                    FREE_WALL_HEIGHT - 0.24,
+                    0.05,
+                    0.0,
+                    &style.brass,
+                    &style.brass,
+                );
+                build.stone_block_at(
+                    &fp,
+                    0.0,
+                    0.14,
+                    0.0,
+                    &style.cliff_stone,
+                    &style.wall_alt_stone,
+                );
+            }
+            WallKind::Mirror => {
+                // Shimmering Holographic crystal reflector mounted inside a sleek brass frame.
+                build.block_at(&fp, 0.0, 0.22, 0.03, &style.slate, &style.brass);
+                build.commands.spawn((
+                    ArenaPart,
+                    Mesh3d(build.meshes.add(Cuboid::new(len + 0.1, 0.92, 0.26))),
+                    MeshMaterial3d(mirror_ed.clone()),
+                    Transform::from_xyz(mid.x, 0.68, mid.y)
+                        .with_rotation(Quat::from_rotation_y(yaw)),
+                ));
+                build.commands.spawn((
+                    ArenaPart,
+                    Mesh3d(build.meshes.add(Cuboid::new(len + 0.3, 0.11, 0.44))),
+                    MeshMaterial3d(style.brass.clone()),
+                    Transform::from_xyz(mid.x, 1.18, mid.y)
+                        .with_rotation(Quat::from_rotation_y(yaw)),
+                ));
+                build.commands.spawn((
+                    ArenaPart,
+                    Mesh3d(build.meshes.add(Cuboid::new(len + 0.2, 0.06, 0.12))),
+                    MeshMaterial3d(mirror_trim.clone()),
+                    Transform::from_xyz(mid.x, 1.26, mid.y)
+                        .with_rotation(Quat::from_rotation_y(yaw)),
+                    NotShadowCaster,
+                ));
+            }
+            WallKind::Cracked => {
+                // Fractured masonry with dark fissures and warm amber seams showing destructibility.
+                let damaged = wall.hp < wall.max_hp;
+                build.stone_block(
+                    &fp,
+                    FREE_WALL_HEIGHT,
+                    BEVEL * 0.7,
+                    &style.wall_alt_stone,
+                    &style.cliff_stone,
+                );
+                let seam_count = ((len / 1.4).round() as usize).max(2);
+                for s in 0..seam_count {
+                    let frac = (s as f32 + 0.5) / seam_count as f32 - 0.5;
+                    let off = dir * (frac * len);
+                    let tilt = if s % 2 == 0 { 0.36 } else { -0.38 };
+                    let thick = if damaged { 0.14 } else { 0.09 };
+                    build.commands.spawn((
+                        ArenaPart,
+                        Mesh3d(
+                            build
+                                .meshes
+                                .add(Cuboid::new(thick, FREE_WALL_HEIGHT + 0.06, 0.68)),
+                        ),
+                        MeshMaterial3d(if damaged || s % 2 == 0 {
+                            crack_glow.clone()
+                        } else {
+                            crack_dark.clone()
+                        }),
+                        Transform::from_xyz(mid.x + off.x, FREE_WALL_HEIGHT * 0.52, mid.y + off.y)
+                            .with_rotation(
+                                Quat::from_rotation_y(yaw) * Quat::from_rotation_z(tilt),
+                            ),
+                        NotShadowCaster,
+                    ));
+                }
+            }
+            WallKind::Grate => {
+                // Bronze ironwork lattice: blocks walkers, clearly open for shells and bullets!
+                build.block_at(&fp, 0.0, 0.16, 0.02, &style.slate, &style.brass);
+                for end in [a, b] {
+                    build.commands.spawn((
+                        ArenaPart,
+                        Mesh3d(build.meshes.add(Cuboid::new(0.46, 1.38, 0.46))),
+                        MeshMaterial3d(style.wall_alt.clone()),
+                        Transform::from_xyz(end.x, 0.69, end.y)
+                            .with_rotation(Quat::from_rotation_y(yaw)),
+                    ));
+                }
+                for rail_y in [0.58_f32, 1.18] {
+                    build.commands.spawn((
+                        ArenaPart,
+                        Mesh3d(build.meshes.add(Cuboid::new(len + 0.15, 0.08, 0.16))),
+                        MeshMaterial3d(style.brass.clone()),
+                        Transform::from_xyz(mid.x, rail_y, mid.y)
+                            .with_rotation(Quat::from_rotation_y(yaw)),
+                    ));
+                }
+                let bars = ((len / 0.82).floor() as usize).max(2);
+                for i in 1..bars {
+                    let t = i as f32 / bars as f32;
+                    let p = a.lerp(b, t);
+                    build.commands.spawn((
+                        ArenaPart,
+                        Mesh3d(build.meshes.add(Cuboid::new(0.08, 1.18, 0.08))),
+                        MeshMaterial3d(style.brass.clone()),
+                        Transform::from_xyz(p.x, 0.68, p.y)
+                            .with_rotation(Quat::from_rotation_y(yaw)),
+                    ));
+                }
+            }
+        }
     }
     for &(center, radius) in &arena.pillars {
         let fp = pillar(center, radius);
-        build.block(
+        build.stone_block(
             &fp,
             PILLAR_HEIGHT,
             BEVEL * 1.15,
-            &style.wall,
-            &style.wall_top,
+            &style.wall_stone,
+            &style.wall_top_stone,
         );
         let base_ring = pillar(center, radius * 1.035);
         build.block_at(&base_ring, 0.0, 0.24, 0.02, &style.slate, &style.brass);
@@ -1052,6 +1356,71 @@ fn rebuild(
                     .with_rotation(Quat::from_rotation_y(-spout_dir.to_angle() + FRAC_PI_2)),
             );
         }
+    }
+}
+
+fn update_arena_lights(
+    time: Res<Time>,
+    day_cycle: Res<crate::style::DayCycle>,
+    mut lights: Query<(&ArenaLight, &mut PointLight)>,
+) {
+    let t = time.elapsed_secs();
+    for (spec, mut light) in &mut lights {
+        let on = day_cycle.lantern_factor(spec.threshold_offset);
+        if on <= 0.001 {
+            light.intensity = 0.0;
+            continue;
+        }
+        // Subtle warm brazier flame breath so lit courtyards feel alive without strobing.
+        let flicker =
+            0.90 + 0.07 * (t * 4.3 + spec.phase).sin() + 0.03 * (t * 9.7 + spec.phase * 1.9).cos();
+        light.intensity = spec.base_intensity * on * flicker;
+    }
+}
+
+fn animate_patches(
+    time: Res<Time>,
+    session: Res<Session>,
+    mut patch_mats: ResMut<Assets<PatchMat>>,
+    patches: Query<&PatchView>,
+    mut spikes: Query<(&SpikeCluster, &mut Transform)>,
+) {
+    let arena = &session.game.arena;
+    for view in &patches {
+        let Some(patch) = arena.patches.get(view.index) else {
+            continue;
+        };
+        if patch.kind != PatchKind::Spike {
+            continue;
+        }
+        let Some(mut mat) = patch_mats.get_mut(&view.mat) else {
+            continue;
+        };
+        mat.data.params.y = match patch.phase {
+            SpikePhase::Idle => 0.0,
+            SpikePhase::Armed => (1.0 - patch.timer / SPIKE_ARM_SECS).clamp(0.05, 1.0),
+            SpikePhase::Active => 2.0,
+            SpikePhase::Cooldown => -1.0,
+            SpikePhase::Disabled => -2.0,
+        };
+    }
+    let dt = time.delta_secs().min(0.05);
+    for (cluster, mut transform) in &mut spikes {
+        let Some(patch) = arena.patches.get(cluster.index) else {
+            continue;
+        };
+        let target_y = match patch.phase {
+            SpikePhase::Active => 0.04,
+            SpikePhase::Armed => -0.34,
+            SpikePhase::Idle | SpikePhase::Cooldown | SpikePhase::Disabled => cluster.base_y,
+        };
+        let rate = if patch.phase == SpikePhase::Active {
+            28.0
+        } else {
+            9.0
+        };
+        transform.translation.y +=
+            (target_y - transform.translation.y) * (1.0 - (-rate * dt).exp());
     }
 }
 

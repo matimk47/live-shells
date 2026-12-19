@@ -275,6 +275,23 @@ fn shapes(problems: &mut Problems, content: &Content) {
                 problems.add(&at, "a pond's centre is not a usable number");
             }
         }
+        for patch in &shape.patches {
+            if !finite(&patch.center) {
+                problems.add(&at, "a patch's centre is not a usable number");
+            }
+            problems.positive(&at, "patch half.x", patch.half.0);
+            problems.positive(&at, "patch half.y", patch.half.1);
+            if !patch.rotation_deg.is_finite() {
+                problems.add(&at, "a patch rotation is not a usable number");
+            }
+            if let Some(dir) = &patch.dir {
+                if !finite(dir) || (dir.0 * dir.0 + dir.1 * dir.1) < 1e-6 {
+                    problems.add(&at, "a patch dir must be a finite non-zero vector");
+                }
+            } else if patch.kind == super::PatchKind::Boost {
+                problems.add(&at, "a Boost patch needs a dir");
+            }
+        }
         for obstacle in &shape.obstacles {
             match obstacle {
                 Obstacle::Pillar { center, radius } => {
@@ -283,7 +300,7 @@ fn shapes(problems: &mut Problems, content: &Content) {
                         problems.add(&at, "a pillar's centre is not a usable number");
                     }
                 }
-                Obstacle::Wall { points } => {
+                Obstacle::Wall { points, .. } => {
                     if points.len() < 2 {
                         problems.add(&at, "a wall needs at least two points");
                     }

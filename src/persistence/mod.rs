@@ -11,9 +11,18 @@ pub struct RunSave {
     pub best_depth: u32,
     pub streak: u32,
     pub best_streak: u32,
+    pub score: u64,
+    pub best_score: u64,
+    pub best_combo: u32,
     pub petals: u8,
     pub shells: Vec<String>,
     pub mods: Vec<String>,
+    /// Every shell equipped during the run. Saves from before this have none.
+    pub equipped: Vec<String>,
+    /// The clearing was entered through a Risk door.
+    pub risky: bool,
+    /// The clip slot the next reward replaces once there is no new one.
+    pub next_replace: usize,
 }
 
 impl RunSave {
@@ -27,9 +36,15 @@ impl RunSave {
         out.push_str(&format!("best_depth={}\n", self.best_depth));
         out.push_str(&format!("streak={}\n", self.streak));
         out.push_str(&format!("best_streak={}\n", self.best_streak));
+        out.push_str(&format!("score={}\n", self.score));
+        out.push_str(&format!("best_score={}\n", self.best_score));
+        out.push_str(&format!("best_combo={}\n", self.best_combo));
         out.push_str(&format!("petals={}\n", self.petals));
         out.push_str(&format!("shells={}\n", self.shells.join(",")));
         out.push_str(&format!("mods={}\n", self.mods.join(",")));
+        out.push_str(&format!("equipped={}\n", self.equipped.join(",")));
+        out.push_str(&format!("risky={}\n", self.risky));
+        out.push_str(&format!("next_replace={}\n", self.next_replace));
         out
     }
 
@@ -40,9 +55,15 @@ impl RunSave {
         let mut best_depth = 0u32;
         let mut streak = 0u32;
         let mut best_streak = 0u32;
+        let mut score = 0u64;
+        let mut best_score = 0u64;
+        let mut best_combo = 0u32;
         let mut petals = 3u8;
         let mut shells = Vec::new();
         let mut mods = Vec::new();
+        let mut equipped = Vec::new();
+        let mut risky = false;
+        let mut next_replace = 0usize;
         let mut saw_version = false;
 
         for line in text.lines() {
@@ -64,23 +85,15 @@ impl RunSave {
                 "best_depth" => best_depth = val.trim().parse().ok()?,
                 "streak" => streak = val.trim().parse().ok()?,
                 "best_streak" => best_streak = val.trim().parse().ok()?,
+                "score" => score = val.trim().parse().ok()?,
+                "best_score" => best_score = val.trim().parse().ok()?,
+                "best_combo" => best_combo = val.trim().parse().ok()?,
                 "petals" => petals = val.trim().parse::<u8>().ok()?.clamp(1, 3),
-                "shells" => {
-                    shells = val
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToOwned::to_owned)
-                        .collect();
-                }
-                "mods" => {
-                    mods = val
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(ToOwned::to_owned)
-                        .collect();
-                }
+                "shells" => shells = list(val),
+                "mods" => mods = list(val),
+                "equipped" => equipped = list(val),
+                "risky" => risky = val.trim().parse().ok()?,
+                "next_replace" => next_replace = val.trim().parse().ok()?,
                 _ => {}
             }
         }
@@ -91,11 +104,26 @@ impl RunSave {
             best_depth,
             streak,
             best_streak,
+            score,
+            best_score,
+            best_combo,
             petals,
             shells,
             mods,
+            equipped,
+            risky,
+            next_replace,
         })
     }
+}
+
+/// A comma-separated list of ids.
+fn list(val: &str) -> Vec<String> {
+    val.split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+        .collect()
 }
 
 /// Resolves `$XDG_DATA_HOME/live-shells/run.save` or `~/.local/share/live-shells/run.save`.
@@ -149,6 +177,9 @@ mod tests {
             best_depth: 11,
             streak: 4,
             best_streak: 6,
+            score: 3_450,
+            best_score: 9_800,
+            best_combo: 7,
             petals: 2,
             shells: vec![
                 "prism_shell".into(),
@@ -156,9 +187,15 @@ mod tests {
                 "tether_shell".into(),
             ],
             mods: vec!["curved_recall".into()],
+            equipped: vec!["heavy_slug".into(), "arc_shell".into()],
+            risky: true,
+            next_replace: 2,
         };
         let encoded = run.encode();
         assert_eq!(RunSave::decode(&encoded), Some(run));
+        let older = RunSave::decode("version=1\nshells=prism_shell\n").expect("still loads");
+        assert!(older.equipped.is_empty());
+        assert!(!older.risky);
         assert_eq!(RunSave::decode("garbage"), None);
         assert_eq!(RunSave::decode("version=99\nseed=1\n"), None);
     }

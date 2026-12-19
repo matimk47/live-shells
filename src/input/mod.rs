@@ -12,6 +12,7 @@ use sim::tuning::input::STICK_DEADZONE;
 
 use crate::camera::PixelMode;
 use crate::session::{Intent, Session, SimEvent};
+use crate::ui::Paused;
 
 /// Height of the plane the mouse points at, matching the shells' hover.
 const AIM_HEIGHT: f32 = 0.6;
@@ -208,12 +209,13 @@ fn rumble(
 
 fn cursor_visibility(
     source: Res<AimSource>,
+    paused: Res<Paused>,
     mut cursor: Query<&mut CursorOptions, With<PrimaryWindow>>,
 ) {
-    if source.is_changed()
+    if (source.is_changed() || paused.is_changed())
         && let Ok(mut cursor) = cursor.single_mut()
     {
-        cursor.visible = *source == AimSource::Mouse;
+        cursor.visible = paused.0 || *source == AimSource::Mouse;
     }
 }
 

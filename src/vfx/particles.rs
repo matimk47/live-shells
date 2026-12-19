@@ -321,6 +321,36 @@ fn emit_from_events(
             Event::RoomCleared => {
                 store.ring(game.player.pos, 0.6, 5.5, 0.65, hdr(gold, 1.4), true);
             }
+            Event::PetalRegrown { .. } => {
+                let p = game.player.pos;
+                let mint = LinearRgba::from(Color::srgb(0.36, 1.0, 0.72));
+                store.ring(p, 0.35, 2.8, 0.52, hdr(mint, 1.7), true);
+                store.ring(p, 0.25, 1.9, 0.42, hdr(gold, 1.6), true);
+                for i in 0..18 {
+                    let angle = i as f32 / 18.0 * std::f32::consts::TAU + store.rand() * 0.2;
+                    let r = 0.45 + store.rand() * 0.65;
+                    let life = 0.50 + store.rand() * 0.32;
+                    let size = 0.14 + store.rand() * 0.12;
+                    let col = if i % 2 == 0 {
+                        hdr(mint, 1.8)
+                    } else {
+                        hdr(gold, 1.75)
+                    };
+                    let y = 0.28 + store.rand() * 0.4;
+                    let vy = 3.6 + store.rand() * 2.8;
+                    store.push(Particle {
+                        kind: Kind::Spark,
+                        pos: Vec3::new(p.x + angle.cos() * r, y, p.y + angle.sin() * r),
+                        vel: Vec3::new(angle.cos() * 1.4, vy, angle.sin() * 1.4),
+                        age: 0.0,
+                        life,
+                        size,
+                        end_size: 0.02,
+                        color: col,
+                        additive: true,
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -532,19 +562,23 @@ fn update_and_draw(
         i += 1;
     }
 
-    // Drifting sunlit pollen/sand motes.
+    // Drifting sunlit pollen/sand motes wrapped smoothly around the skater's viewport.
     let mote_col = LinearRgba::from(style.accent_color).mix(&LinearRgba::WHITE, 0.72);
-    let center = session.game.arena.center();
+    let center = session.game.player.pos;
     for mote in &mut store.motes {
         let wind = Vec3::new(0.62, 0.0, 0.45) * mote.speed;
         mote.pos += wind * dt;
         mote.pos.y += (elapsed * 0.9 + mote.phase).sin() * 0.16 * dt;
         let rel = Vec2::new(mote.pos.x - center.x, mote.pos.z - center.y);
-        if rel.x > 16.5 {
-            mote.pos.x -= 33.0;
+        if rel.x > 22.0 {
+            mote.pos.x -= 44.0;
+        } else if rel.x < -22.0 {
+            mote.pos.x += 44.0;
         }
-        if rel.y > 12.5 {
-            mote.pos.z -= 25.0;
+        if rel.y > 14.0 {
+            mote.pos.z -= 28.0;
+        } else if rel.y < -14.0 {
+            mote.pos.z += 28.0;
         }
         let twinkle = 0.35 + 0.35 * (elapsed * 1.9 + mote.phase).sin();
         glow_brush.disc(mote.pos, axes, mote.size, 5, mote_col.with_alpha(twinkle));

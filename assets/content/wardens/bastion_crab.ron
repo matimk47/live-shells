@@ -4,9 +4,9 @@
     behavior_id: "bastion_crab",
     tags: [breakable, heavy],
     radius: 2.2,
-    health: 12.0,
+    health: 22.0,
     body: (mass: 8.0, drag: 3.5, contact: true),
     look: Crab,
     color: Some("#B9504C"),
-    params: {"plates": 4.0, "plate_turn_deg_per_sec": 34.0},
+    params: {"plates": 3.0, "plate_turn_deg_per_sec": 36.0},
 )

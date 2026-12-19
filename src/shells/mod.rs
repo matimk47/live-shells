@@ -11,7 +11,7 @@ use sim::tuning::shell as tune;
 use crate::GameContent;
 use crate::entities::rock;
 use crate::session::Session;
-use crate::shading::Surface;
+use crate::shading::{EditionKind, EditionMat, Surface, make_edition_mat};
 use crate::style::{Style, Tints};
 
 /// Visual size is a little generous for reading from a couch.
@@ -30,9 +30,15 @@ struct ShellView {
     offset: Vec2,
     /// Size from the shell's mass.
     size: f32,
-    /// Ordinary and next-to-fire looks.
-    normal: Handle<Surface>,
-    bright: Handle<Surface>,
+    /// Base intensity for the Balatro edition shader.
+    base_intensity: f32,
+    /// Base edition variant.
+    base_kind: EditionKind,
+    /// Edition shader material animated smoothly on idle / next-to-fire / supercharged.
+    edition: Handle<EditionMat>,
+    /// Own dynamic point light so flying/resting shells illuminate nearby stone and walls.
+    light: Entity,
+    base_color: Color,
 }
 
 #[derive(Component)]
@@ -50,6 +56,18 @@ fn configure_lines(mut store: ResMut<GizmoConfigStore>) {
     store.config_mut::<DefaultGizmoConfigGroup>().0.line.width = 3.0;
 }
 
+fn edition_for_behavior(behavior: &str) -> (EditionKind, f32) {
+    match behavior {
+        "prism" => (EditionKind::Polychrome, 1.05),
+        "arc" => (EditionKind::Polychrome, 0.85),
+        "tether" => (EditionKind::Holographic, 1.05),
+        "vortex" => (EditionKind::Negative, 1.10),
+        "heavy_slug" => (EditionKind::Foil, 0.90),
+        _ => (EditionKind::Foil, 0.72),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn match_clip(
     mut commands: Commands,
     session: Res<Session>,
@@ -58,6 +76,7 @@ fn match_clip(
     mut tints: ResMut<Tints>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<Surface>>,
+    mut editions: ResMut<Assets<EditionMat>>,
     views: Query<Entity, Or<(With<ShellView>, With<ContactShadow>)>>,
     mut built: Local<Vec<Arc<str>>>,
 ) {
@@ -75,14 +94,24 @@ fn match_clip(
             || style.shell.clone(),
             |rgb| tints.get(&mut materials, rgb, 7),
         );
-        let bright = kit.color.map_or_else(
-            || style.shell_next.clone(),
-            |rgb| tints.get(&mut materials, rgb, 14),
-        );
         let behavior = content
             .0
             .shell_def(&kit.id)
             .map_or("", |def| def.behavior_id.as_str());
+        let (kind, base_intensity) = edition_for_behavior(behavior);
+        let base_col = kit
+            .color
+            .map(|rgb| Color::srgb_u8(rgb[0], rgb[1], rgb[2]))
+            .unwrap_or(style.shell_color);
+        let edition = editions.add(make_edition_mat(
+            base_col,
+            LinearRgba::from(base_col) * 0.85,
+            0.16,
+            0.55,
+            kind,
+            base_intensity,
+            index as f32 * 0.28,
+        ));
         let ball = Mesh::from(Sphere::new(VISUAL_RADIUS));
         let core = match behavior {
             "heavy_slug" => rock(VISUAL_RADIUS, 7),
@@ -103,19 +132,36 @@ fn match_clip(
             _ => None,
         };
         let size = shell.stats.mass.clamp(0.5, 4.0).powf(0.22);
+        let light = commands
+            .spawn((
+                PointLight {
+                    color: base_col,
+                    intensity: 42_000.0,
+                    range: 8.5,
+                    radius: 0.25,
+                    shadow_maps_enabled: false,
+                    ..default()
+                },
+                Transform::default(),
+            ))
+            .id();
         let view = commands
             .spawn((
                 ShellView {
                     index,
                     offset: Vec2::ZERO,
                     size,
-                    normal: normal.clone(),
-                    bright,
+                    base_intensity,
+                    base_kind: kind,
+                    edition: edition.clone(),
+                    light,
+                    base_color: base_col,
                 },
                 Mesh3d(meshes.add(core)),
-                MeshMaterial3d(normal.clone()),
+                MeshMaterial3d(edition),
                 Transform::default(),
             ))
+            .add_child(light)
             .id();
         // Sleek fine brass collar around every precision shell.
         if behavior != "tether" && behavior != "vortex" {
@@ -150,12 +196,11 @@ fn animate(
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
     session: Res<Session>,
-    style: Res<Style>,
-    mut views: Query<
-        (&mut ShellView, &mut Transform, &mut MeshMaterial3d<Surface>),
-        Without<ContactShadow>,
-    >,
+    day_cycle: Res<crate::style::DayCycle>,
+    mut editions: ResMut<Assets<EditionMat>>,
+    mut views: Query<(&mut ShellView, &mut Transform), Without<ContactShadow>>,
     mut shadows: Query<(&ContactShadow, &mut Transform), Without<ShellView>>,
+    mut lights: Query<&mut PointLight>,
 ) {
     let game = &session.game;
     let alpha = fixed.overstep_fraction();
@@ -163,9 +208,10 @@ fn animate(
     let next = game.next_shell();
     let elapsed = time.elapsed_secs();
     let ease = 1.0 - (-ORBIT_EASE * time.delta_secs()).exp();
+    let night_boost = 1.0 + (1.0 - day_cycle.daylight) * 0.95;
 
     let mut placed = vec![Vec2::ZERO; game.shells.len()];
-    for (mut view, mut transform, mut material) in &mut views {
+    for (mut view, mut transform) in &mut views {
         let Some(shell) = game.shells.get(view.index) else {
             continue;
         };
@@ -205,15 +251,44 @@ fn animate(
         transform.scale = Vec3::splat(scale * view.size);
         placed[view.index] = position;
 
-        material.0 = if shell.supercharged || shell.overdrive || shell.heat > 0.0 {
-            style.gold.clone()
-        } else if matches!(shell.state, ShellState::Recalling) {
-            style.recall.clone()
-        } else if is_next {
-            view.bright.clone()
-        } else {
-            view.normal.clone()
-        };
+        if let Some(mut mat) = editions.get_mut(&view.edition) {
+            if shell.supercharged || shell.overdrive || shell.heat > 0.0 {
+                // Supercharged shells blaze golden Polychrome iridescent!
+                mat.base.emissive = LinearRgba::new(1.8, 1.35, 0.35, 1.0);
+                mat.extension.data.params.x = EditionKind::Polychrome.index();
+                mat.extension.data.params.y = 1.75;
+            } else if matches!(shell.state, ShellState::Recalling) {
+                mat.base.emissive = LinearRgba::new(1.6, 0.65, 0.35, 1.0);
+                mat.extension.data.params.x = EditionKind::Holographic.index();
+                mat.extension.data.params.y = 1.55;
+            } else {
+                mat.base.emissive =
+                    LinearRgba::from(mat.base.base_color) * if is_next { 1.35 } else { 0.8 };
+                mat.extension.data.params.x = view.base_kind.index();
+                mat.extension.data.params.y = if is_next {
+                    view.base_intensity * 1.4
+                } else {
+                    view.base_intensity
+                };
+            }
+        }
+        if let Ok(mut light) = lights.get_mut(view.light) {
+            let (col, base_lm, range) = if shell.supercharged || shell.overdrive || shell.heat > 0.0
+            {
+                (Color::srgb(1.0, 0.78, 0.28), 115_000.0, 10.5)
+            } else if matches!(shell.state, ShellState::Recalling) {
+                (Color::srgb(1.0, 0.48, 0.26), 95_000.0, 9.5)
+            } else if shell.is_out() {
+                (view.base_color, 72_000.0, 8.8)
+            } else if is_next {
+                (view.base_color, 62_000.0, 8.0)
+            } else {
+                (view.base_color, 34_000.0, 6.5)
+            };
+            light.color = col;
+            light.intensity = base_lm * night_boost;
+            light.range = range;
+        }
     }
     for (shadow, mut transform) in &mut shadows {
         if let Some(position) = placed.get(shadow.index) {

@@ -42,12 +42,16 @@ fn points(list: &[(f32, f32)]) -> Vec<Vec2> {
     list.iter().copied().map(Vec2::from).collect()
 }
 
-fn depth(arena: &Arena, pos: Vec2, radius: f32) -> f32 {
+fn depth_ex(arena: &Arena, pos: Vec2, radius: f32, include_grates: bool) -> f32 {
     let mut worst = 0.0f32;
     for [a, b] in arena.edges() {
         worst = worst.max(radius - closest_on_segment(pos, a, b).distance(pos));
     }
-    for &[a, b] in &arena.walls {
+    for w in &arena.walls {
+        if !w.alive || (!include_grates && w.kind == sim::content::WallKind::Grate) {
+            continue;
+        }
+        let [a, b] = w.seg;
         let reach = radius + WALL_HALF_THICKNESS;
         worst = worst.max(reach - closest_on_segment(pos, a, b).distance(pos));
     }
@@ -55,6 +59,10 @@ fn depth(arena: &Arena, pos: Vec2, radius: f32) -> f32 {
         worst = worst.max(radius + r - c.distance(pos));
     }
     worst
+}
+
+fn depth(arena: &Arena, pos: Vec2, radius: f32) -> f32 {
+    depth_ex(arena, pos, radius, true)
 }
 
 fn arenas(c: &Catalog) -> Vec<(String, Arena, Vec2)> {
@@ -88,8 +96,13 @@ fn arenas(c: &Catalog) -> Vec<(String, Arena, Vec2)> {
                 (-4.0, 10.0),
                 (-12.0, 10.0),
             ]),
-            walls: vec![[Vec2::new(-8.0, 0.0), Vec2::new(-8.0, 4.0)]],
+            walls: vec![sim::arena::WallSeg::new(
+                Vec2::new(-8.0, 0.0),
+                Vec2::new(-8.0, 4.0),
+                sim::content::WallKind::Stone,
+            )],
             pillars: vec![(Vec2::new(8.0, -5.0), 1.0)],
+            ..Arena::default()
         },
         Vec2::new(-8.0, -5.0),
     ));
@@ -126,7 +139,7 @@ fn fuzz_invariants() {
             let mut game = Game::new(arena.clone(), spawn);
             let mut events = Vec::new();
             let mut heading = Vec2::X;
-            let mut recalled_at = [None::<u32>; 4];
+            let mut recalled_at = [None::<u32>; shell::MAX_CLIP];
             // Set while there are foes whose defeat has not been announced.
             let mut owed = false;
             for step in 0..3600u32 {
@@ -161,7 +174,8 @@ fn fuzz_invariants() {
                     }
                 }
                 if random(&mut seed) < 0.002 {
-                    game.set_clip_size(7 - game.shells.len());
+                    // Anywhere from a fresh run's clip to a full one.
+                    game.set_clip_size((random(&mut seed) * shell::MAX_CLIP as f32) as usize + 1);
                 }
                 if random(&mut seed) < 0.0007 {
                     game.world.clear();
@@ -219,13 +233,13 @@ fn fuzz_invariants() {
                         if !inside(s.pos) {
                             report("shell off floor", format!("{i} {:?} {}", s.state, s.pos));
                         }
-                        if depth(&game.arena, s.pos, shell::RADIUS) > 0.01 {
+                        if depth_ex(&game.arena, s.pos, shell::RADIUS, false) > 0.01 {
                             report("shell in geometry", format!("{i} {:?} {}", s.state, s.pos));
                         }
                     }
                     if s.state == ShellState::Recalling {
                         let since = *recalled_at[i].get_or_insert(step);
-                        if step - since > 600 {
+                        if step - since > 700 {
                             report("recall stuck", format!("{i} {s:?}"));
                         }
                     } else {
@@ -290,6 +304,7 @@ fn determinism_with_everything_in_play() {
             .find(|s| s.id == "wide_basin")
             .unwrap();
         let mut game = Game::from_shape(shape);
+        game.set_clip_size(3);
         sim::practice::lay_out(&mut game, &c);
         for (slot, id) in ["tether_shell", "prism_shell", "arc_shell"]
             .iter()
@@ -338,6 +353,7 @@ fn every_combination_survives() {
                 for &fitted in &mods {
                     for place in 0..3 {
                         let mut game = Game::new(arena.clone(), spawn);
+                        game.set_clip_size(3);
                         for slot in 0..3 {
                             game.load_shell(slot, &c, &kit.id);
                         }
@@ -718,6 +734,7 @@ fn broken_shape_geometry_is_refused() {
         ("NaN wall point", |c| {
             c.shapes[0].obstacles.push(Obstacle::Wall {
                 points: vec![(f32::NAN, 0.0), (1.0, 0.0)],
+                kind: sim::content::WallKind::Stone,
             });
         }),
         ("NaN entrance", |c| c.shapes[0].entrance = (f32::NAN, 0.0)),

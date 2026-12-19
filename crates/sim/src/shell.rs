@@ -7,7 +7,7 @@ use glam::Vec2;
 
 use crate::arena::Arena;
 use crate::collision::{closest_on_segment, reflect, segment_touches_circle};
-use crate::content::Tag;
+use crate::content::{Tag, WallKind};
 use crate::entity::{Cause, Damage, Outcome, Peer, Tags};
 use crate::game::Event;
 use crate::tuning::{player, shell as tune, world as rules};
@@ -16,7 +16,7 @@ use crate::world::World;
 /// A shell that somehow flies this long is put to rest.
 const FLIGHT_FAILSAFE_SECS: f32 = 8.0;
 /// A recall that somehow lasts this long ends in a catch.
-const RECALL_FAILSAFE_SECS: f32 = 4.0;
+const RECALL_FAILSAFE_SECS: f32 = 5.5;
 /// Time over which recall accelerates to full speed.
 const RECALL_RAMP_SECS: f32 = 0.45;
 /// How long the catch flash lasts before the shell rejoins the orbit.
@@ -113,7 +113,7 @@ pub(crate) fn recall_speed(secs: f32, end_speed: f32) -> f32 {
 
 /// What a shell needs from its surroundings while it moves.
 pub struct Flight<'a> {
-    pub arena: &'a Arena,
+    pub arena: &'a mut Arena,
     pub world: &'a mut World,
     pub player_pos: Vec2,
     pub flight_drag: f32,
@@ -249,6 +249,10 @@ impl Shell {
         } else {
             flight.flight_drag
         };
+        let surf = flight.arena.surface_at(self.pos, tune::RADIUS);
+        if surf.boost_vec != Vec2::ZERO {
+            self.vel += surf.boost_vec * 1.4 * dt;
+        }
         self.vel *= (-drag * dt).exp();
         self.travel(index, dt, flight);
         if matches!(self.state, ShellState::Launched | ShellState::Flying) {
@@ -285,7 +289,7 @@ impl Shell {
         for _ in 0..8 {
             let delta = self.vel * left;
             let live = matches!(self.state, ShellState::Launched | ShellState::Flying);
-            let wall = flight.arena.sweep(self.pos, delta, tune::RADIUS);
+            let wall_hit = flight.arena.sweep_projectile(self.pos, delta, tune::RADIUS);
             let body = live
                 .then(|| {
                     flight
@@ -293,7 +297,7 @@ impl Shell {
                         .first_hit(self.pos, delta, tune::RADIUS, &self.touched)
                 })
                 .flatten()
-                .filter(|&(_, hit)| wall.is_none_or(|w| hit.t < w.t));
+                .filter(|&(_, hit)| wall_hit.is_none_or(|(w, _)| hit.t < w.t));
 
             if let Some((uid, hit)) = body {
                 self.touched.push(uid);
@@ -301,8 +305,13 @@ impl Shell {
                     .world
                     .get(uid)
                     .is_some_and(|e| e.body.tags.has(Tag::Reflector));
-                // A shattered body is flown through; anything else deflects the shell.
-                if self.strike(index, uid, hit.normal, flight) != Outcome::Destroyed {
+                let foe = flight.world.get(uid).is_some_and(|e| e.body.foe);
+                let outcome = self.strike(index, uid, hit.normal, flight);
+                // Bouncy shells (including basic Kinetic shots) ricochet off enemies even on a
+                // killing blow; shattered props/jars and non-bouncy heavy slugs fly through.
+                let should_bounce =
+                    outcome != Outcome::Destroyed || (foe && self.stats.tags.has(Tag::Bouncy));
+                if should_bounce {
                     let contact = Arena::contact_point(self.pos, delta, hit);
                     // Easing off the body must not carry the shell into a wall behind it.
                     self.pos = flight.arena.hold_to_floor(self.pos, contact, tune::RADIUS);
@@ -320,16 +329,30 @@ impl Shell {
                 }
                 continue;
             }
-            let Some(hit) = wall else {
+            let Some((hit, seg_hit)) = wall_hit else {
                 self.pos += delta;
                 return;
             };
+            let is_mirror = seg_hit.is_some_and(|w| w.kind == WallKind::Mirror);
+            let cracked_idx = seg_hit
+                .filter(|w| w.kind == WallKind::Cracked)
+                .map(|w| w.index);
             let contact = Arena::contact_point(self.pos, delta, hit);
             self.pos = flight.arena.hold_to_floor(self.pos, contact, tune::RADIUS);
             self.vel = reflect(self.vel, hit.normal);
+            if is_mirror {
+                self.vel *= 1.22;
+            }
             left *= 1.0 - hit.t;
             if live {
-                self.bounces += 1;
+                if let Some(wi) = cracked_idx
+                    && let Some(pos) = flight.arena.damage_wall(wi, self.power())
+                {
+                    flight.events.push(Event::WallBroken { pos });
+                }
+                if !is_mirror {
+                    self.bounces += 1;
+                }
                 self.touched.clear();
                 flight.events.push(Event::Bounced {
                     shell: index,

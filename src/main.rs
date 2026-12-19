@@ -6,6 +6,7 @@ mod diagnostics;
 mod entities;
 mod input;
 mod mesh;
+mod pedestals;
 mod persistence;
 mod player;
 mod sandbox;
@@ -20,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
-use bevy::window::{MonitorSelection, WindowMode};
+use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 use sim::registry::Catalog;
 
 use crate::session::{DEFAULT_SHAPE, Demo, Session};
@@ -142,10 +143,19 @@ fn main() -> AppExit {
     {
         resumed
     } else {
-        Session::new(shape, &catalog)
+        // A demo always plays the same rooms, so its screenshots can be compared.
+        let seed = if args.demo {
+            session::FIXED_SEED
+        } else {
+            session::random_seed()
+        };
+        Session::new(shape, &catalog, seed)
     };
     if args.demo || args.sandbox {
         session.run.save_enabled = false;
+        session.run.phase = session::RunPhase::Playing;
+    } else {
+        session.run.phase = session::RunPhase::Title { clock: 0.0 };
     }
 
     let mut app = App::new();
@@ -160,6 +170,7 @@ fn main() -> AppExit {
                 WindowMode::BorderlessFullscreen(MonitorSelection::Primary)
             },
             resolution: (1280, 720).into(),
+            present_mode: PresentMode::AutoNoVsync,
             ..default()
         }),
         ..default()
@@ -182,7 +193,8 @@ fn main() -> AppExit {
         ui::plugin,
         sandbox::plugin,
         diagnostics::plugin,
-    ));
+    ))
+    .add_plugins(pedestals::plugin);
     if args.demo {
         app.init_resource::<Demo>();
     }

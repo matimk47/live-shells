@@ -7,6 +7,6 @@
     body: (contact: true),
     look: Pebble,
     color: Some("#8E6FC1"),
-    cluster: 4,
-    params: {"speed": 1.6},
+    cluster: 6,
+    params: {"speed": 4.1},
 )

@@ -11,8 +11,9 @@ use glam::Vec2;
 use crate::arena::Arena;
 use crate::collision::{Hit, segments_distance, sweep_capsule, sweep_circle};
 use crate::content::{Blast, Look, Tag};
+use crate::nav::NavField;
 use crate::shell::ShellState;
-use crate::world::{Flash, Impact, Pickup, Shard, Shot};
+use crate::world::{Flash, Impact, LaserSeg, Pickup, Shard, Shot};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Tags(u8);
@@ -104,6 +105,8 @@ pub struct Body {
     pub blast: Option<Blast>,
     pub look: Look,
     pub color: Option<[u8; 3]>,
+    /// Optional rotating shield plate ring `(count, angle_rad, half_plate_rad)` exposed to views.
+    pub shield_plates: Option<(u32, f32, f32)>,
     /// Non-zero if a destroyed body reforms after this long.
     pub respawn_secs: f32,
     /// Seconds left before it reforms.
@@ -139,6 +142,7 @@ impl Body {
             blast: None,
             look: Look::Sphere,
             color: None,
+            shield_plates: None,
             respawn_secs: 0.0,
             down: 0.0,
             dead: false,
@@ -223,10 +227,13 @@ impl Peer {
 
 pub struct Senses<'a> {
     pub dt: f32,
+    /// Scales reload timers only, so telegraphs stay as long as they are written.
+    pub tempo: f32,
     pub time: f32,
     pub player_pos: Vec2,
     pub player_vel: Vec2,
     pub arena: &'a Arena,
+    pub nav: Option<&'a NavField>,
     pub others: &'a [Seen],
     pub shells: &'a [Peer],
     /// Centre and radius of every open drop.
@@ -241,6 +248,7 @@ pub struct Effects {
     pub impacts: Vec<Impact>,
     pub flashes: Vec<Flash>,
     pub pickups: Vec<Pickup>,
+    pub lasers: Vec<LaserSeg>,
     /// Bodies to stun and lift, with how long for.
     pub stuns: Vec<(u32, f32)>,
     /// Bodies that have dropped out of the world.
@@ -286,6 +294,9 @@ pub trait Behavior: Debug + Send + Sync {
     }
 
     fn died(&mut self, _body: &Body, _damage: &Damage, _fx: &mut Effects) {}
+
+    /// Called once when all foes in the clearing are defeated so traps disarm cleanly.
+    fn on_room_cleared(&mut self, _body: &mut Body) {}
 
     fn marks(&self, _body: &Body, _out: &mut Vec<Mark>) {}
 

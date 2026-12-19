@@ -1,11 +1,15 @@
 //! Procedural clearing generator from validated shapes, stamps, hazards, enemies and wardens.
 
+use std::collections::BTreeSet;
+
 use glam::Vec2;
 
 use crate::arena::Arena;
-use crate::content::{ShapeDefinition, Weighted};
+use crate::content::{ShapeDefinition, Tag, Weighted};
 use crate::game::Game;
+use crate::progression;
 use crate::registry::Catalog;
+use crate::world::Tempo;
 
 /// Minimum clearance between enemy spawns and the entrance archway (SPEC.md §9).
 pub const ENTRANCE_CLEARANCE: f32 = 9.0;
@@ -19,6 +23,28 @@ pub const WARDEN_INTERVAL: u32 = 5;
 pub enum ArchReward {
     Shell(String),
     Mod(String),
+}
+
+/// What the run has already had, so the exits can offer something else.
+#[derive(Debug, Clone, Default)]
+pub struct Loadout {
+    /// Every shell equipped at any point in this run.
+    pub equipped: BTreeSet<String>,
+    /// The shells in the clip now.
+    pub held: BTreeSet<String>,
+    /// The frame mods fitted now.
+    pub mods: BTreeSet<String>,
+}
+
+impl Loadout {
+    /// Lower is offered first: never equipped, then not in the clip, then the rest.
+    fn shell_rank(&self, id: &str) -> u8 {
+        if self.held.contains(id) {
+            2
+        } else {
+            u8::from(self.equipped.contains(id))
+        }
+    }
 }
 
 /// One exit archway leading to the next clearing.
@@ -86,6 +112,30 @@ impl Rng {
         }
         pool.last().map(|w| w.id.as_str())
     }
+
+    /// Draws `count` ids from `pool`, lowest `rank` first and by weight within a rank. None
+    /// comes up again until all of them have come up.
+    fn draw(&mut self, pool: &[Weighted], count: usize, rank: impl Fn(&str) -> u8) -> Vec<String> {
+        let mut drawn = Vec::with_capacity(count);
+        let mut left = pool.to_vec();
+        while drawn.len() < count {
+            if left.is_empty() {
+                left = pool.to_vec();
+            }
+            let best = left.iter().map(|w| rank(&w.id)).min();
+            let tier: Vec<Weighted> = left
+                .iter()
+                .filter(|w| Some(rank(&w.id)) == best)
+                .cloned()
+                .collect();
+            let Some(id) = self.pick_weighted(&tier) else {
+                break;
+            };
+            left.retain(|w| w.id != id);
+            drawn.push(id.to_string());
+        }
+        drawn
+    }
 }
 
 pub fn is_warden_depth(depth: u32) -> bool {
@@ -134,6 +184,7 @@ pub fn generate(
     region_index: usize,
     depth: u32,
     risky: bool,
+    loadout: &Loadout,
 ) -> ClearingPlan {
     let regions = &catalog.content.regions;
     let region_idx = region_index % regions.len();
@@ -188,37 +239,87 @@ pub fn generate(
                 placed.push((pos, 2.4));
             }
         }
-        // Helpful mirrors/crystals so every warden invites trick shots.
+        // Helpful reflector/explosive hazards chosen by tag so custom content works cleanly.
+        let reflector_id = region
+            .pools
+            .hazards
+            .iter()
+            .map(|w| w.id.as_str())
+            .find(|id| {
+                catalog
+                    .entity_def(id)
+                    .is_some_and(|(d, _)| d.tags.contains(&Tag::Reflector))
+            })
+            .or_else(|| {
+                catalog
+                    .content
+                    .hazards
+                    .iter()
+                    .find(|d| d.tags.contains(&Tag::Reflector))
+                    .map(|d| d.id.as_str())
+            });
+        let explosive_id = region
+            .pools
+            .hazards
+            .iter()
+            .map(|w| w.id.as_str())
+            .find(|id| {
+                catalog
+                    .entity_def(id)
+                    .is_some_and(|(d, _)| d.tags.contains(&Tag::Explosive))
+            })
+            .or_else(|| {
+                catalog
+                    .content
+                    .hazards
+                    .iter()
+                    .find(|d| d.tags.contains(&Tag::Explosive))
+                    .map(|d| d.id.as_str())
+            });
         for side in [-1.0_f32, 1.0] {
-            let mpos = center + Vec2::new(side * 10.5, 1.5);
-            if open_spot(&arena, shape, mpos, 1.2, &placed, 5.5) {
-                spawns.push((
-                    "prism_mirror".into(),
-                    mpos,
-                    Vec2::new(-side, 0.7).normalize(),
-                ));
-                placed.push((mpos, 1.4));
+            if let Some(id) = reflector_id {
+                let mpos = center + Vec2::new(side * 10.5, 1.5);
+                if open_spot(&arena, shape, mpos, 1.2, &placed, 5.5) {
+                    spawns.push((id.into(), mpos, Vec2::new(-side, 0.7).normalize()));
+                    placed.push((mpos, 1.4));
+                }
             }
-            let cpos = center + Vec2::new(side * 9.0, -5.5);
-            if open_spot(&arena, shape, cpos, 0.9, &placed, 6.0) {
-                spawns.push(("amber_crystal".into(), cpos, Vec2::Y));
-                placed.push((cpos, 1.1));
+            if let Some(id) = explosive_id {
+                let cpos = center + Vec2::new(side * 9.0, -5.5);
+                if open_spot(&arena, shape, cpos, 0.9, &placed, 6.0) {
+                    spawns.push((id.into(), cpos, Vec2::Y));
+                    placed.push((cpos, 1.1));
+                }
             }
         }
     } else {
-        // 1) Place 1–2 geometric stamps for rich environmental interplay.
-        let stamp_count = if risky { 2 } else { 1 };
-        for _ in 0..stamp_count {
+        // 1) Place 2 disciplined centerpiece stamps (3 on Risk clearings) across the grand hall.
+        let stamp_count = if risky { 3 } else { 2 };
+        for i in 0..stamp_count {
             let Some(stamp_id) = rng.pick_weighted(&region.pools.stamps) else {
                 break;
             };
             let Some(stamp) = catalog.content.stamps.iter().find(|s| s.id == stamp_id) else {
                 continue;
             };
-            for _attempt in 0..24 {
-                let cand = center + Vec2::new(rng.range(-9.5, 9.5), rng.range(-7.0, 4.5));
-                if open_spot(&arena, shape, cand, stamp.footprint_radius, &placed, 6.0) {
-                    placed.push((cand, stamp.footprint_radius));
+            for _attempt in 0..28 {
+                let side = if i == 0 {
+                    rng.range(-24.0, -7.0)
+                } else if i == 1 {
+                    rng.range(7.0, 24.0)
+                } else {
+                    rng.range(-12.0, 12.0)
+                };
+                let cand = center + Vec2::new(side, rng.range(-14.0, 7.0));
+                if open_spot(
+                    &arena,
+                    shape,
+                    cand,
+                    stamp.footprint_radius + 0.8,
+                    &placed,
+                    8.5,
+                ) {
+                    placed.push((cand, stamp.footprint_radius + 1.0));
                     for item in &stamp.items {
                         let offset = Vec2::from(item.offset);
                         let facing =
@@ -230,19 +331,21 @@ pub fn generate(
             }
         }
 
-        // 2) Add extra hazards scaled gently with depth & risk.
-        let extra_hazards = 1 + usize::from(risky) + usize::from(depth >= 3);
-        for _ in 0..extra_hazards {
+        // 2) Add 2–3 clean outer-lane hazards spread across the larger wings.
+        let extra_hazards = 2 + usize::from(risky);
+        for i in 0..extra_hazards {
             let Some(hazard_id) = rng.pick_weighted(&region.pools.hazards) else {
                 break;
             };
             let rad = catalog
                 .entity_def(hazard_id)
                 .map_or(1.0, |(d, _)| d.radius + d.body.length * 0.5);
-            for _attempt in 0..20 {
-                let cand = center + Vec2::new(rng.range(-11.5, 11.5), rng.range(-8.0, 5.5));
-                if open_spot(&arena, shape, cand, rad, &placed, 5.8) {
-                    placed.push((cand, rad));
+            let lane_sign = if i % 2 == 0 { -1.0_f32 } else { 1.0 };
+            for _attempt in 0..24 {
+                let cand =
+                    center + Vec2::new(lane_sign * rng.range(10.0, 29.0), rng.range(-17.0, 10.0));
+                if open_spot(&arena, shape, cand, rad + 0.8, &placed, 7.5) {
+                    placed.push((cand, rad + 1.1));
                     let angle = rng.range(0.0, std::f32::consts::TAU);
                     spawns.push((hazard_id.to_string(), cand, Vec2::from_angle(angle)));
                     break;
@@ -250,25 +353,42 @@ pub fn generate(
             }
         }
 
-        // 3) Populate enemies (>= 9.0 m clearance from entrance, variety without stat bloat).
-        let enemy_groups = (2 + (depth / 2).min(3) + u32::from(risky)).min(6);
-        for _ in 0..enemy_groups {
-            let Some(enemy_id) = rng.pick_weighted(&region.pools.enemies) else {
+        // 3) Enemy squads spread across the labyrinth. Deeper clearings hold more of them, in
+        // bigger herds, and unlock further kinds.
+        let unlocked: Vec<Weighted> = region
+            .pools
+            .enemies
+            .iter()
+            .filter(|w| {
+                catalog
+                    .entity_def(&w.id)
+                    .is_some_and(|(d, _)| d.min_depth <= depth)
+            })
+            .cloned()
+            .collect();
+        // A region made only of late enemies still has to hold something.
+        let pool = if unlocked.is_empty() {
+            &region.pools.enemies
+        } else {
+            &unlocked
+        };
+        for _ in 0..progression::squads(depth, risky) {
+            let Some(enemy_id) = rng.pick_weighted(pool) else {
                 break;
             };
-            let (rad, cluster) = catalog
-                .entity_def(enemy_id)
-                .map_or((0.9, 1), |(d, _)| (d.radius, d.cluster));
-            for _attempt in 0..24 {
-                let cand = center + Vec2::new(rng.range(-11.5, 11.5), rng.range(-8.5, 2.5));
-                if open_spot(&arena, shape, cand, rad + 0.6, &placed, ENTRANCE_CLEARANCE) {
-                    placed.push((cand, rad + 0.8));
+            let (rad, cluster) = catalog.entity_def(enemy_id).map_or((0.9, 1), |(d, _)| {
+                (d.radius, progression::herd(d.cluster, depth))
+            });
+            for _attempt in 0..28 {
+                let cand = center + Vec2::new(rng.range(-32.0, 32.0), rng.range(-20.0, 12.0));
+                if open_spot(&arena, shape, cand, rad + 1.0, &placed, ENTRANCE_CLEARANCE) {
+                    placed.push((cand, rad + 1.4));
                     for c in 0..cluster {
                         let jitter = if cluster == 1 {
                             Vec2::ZERO
                         } else {
                             let a = c as f32 / cluster as f32 * std::f32::consts::TAU;
-                            Vec2::from_angle(a) * (rad * 1.45)
+                            Vec2::from_angle(a) * (rad * 1.65)
                         };
                         spawns.push((enemy_id.to_string(), cand + jitter, Vec2::Y));
                     }
@@ -285,28 +405,33 @@ pub fn generate(
     } else {
         region_idx
     };
-    let mut archways = Vec::with_capacity(shape.exits.len());
-    for (i, &exit) in shape.exits.iter().enumerate() {
-        let is_risk = i == shape.exits.len() - 1 && shape.exits.len() >= 2;
-        let reward = if warden && !region.pools.mods.is_empty() {
-            let id = rng
-                .pick_weighted(&region.pools.mods)
-                .unwrap_or(&region.pools.mods[0].id);
-            ArchReward::Mod(id.to_string())
-        } else {
-            let id = rng
-                .pick_weighted(&region.pools.shells)
-                .unwrap_or(&region.pools.shells[0].id);
-            ArchReward::Shell(id.to_string())
-        };
-        archways.push(Archway {
+    let doors = shape.exits.len();
+    let rewards: Vec<ArchReward> = if warden && !region.pools.mods.is_empty() {
+        rng.draw(&region.pools.mods, doors, |id| {
+            u8::from(loadout.mods.contains(id))
+        })
+        .into_iter()
+        .map(ArchReward::Mod)
+        .collect()
+    } else {
+        rng.draw(&region.pools.shells, doors, |id| loadout.shell_rank(id))
+            .into_iter()
+            .map(ArchReward::Shell)
+            .collect()
+    };
+    let archways = shape
+        .exits
+        .iter()
+        .zip(rewards)
+        .enumerate()
+        .map(|(i, (&exit, reward))| Archway {
             pos: Vec2::from(exit),
             reward,
-            risky: is_risk,
+            risky: i == doors - 1 && doors >= 2,
             next_region,
             next_depth,
-        });
-    }
+        })
+        .collect();
 
     ClearingPlan {
         region: region_idx,
@@ -321,6 +446,7 @@ pub fn generate(
 
 /// Applies a generated plan onto a freshly created `Game`.
 pub fn populate(game: &mut Game, catalog: &Catalog, plan: &ClearingPlan) {
+    game.world.tempo = Tempo(progression::tempo(plan.depth));
     for (id, pos, facing) in &plan.spawns {
         game.spawn_entity(catalog, id, *pos, *facing);
     }

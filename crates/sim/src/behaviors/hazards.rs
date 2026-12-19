@@ -95,6 +95,7 @@ pub struct Vent {
     boost: f32,
     stun: f32,
     clock: f32,
+    disabled: bool,
     /// Shells already charged by this puff.
     boosted: Vec<usize>,
 }
@@ -109,6 +110,7 @@ impl Vent {
             boost: params.positive("shell_boost"),
             stun: params.positive("stun_secs"),
             clock: 0.0,
+            disabled: false,
             boosted: Vec::new(),
         })
     }
@@ -120,6 +122,9 @@ impl Vent {
 
 impl Behavior for Vent {
     fn step(&mut self, body: &mut Body, senses: &Senses, fx: &mut Effects) {
+        if self.disabled {
+            return;
+        }
         self.clock += senses.dt;
         if self.time_to_puff() > 0.0 {
             self.boosted.clear();
@@ -145,11 +150,19 @@ impl Behavior for Vent {
         }
     }
 
+    fn on_room_cleared(&mut self, _body: &mut Body) {
+        self.disabled = true;
+        self.boosted.clear();
+    }
+
     fn stirs_shells(&self) -> bool {
-        true
+        !self.disabled
     }
 
     fn marks(&self, body: &Body, out: &mut Vec<Mark>) {
+        if self.disabled {
+            return;
+        }
         let wait = self.time_to_puff();
         let mut ring = |scale: f32, ink| {
             out.push(Mark::Ring {
@@ -175,6 +188,7 @@ pub struct RopeTrap {
     slab_radius: f32,
     fall: f32,
     damage: f32,
+    disabled: bool,
 }
 
 impl RopeTrap {
@@ -184,12 +198,16 @@ impl RopeTrap {
             slab_radius: params.positive("slab_radius"),
             fall: params.positive("fall_secs"),
             damage: params.positive("damage"),
+            disabled: false,
         })
     }
 }
 
 impl Behavior for RopeTrap {
     fn died(&mut self, body: &Body, _damage: &Damage, fx: &mut Effects) {
+        if self.disabled {
+            return;
+        }
         fx.impacts.push(Impact {
             pos: body.pos + body.facing * self.reach,
             radius: self.slab_radius,
@@ -198,10 +216,18 @@ impl Behavior for RopeTrap {
             tags: Tags::of(&[Tag::Heavy]),
             fuse: self.fall,
             warn: true,
+            hurts_player: false,
         });
     }
 
+    fn on_room_cleared(&mut self, _body: &mut Body) {
+        self.disabled = true;
+    }
+
     fn marks(&self, body: &Body, out: &mut Vec<Mark>) {
+        if self.disabled {
+            return;
+        }
         let drop = body.pos + body.facing * self.reach;
         out.push(Mark::Line {
             a: body.pos,

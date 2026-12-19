@@ -1,0 +1,25 @@
+(
+    id: "ember_charger",
+    name: "Ember Charger",
+    behavior_id: "charger_bomb",
+    tags: [movable, breakable, explosive],
+    radius: 0.72,
+    health: 1.0,
+    body: (
+        mass: 2.2,
+        drag: 1.0,
+        contact: true,
+        blast: Some((radius: 3.8, force: 22.0, damage: 2.0)),
+    ),
+    look: Charger,
+    min_depth: 4,
+    color: Some("#FF4D3A"),
+    params: {
+        "walk_speed": 4.4,
+        "charge_speed": 28.0,
+        "charge_range": 13.5,
+        "windup_secs": 0.50,
+        "rush_secs": 1.05,
+        "turn_deg_per_sec": 120.0,
+    },
+)

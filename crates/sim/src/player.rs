@@ -29,6 +29,8 @@ pub struct Player {
     /// Diegetic shield petals (3 max, 0 triggers soft run reset).
     pub petals: u8,
     pub max_petals: u8,
+    /// Active while the clearing has no living foes left (grants brisk exploration speed).
+    pub cleared_haste: bool,
     dash_dir: Vec2,
 }
 
@@ -50,6 +52,7 @@ impl Player {
             boost: 0.0,
             petals: 3,
             max_petals: 3,
+            cleared_haste: false,
             dash_dir: Vec2::NEG_Y,
         }
     }
@@ -119,27 +122,35 @@ impl Player {
         self.invuln = (self.invuln - dt).max(0.0);
         self.shimmer = (self.shimmer - dt).max(0.0);
         self.boost = (self.boost - dt).max(0.0);
-        let top = if self.boost > 0.0 {
-            tune::MAX_SPEED * rules::BOOST_SPEED
+        let surf = arena.surface_at(self.pos, tune::RADIUS);
+        let cleared_mult = if self.cleared_haste { 1.35 } else { 1.0 };
+        let base_top = if self.boost > 0.0 {
+            tune::MAX_SPEED * rules::BOOST_SPEED * cleared_mult
         } else {
-            tune::MAX_SPEED
+            tune::MAX_SPEED * cleared_mult
         };
+        let top = base_top * surf.speed_scale;
         let wish = move_dir.clamp_length_max(1.0);
         let dashing = self.dash_left > 0.0;
         if dashing {
             self.dash_left -= dt;
             self.vel = self.dash_dir * tune::DASH_SPEED;
         } else if let Some(heading) = wish.try_normalize() {
-            // Turning must not add speed: only momentum from a kick may exceed the maximum.
-            let limit = top.max(self.vel.length() - tune::ACCEL * dt);
-            let along = approach(self.vel.dot(heading), wish.length() * top, tune::ACCEL * dt);
+            // Turning must not add speed: only momentum from a kick/boost/ice may exceed max.
+            let haste_accel = if self.cleared_haste { 1.25 } else { 1.0 };
+            let accel = tune::ACCEL * surf.accel_scale * haste_accel;
+            let limit = top.max(self.vel.length() - tune::ACCEL * surf.drag_scale * dt);
+            let along = approach(self.vel.dot(heading), wish.length() * top, accel * dt);
             let across = self.vel - heading * self.vel.dot(heading);
-            let grip = tune::ACCEL * CARVE_GRIP * dt;
+            let grip = tune::ACCEL * CARVE_GRIP * surf.drag_scale * dt;
             let across = across.normalize_or_zero() * (across.length() - grip).max(0.0);
             self.vel = (heading * along + across).clamp_length_max(limit);
         } else {
-            let brake = tune::MAX_SPEED / tune::STOP_SECS * dt;
+            let brake = tune::MAX_SPEED / tune::STOP_SECS * surf.drag_scale * dt;
             self.vel = self.vel.normalize_or_zero() * (self.vel.length() - brake).max(0.0);
+        }
+        if !dashing && surf.boost_vec != Vec2::ZERO {
+            self.vel = (self.vel + surf.boost_vec * dt).clamp_length_max(tune::MAX_SPEED * 1.48);
         }
         self.pos = arena.slide(self.pos, &mut self.vel, dt, tune::RADIUS);
         if dashing && self.dash_left <= 0.0 {

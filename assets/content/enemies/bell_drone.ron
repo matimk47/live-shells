@@ -6,6 +6,7 @@
     radius: 0.6,
     body: (airborne: true),
     look: Bell,
+    min_depth: 1,
     color: Some("#E8B04B"),
-    params: {"drift": 3.0},
+    params: {"drift": 4.6},
 )

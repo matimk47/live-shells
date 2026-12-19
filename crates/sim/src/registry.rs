@@ -89,7 +89,7 @@ pub struct Registry {
 
 impl Default for Registry {
     fn default() -> Self {
-        let entities: [(&str, MakeBehavior); 11] = [
+        let entities: [(&str, MakeBehavior); 13] = [
             ("inert", hazards::Inert::make),
             ("chasm", hazards::Chasm::make),
             ("vent", hazards::Vent::make),
@@ -98,6 +98,8 @@ impl Default for Registry {
             ("shield_crab", enemies::ShieldCrab::make),
             ("bell_drone", enemies::BellDrone::make),
             ("pebble_bot", enemies::PebbleBot::make),
+            ("charger_bomb", enemies::Charger::make),
+            ("laser_prism", enemies::PrismLancer::make),
             ("bastion_crab", wardens::BastionCrab::make),
             ("twin_pendulum", wardens::TwinPendulum::make),
             ("prism_weaver", wardens::PrismWeaver::make),
@@ -158,7 +160,7 @@ impl Catalog {
     /// A body and behaviour ready to be put in a world.
     pub fn entity(&self, id: &str, pos: Vec2) -> Option<(Body, Box<dyn Behavior>)> {
         let (def, foe) = self.entity_def(id)?;
-        // Wardens have no behaviour yet; until then they stand still.
+        // Validator rejects unknown behavior IDs before play; fall back to inert defensively.
         let make = self
             .registry
             .entities

@@ -21,8 +21,9 @@ pub mod shell {
     pub const PERFECT_CATCH_SECS: f32 = 0.22;
     pub const MAX_BOUNCES: u32 = 4;
     pub const SETTLE_SPEED: f32 = 5.0;
-    pub const START_CLIP: usize = 3;
-    pub const MAX_CLIP: usize = 4;
+    /// A run starts with this many and `progression` grows it to `MAX_CLIP`.
+    pub const START_CLIP: usize = 1;
+    pub const MAX_CLIP: usize = 7;
 }
 
 pub mod input {
@@ -31,8 +32,8 @@ pub mod input {
 }
 
 pub mod arena {
-    pub const MIN_RADIUS: f32 = 14.0;
-    pub const MAX_RADIUS: f32 = 18.0;
+    pub const MIN_RADIUS: f32 = 16.0;
+    pub const MAX_RADIUS: f32 = 52.0;
     pub const MIN_DOORWAY: f32 = 4.5;
     pub const MIN_OBSTACLE_GAP: f32 = 3.2;
     pub const ENEMY_SPAWN_CLEARANCE: f32 = 9.0;

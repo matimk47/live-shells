@@ -118,6 +118,9 @@ pub struct ShapeDefinition {
     /// Shallow water painted on the floor. It looks wet and changes nothing.
     #[serde(default)]
     pub water: Vec<Pond>,
+    /// Interactive ground patches & floor traps (ice, tar, boost strips, spike grates).
+    #[serde(default)]
+    pub patches: Vec<GroundPatch>,
 }
 
 /// Most ponds a shape may have; the floor shader holds this many.
@@ -130,11 +133,58 @@ pub struct Pond {
     pub radius: f32,
 }
 
+/// Architectural wall material / interaction class.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+pub enum WallKind {
+    #[default]
+    Stone,
+    /// High-elasticity prism wall: boosts shell speed, costs no bounce, turns enemy shots friendly.
+    Mirror,
+    /// Fractured masonry: shatters under shells, blasts, or heavy boulders to open shortcuts.
+    Cracked,
+    /// Bronze lattice: blocks bodies/walkers while letting shells, shards, shots, and sight through.
+    Grate,
+}
+
+/// Interactive floor surface / trap kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum PatchKind {
+    /// Low-friction glacial slab: long slick drifts and sliding momentum.
+    Ice,
+    /// Viscous amber tar: slows walkers and skating (dash breaks through).
+    Tar,
+    /// Directional slipstream conduit: accelerates bodies and passing shells along `dir`.
+    Boost,
+    /// Pressure-triggered bronze spike grate: telegraphs then erupts to hurt bodies.
+    Spike,
+}
+
+/// One rectangular interactive floor patch or trap.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroundPatch {
+    pub kind: PatchKind,
+    pub center: Point,
+    pub half: Point,
+    #[serde(default)]
+    pub rotation_deg: f32,
+    /// Direction vector used by `PatchKind::Boost` (normalized at runtime).
+    #[serde(default)]
+    pub dir: Option<Point>,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Obstacle {
-    Pillar { center: Point, radius: f32 },
-    Wall { points: Vec<Point> },
+    Pillar {
+        center: Point,
+        radius: f32,
+    },
+    Wall {
+        points: Vec<Point>,
+        #[serde(default)]
+        kind: WallKind,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -204,6 +254,9 @@ pub struct EntityDefinition {
     /// How many arrive together.
     #[serde(default = "one_of")]
     pub cluster: u32,
+    /// Enemies only: the first clearing depth the generator may place this at.
+    #[serde(default)]
+    pub min_depth: u32,
     /// Read by the behaviour; unknown names are rejected.
     #[serde(default)]
     pub params: Params,
@@ -273,4 +326,6 @@ pub enum Look {
     Pit,
     Vent,
     Knot,
+    Charger,
+    Lancer,
 }

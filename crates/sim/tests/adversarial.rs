@@ -46,12 +46,16 @@ fn shapes() -> Vec<ShapeDefinition> {
 }
 
 /// How far a circle reaches into the nearest solid thing.
-fn depth(arena: &Arena, pos: Vec2, radius: f32) -> f32 {
+fn depth_ex(arena: &Arena, pos: Vec2, radius: f32, include_grates: bool) -> f32 {
     let mut worst = 0.0f32;
     for [a, b] in arena.edges() {
         worst = worst.max(radius - closest_on_segment(pos, a, b).distance(pos));
     }
-    for &[a, b] in &arena.walls {
+    for w in &arena.walls {
+        if !w.alive || (!include_grates && w.kind == sim::content::WallKind::Grate) {
+            continue;
+        }
+        let [a, b] = w.seg;
         let reach = radius + WALL_HALF_THICKNESS;
         worst = worst.max(reach - closest_on_segment(pos, a, b).distance(pos));
     }
@@ -59,6 +63,10 @@ fn depth(arena: &Arena, pos: Vec2, radius: f32) -> f32 {
         worst = worst.max(radius + r - c.distance(pos));
     }
     worst
+}
+
+fn depth(arena: &Arena, pos: Vec2, radius: f32) -> f32 {
+    depth_ex(arena, pos, radius, true)
 }
 
 fn crosses(p: Vec2, q: Vec2, a: Vec2, b: Vec2) -> bool {
@@ -94,12 +102,29 @@ fn arenas() -> Vec<(String, Arena, Vec2)> {
         Arena {
             boundary: rectangle(Vec2::new(12.0, 10.0)),
             walls: vec![
-                [Vec2::new(-6.0, 0.0), Vec2::new(4.0, -1.5)],
-                [Vec2::new(-6.0, 0.0), Vec2::new(4.0, 1.5)],
-                [Vec2::new(4.0, 4.0), Vec2::new(8.0, 4.0)],
-                [Vec2::new(8.0, 4.0), Vec2::new(4.0, 6.0)],
+                sim::arena::WallSeg::new(
+                    Vec2::new(-6.0, 0.0),
+                    Vec2::new(4.0, -1.5),
+                    sim::content::WallKind::Stone,
+                ),
+                sim::arena::WallSeg::new(
+                    Vec2::new(-6.0, 0.0),
+                    Vec2::new(4.0, 1.5),
+                    sim::content::WallKind::Stone,
+                ),
+                sim::arena::WallSeg::new(
+                    Vec2::new(4.0, 4.0),
+                    Vec2::new(8.0, 4.0),
+                    sim::content::WallKind::Stone,
+                ),
+                sim::arena::WallSeg::new(
+                    Vec2::new(8.0, 4.0),
+                    Vec2::new(4.0, 6.0),
+                    sim::content::WallKind::Stone,
+                ),
             ],
             pillars: vec![(Vec2::new(-4.0, -6.0), 1.0)],
+            ..Arena::default()
         },
         Vec2::new(8.0, 0.0),
     ));
@@ -132,7 +157,8 @@ fn nothing_enters_or_crosses_geometry_under_random_play() {
                     heading = random_dir(&mut seed);
                 }
                 if random(&mut seed) < 0.005 {
-                    game.set_clip_size(7 - game.shells.len());
+                    // Anywhere from a fresh run's clip to a full one.
+                    game.set_clip_size((random(&mut seed) * shell::MAX_CLIP as f32) as usize + 1);
                 }
                 let aim = if random(&mut seed) < 0.5 {
                     heading
@@ -172,7 +198,18 @@ fn nothing_enters_or_crosses_geometry_under_random_play() {
                 let barriers: Vec<_> = game
                     .arena
                     .edges()
-                    .chain(game.arena.walls.iter().copied())
+                    .chain(game.arena.walls.iter().filter(|w| w.alive).map(|w| w.seg))
+                    .collect();
+                let solid_barriers: Vec<_> = game
+                    .arena
+                    .edges()
+                    .chain(
+                        game.arena
+                            .walls
+                            .iter()
+                            .filter(|w| w.alive && w.kind != sim::content::WallKind::Grate)
+                            .map(|w| w.seg),
+                    )
                     .collect();
                 for &[a, b] in &barriers {
                     assert!(
@@ -188,11 +225,11 @@ fn nothing_enters_or_crosses_geometry_under_random_play() {
                         continue;
                     }
                     assert!(
-                        depth(&game.arena, s.pos, shell::RADIUS) < 0.005,
+                        depth_ex(&game.arena, s.pos, shell::RADIUS, false) < 0.005,
                         "{at}: shell inside geometry: {s:?}"
                     );
                     if before[i].0 == s.state && dt <= DT {
-                        for &[a, b] in &barriers {
+                        for &[a, b] in &solid_barriers {
                             assert!(
                                 !crosses(before[i].1, s.pos, a, b),
                                 "{at}: shell crossed {a}..{b}"
@@ -286,7 +323,7 @@ fn solid(obstacle: &Obstacle) -> (Vec<[Vec2; 2]>, f32) {
         Obstacle::Pillar { center, radius } => {
             (vec![[Vec2::from(*center), Vec2::from(*center)]], *radius)
         }
-        Obstacle::Wall { points } => (
+        Obstacle::Wall { points, .. } => (
             points
                 .windows(2)
                 .map(|p| [Vec2::from(p[0]), Vec2::from(p[1])])

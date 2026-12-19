@@ -3,6 +3,7 @@
 
 mod clouds;
 mod foliage;
+mod indicators;
 mod juice;
 mod particles;
 mod ribbons;
@@ -16,6 +17,7 @@ pub fn plugin(app: &mut App) {
         clouds::plugin,
         juice::plugin,
         foliage::plugin,
+        indicators::plugin,
         ribbons::plugin,
         particles::plugin,
     ));

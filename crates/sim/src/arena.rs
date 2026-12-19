@@ -1,27 +1,150 @@
-//! A clearing's static geometry and movement against it.
+//! A clearing's static geometry, typed walls, interactive ground patches, and movement queries.
 
 use glam::Vec2;
 
 use crate::collision::{Hit, closest_on_segment, point_in_polygon, sweep_capsule, sweep_circle};
-use crate::content::{Obstacle, ShapeDefinition};
+use crate::content::{GroundPatch, Obstacle, PatchKind, ShapeDefinition, WallKind};
 
 /// Half the thickness of free-standing wall obstacles.
 pub const WALL_HALF_THICKNESS: f32 = 0.3;
+/// Starting hit points for destructible `Cracked` walls.
+pub const CRACKED_WALL_HP: f32 = 2.0;
+/// Spike trap timing constants.
+pub const SPIKE_ARM_SECS: f32 = 0.65;
+pub const SPIKE_ACTIVE_SECS: f32 = 0.42;
+pub const SPIKE_COOLDOWN_SECS: f32 = 2.2;
+pub const SPIKE_DAMAGE: f32 = 2.0;
 
 /// Gap left after a contact so the next sweep does not start inside the surface.
 const SKIN: f32 = 1e-3;
+
+/// One wall segment with its architectural/interaction material and destructible HP.
+#[derive(Debug, Clone, Copy)]
+pub struct WallSeg {
+    pub seg: [Vec2; 2],
+    pub kind: WallKind,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub alive: bool,
+}
+
+impl WallSeg {
+    pub fn new(a: Vec2, b: Vec2, kind: WallKind) -> Self {
+        let hp = if kind == WallKind::Cracked {
+            CRACKED_WALL_HP
+        } else {
+            f32::INFINITY
+        };
+        Self {
+            seg: [a, b],
+            kind,
+            hp,
+            max_hp: hp,
+            alive: true,
+        }
+    }
+
+    pub fn mid(&self) -> Vec2 {
+        (self.seg[0] + self.seg[1]) * 0.5
+    }
+}
+
+/// Information returned when a projectile hits a free-standing wall segment.
+#[derive(Debug, Clone, Copy)]
+pub struct WallHit {
+    pub index: usize,
+    pub kind: WallKind,
+    pub hit: Hit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpikePhase {
+    Idle,
+    Armed,
+    Active,
+    Cooldown,
+    Disabled,
+}
+
+/// Runtime state of one interactive floor patch (`Ice`, `Tar`, `Boost`, `Spike`).
+#[derive(Debug, Clone, Copy)]
+pub struct FloorPatch {
+    pub kind: PatchKind,
+    pub center: Vec2,
+    pub half: Vec2,
+    pub rot_rad: f32,
+    /// Unit push direction for `Boost` strips.
+    pub dir: Vec2,
+    pub phase: SpikePhase,
+    pub timer: f32,
+    /// Set to `true` on the exact fixed tick when a spike erupts.
+    pub erupted: bool,
+}
+
+impl FloorPatch {
+    pub fn from_def(def: &GroundPatch) -> Self {
+        let dir = def
+            .dir
+            .map(|(x, y)| Vec2::new(x, y).normalize_or(Vec2::NEG_Y))
+            .unwrap_or(Vec2::NEG_Y);
+        Self {
+            kind: def.kind,
+            center: Vec2::from(def.center),
+            half: Vec2::from(def.half),
+            rot_rad: def.rotation_deg.to_radians(),
+            dir,
+            phase: SpikePhase::Idle,
+            timer: 0.0,
+            erupted: false,
+        }
+    }
+
+    /// True when `pos` (with optional circle padding) sits inside this patch's oriented box.
+    pub fn contains(&self, pos: Vec2, pad: f32) -> bool {
+        let local = Vec2::from_angle(-self.rot_rad).rotate(pos - self.center);
+        local.x.abs() <= self.half.x + pad && local.y.abs() <= self.half.y + pad
+    }
+}
+
+/// Combined surface modifier experienced by a grounded body at a point.
+#[derive(Debug, Clone, Copy)]
+pub struct SurfaceMod {
+    pub speed_scale: f32,
+    pub accel_scale: f32,
+    pub drag_scale: f32,
+    pub boost_vec: Vec2,
+    pub on_ice: bool,
+    pub on_tar: bool,
+}
+
+impl Default for SurfaceMod {
+    fn default() -> Self {
+        Self {
+            speed_scale: 1.0,
+            accel_scale: 1.0,
+            drag_scale: 1.0,
+            boost_vec: Vec2::ZERO,
+            on_ice: false,
+            on_tar: false,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Arena {
     pub boundary: Vec<Vec2>,
     pub pillars: Vec<(Vec2, f32)>,
-    pub walls: Vec<[Vec2; 2]>,
+    pub walls: Vec<WallSeg>,
+    pub patches: Vec<FloorPatch>,
+    /// Incremented whenever a destructible wall shatters so views and pathfinding rebuild.
+    pub version: u32,
 }
 
 impl Arena {
     pub fn from_shape(shape: &ShapeDefinition) -> Self {
         let mut arena = Self {
             boundary: shape.boundary.iter().copied().map(Vec2::from).collect(),
+            patches: shape.patches.iter().map(FloorPatch::from_def).collect(),
             ..Self::default()
         };
         for obstacle in &shape.obstacles {
@@ -29,9 +152,13 @@ impl Arena {
                 Obstacle::Pillar { center, radius } => {
                     arena.pillars.push((Vec2::from(*center), *radius));
                 }
-                Obstacle::Wall { points } => {
+                Obstacle::Wall { points, kind } => {
                     for pair in points.windows(2) {
-                        arena.walls.push([Vec2::from(pair[0]), Vec2::from(pair[1])]);
+                        arena.walls.push(WallSeg::new(
+                            Vec2::from(pair[0]),
+                            Vec2::from(pair[1]),
+                            *kind,
+                        ));
                     }
                 }
             }
@@ -46,7 +173,7 @@ impl Arena {
     }
 
     /// Corners of the outline's bounding box.
-    fn bounds(&self) -> (Vec2, Vec2) {
+    pub fn bounds(&self) -> (Vec2, Vec2) {
         self.boundary
             .iter()
             .copied()
@@ -61,15 +188,25 @@ impl Arena {
         (min + max) / 2.0
     }
 
-    /// First contact of a circle of `radius` moving from `from` by `delta`.
+    /// Active wall segments (skipping shattered `Cracked` walls).
+    pub fn active_walls(&self) -> impl Iterator<Item = (usize, &WallSeg)> + '_ {
+        self.walls.iter().enumerate().filter(|(_, w)| w.alive)
+    }
+
+    /// First contact of a solid circle (blocks all alive walls including `Grate`).
     pub fn sweep(&self, from: Vec2, delta: Vec2, radius: f32) -> Option<Hit> {
         let edges = self
             .edges()
             .filter_map(|[a, b]| sweep_capsule(from, delta, a, b, radius));
-        let walls = self
-            .walls
-            .iter()
-            .filter_map(|&[a, b]| sweep_capsule(from, delta, a, b, radius + WALL_HALF_THICKNESS));
+        let walls = self.walls.iter().filter(|w| w.alive).filter_map(|w| {
+            sweep_capsule(
+                from,
+                delta,
+                w.seg[0],
+                w.seg[1],
+                radius + WALL_HALF_THICKNESS,
+            )
+        });
         let pillars = self
             .pillars
             .iter()
@@ -78,6 +215,172 @@ impl Arena {
             .chain(walls)
             .chain(pillars)
             .fold(None, |best, hit| Hit::earliest(best, Some(hit)))
+    }
+
+    /// First contact for projectiles/shells/sightlines (passes straight through `Grate` walls).
+    /// Returns the hit and optional `WallHit` if it struck a free-standing wall segment.
+    pub fn sweep_projectile(
+        &self,
+        from: Vec2,
+        delta: Vec2,
+        radius: f32,
+    ) -> Option<(Hit, Option<WallHit>)> {
+        let mut best: Option<(Hit, Option<WallHit>)> = None;
+        for [a, b] in self.edges() {
+            if let Some(hit) = sweep_capsule(from, delta, a, b, radius)
+                && best.is_none_or(|(b, _)| hit.t < b.t)
+            {
+                best = Some((hit, None));
+            }
+        }
+        for (index, wall) in self.walls.iter().enumerate() {
+            if !wall.alive || wall.kind == WallKind::Grate {
+                continue;
+            }
+            if let Some(hit) = sweep_capsule(
+                from,
+                delta,
+                wall.seg[0],
+                wall.seg[1],
+                radius + WALL_HALF_THICKNESS,
+            ) && best.is_none_or(|(b, _)| hit.t < b.t)
+            {
+                best = Some((
+                    hit,
+                    Some(WallHit {
+                        index,
+                        kind: wall.kind,
+                        hit,
+                    }),
+                ));
+            }
+        }
+        for &(c, r) in &self.pillars {
+            if let Some(hit) = sweep_circle(from, delta, c, radius + r)
+                && best.is_none_or(|(b, _)| hit.t < b.t)
+            {
+                best = Some((hit, None));
+            }
+        }
+        best
+    }
+
+    /// Damages a destructible (`Cracked`) wall. Returns its midpoint if it shattered this hit.
+    pub fn damage_wall(&mut self, index: usize, amount: f32) -> Option<Vec2> {
+        let wall = self.walls.get_mut(index)?;
+        if !wall.alive || wall.kind != WallKind::Cracked {
+            return None;
+        }
+        wall.hp -= amount;
+        if wall.hp <= 0.0 {
+            wall.alive = false;
+            self.version = self.version.wrapping_add(1);
+            return Some(wall.mid());
+        }
+        self.version = self.version.wrapping_add(1);
+        None
+    }
+
+    /// Applies explosive damage to any `Cracked` wall overlapping `center` + `radius`.
+    pub fn damage_walls_in_radius(&mut self, center: Vec2, radius: f32, amount: f32) -> Vec<Vec2> {
+        let mut broken = Vec::new();
+        for i in 0..self.walls.len() {
+            let wall = self.walls[i];
+            if !wall.alive || wall.kind != WallKind::Cracked {
+                continue;
+            }
+            let near = closest_on_segment(center, wall.seg[0], wall.seg[1]);
+            if near.distance(center) <= radius + WALL_HALF_THICKNESS
+                && let Some(pos) = self.damage_wall(i, amount)
+            {
+                broken.push(pos);
+            }
+        }
+        broken
+    }
+
+    /// Evaluates combined surface physics modifiers (`Ice`, `Tar`, `Boost`) at `pos`.
+    pub fn surface_at(&self, pos: Vec2, radius: f32) -> SurfaceMod {
+        let mut out = SurfaceMod::default();
+        for patch in &self.patches {
+            if !patch.contains(pos, radius * 0.45) {
+                continue;
+            }
+            match patch.kind {
+                PatchKind::Ice => {
+                    out.on_ice = true;
+                    out.speed_scale = out.speed_scale.max(1.22);
+                    out.accel_scale = out.accel_scale.min(0.24);
+                    out.drag_scale = out.drag_scale.min(0.14);
+                }
+                PatchKind::Tar => {
+                    out.on_tar = true;
+                    out.speed_scale = out.speed_scale.min(0.52);
+                    out.drag_scale = out.drag_scale.max(2.6);
+                }
+                PatchKind::Boost => {
+                    out.boost_vec += patch.dir * 26.0;
+                    out.speed_scale = out.speed_scale.max(1.38);
+                }
+                PatchKind::Spike => {}
+            }
+        }
+        out
+    }
+
+    /// Disarms every spike trap cleanly when the clearing is finished.
+    pub fn deactivate_traps(&mut self) {
+        for patch in &mut self.patches {
+            if patch.kind == PatchKind::Spike {
+                patch.phase = SpikePhase::Disabled;
+                patch.timer = 0.0;
+                patch.erupted = false;
+            }
+        }
+    }
+
+    /// Advances spike floor traps and returns the indices of any that erupted this tick.
+    pub fn step_patches(&mut self, dt: f32, actors: &[Vec2]) -> Vec<usize> {
+        let mut erupted = Vec::new();
+        for (i, patch) in self.patches.iter_mut().enumerate() {
+            patch.erupted = false;
+            if patch.kind != PatchKind::Spike || patch.phase == SpikePhase::Disabled {
+                continue;
+            }
+            match patch.phase {
+                SpikePhase::Idle => {
+                    if actors.iter().any(|&p| patch.contains(p, 0.35)) {
+                        patch.phase = SpikePhase::Armed;
+                        patch.timer = SPIKE_ARM_SECS;
+                    }
+                }
+                SpikePhase::Armed => {
+                    patch.timer -= dt;
+                    if patch.timer <= 0.0 {
+                        patch.phase = SpikePhase::Active;
+                        patch.timer = SPIKE_ACTIVE_SECS;
+                        patch.erupted = true;
+                        erupted.push(i);
+                    }
+                }
+                SpikePhase::Active => {
+                    patch.timer -= dt;
+                    if patch.timer <= 0.0 {
+                        patch.phase = SpikePhase::Cooldown;
+                        patch.timer = SPIKE_COOLDOWN_SECS;
+                    }
+                }
+                SpikePhase::Cooldown => {
+                    patch.timer -= dt;
+                    if patch.timer <= 0.0 {
+                        patch.phase = SpikePhase::Idle;
+                        patch.timer = 0.0;
+                    }
+                }
+                SpikePhase::Disabled => {}
+            }
+        }
+        erupted
     }
 
     /// Moves a circle, sliding along anything it touches. Also removes the blocked part of
@@ -102,9 +405,7 @@ impl Arena {
         from + delta * hit.t + hit.normal * SKIN
     }
 
-    /// `next`, unless that would take a circle off the open floor it is on at `from`. Easing
-    /// off one wall of a very sharp corner can otherwise step into the other, a little
-    /// further every time.
+    /// `next`, unless that would take a circle off the open floor it is on at `from`.
     pub fn hold_to_floor(&self, from: Vec2, next: Vec2, radius: f32) -> Vec2 {
         if self.is_free(next, radius) || !self.is_free(from, radius) {
             next
@@ -120,8 +421,9 @@ impl Arena {
             && self
                 .edges()
                 .all(|[a, b]| closest_on_segment(pos, a, b).distance(pos) >= slack)
-            && self.walls.iter().all(|&[a, b]| {
-                closest_on_segment(pos, a, b).distance(pos) >= slack + WALL_HALF_THICKNESS
+            && self.walls.iter().filter(|w| w.alive).all(|w| {
+                closest_on_segment(pos, w.seg[0], w.seg[1]).distance(pos)
+                    >= slack + WALL_HALF_THICKNESS
             })
             && self
                 .pillars
@@ -132,7 +434,6 @@ impl Arena {
     /// The nearest open spot to `pos`, searched outwards in rings. Used as a failsafe so a
     /// shell or body is never lost or trapped.
     pub fn recover(&self, pos: Vec2, radius: f32) -> Vec2 {
-        // Starting inside the bounding box keeps even a wildly wrong position within reach.
         let (min, max) = self.bounds();
         let start = if pos.is_finite() {
             pos.clamp(min, max)
@@ -155,8 +456,8 @@ impl Arena {
             .unwrap_or_else(|| self.center())
     }
 
-    /// Whether nothing solid lies between two points.
+    /// Whether nothing solid (ignoring `Grate` walls) lies between two points.
     pub fn line_clear(&self, from: Vec2, to: Vec2) -> bool {
-        self.sweep(from, to - from, 0.0).is_none()
+        self.sweep_projectile(from, to - from, 0.0).is_none()
     }
 }

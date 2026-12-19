@@ -14,6 +14,8 @@ use crate::registry::Catalog;
 pub const STAGE_HALF: f32 = 4.5;
 /// Shells move this much slower on a stage, so the eye can follow them.
 const SPEED_SCALE: f32 = 0.45;
+/// Shells a stage plays with, whatever the run has reached.
+const STAGE_CLIP: usize = 3;
 
 #[derive(Debug)]
 pub struct Stage {
@@ -44,6 +46,8 @@ impl Stage {
             ..Arena::default()
         };
         let mut game = Game::new(arena, Vec2::new(0.0, 3.0));
+        // Enough to show shells that work together.
+        game.set_clip_size(STAGE_CLIP);
         game.tunables.assist_strength = 0.0;
         game.tunables.speed_scale = SPEED_SCALE;
         Self { game, tick: 0 }

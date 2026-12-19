@@ -10,7 +10,10 @@ use sim::content::{Palette, RegionDefinition};
 use crate::GameContent;
 use crate::mesh::soft_disc;
 use crate::session::Session;
-use crate::shading::{Floor, Ground, GroundUniform, Surface};
+use crate::shading::{
+    EditionKind, EditionMat, Floor, Ground, GroundUniform, Stone, StoneMat, StoneUniform, Surface,
+    make_edition_mat,
+};
 
 /// Gold core of a supercharged shell.
 const GOLD: &str = "#FFD166";
@@ -30,6 +33,14 @@ pub struct Style {
     /// A second stone tone, so stacked ashlar blocks read apart.
     pub wall_alt: Handle<Surface>,
     pub wall_top: Handle<Surface>,
+    /// Carved ashlar masonry shader materials used on arena walls, pillars, and plinths.
+    pub wall_stone: Handle<StoneMat>,
+    pub wall_alt_stone: Handle<StoneMat>,
+    pub wall_top_stone: Handle<StoneMat>,
+    pub cliff_stone: Handle<StoneMat>,
+    /// Optical edition materials for crystals and obsidian boulders.
+    pub crystal_ed: Handle<EditionMat>,
+    pub boulder_ed: Handle<EditionMat>,
     /// Deep stratified plinth and distant monolith spires.
     pub cliff: Handle<Surface>,
     /// Brushed bronze/brass architectural inlays, collars and fittings.
@@ -46,6 +57,8 @@ pub struct Style {
     pub shell_next: Handle<Surface>,
     pub recall: Handle<Surface>,
     pub gold: Handle<Surface>,
+    /// Sanctuary brazier crystal core: dims to warm glass by day, blazes orange-gold at dusk/night.
+    pub lantern_ember: Handle<Surface>,
     pub target: Handle<Surface>,
     pub flash: Handle<Surface>,
     /// Reflective mirror glass.
@@ -197,8 +210,113 @@ pub fn color([r, g, b]: [u8; 3]) -> Color {
     Color::srgb_u8(r, g, b)
 }
 
+/// Smooth real-time day-night cycle sweeping gently from Dawn -> Noon -> Golden Hour ->
+/// Dusk -> Starlit Indigo Night -> Dawn. Starts at bright sunlit mid-morning (`0.25`).
+#[derive(Resource, Debug, Clone, Copy)]
+pub struct DayCycle {
+    /// Normalized cycle progress `[0.0, 1.0)`.
+    pub phase: f32,
+    pub cycle_secs: f32,
+    /// `1.0` at bright noon, `0.0` at deep moonlit night.
+    pub daylight: f32,
+    pub sun_color: LinearRgba,
+    pub sun_illuminance: f32,
+    pub azimuth_offset_deg: f32,
+    pub elevation_deg: f32,
+    pub fog_tint: LinearRgba,
+    pub ambient_color: LinearRgba,
+    pub ambient_brightness: f32,
+}
+
+impl Default for DayCycle {
+    fn default() -> Self {
+        let mut dc = Self {
+            phase: 0.25,
+            cycle_secs: 90.0,
+            daylight: 1.0,
+            sun_color: LinearRgba::new(1.0, 0.94, 0.84, 1.0),
+            sun_illuminance: 16_500.0,
+            azimuth_offset_deg: 0.0,
+            elevation_deg: 36.0,
+            fog_tint: LinearRgba::new(0.94, 0.90, 0.86, 1.0),
+            ambient_color: LinearRgba::new(0.68, 0.76, 0.92, 1.0),
+            ambient_brightness: 240.0,
+        };
+        dc.evaluate();
+        dc
+    }
+}
+
+impl DayCycle {
+    pub fn evaluate(&mut self) {
+        let tau = std::f32::consts::TAU;
+        // 0.00 Dawn, 0.25 Noon, 0.50 Golden Hour/Dusk, 0.75 Moonlit Night
+        let s = (self.phase * tau).sin();
+        self.daylight = ((s + 1.0) * 0.5).clamp(0.0, 1.0);
+        // Low dramatic sun at dawn/dusk/moonrise, crisp high angle at midday.
+        self.elevation_deg = 22.0 + 24.0 * s.abs();
+        self.azimuth_offset_deg = (self.phase - 0.25) * 360.0;
+
+        let mix = |a: LinearRgba, b: LinearRgba, t: f32| a.mix(&b, t.clamp(0.0, 1.0));
+        let dawn = LinearRgba::new(1.0, 0.66, 0.44, 1.0);
+        let noon = LinearRgba::new(1.0, 0.95, 0.86, 1.0);
+        let dusk = LinearRgba::new(1.0, 0.56, 0.34, 1.0);
+        let night = LinearRgba::new(0.62, 0.74, 1.0, 1.0);
+
+        let fog_dawn = LinearRgba::new(0.92, 0.76, 0.72, 1.0);
+        let fog_noon = LinearRgba::new(0.93, 0.90, 0.86, 1.0);
+        let fog_dusk = LinearRgba::new(0.66, 0.46, 0.58, 1.0);
+        let fog_night = LinearRgba::new(0.14, 0.17, 0.30, 1.0);
+
+        let amb_day = LinearRgba::new(0.68, 0.76, 0.92, 1.0);
+        let amb_dusk = LinearRgba::new(0.46, 0.36, 0.62, 1.0);
+        let amb_night = LinearRgba::new(0.26, 0.34, 0.62, 1.0);
+
+        let p = self.phase;
+        if p < 0.25 {
+            let t = p / 0.25;
+            self.sun_color = mix(dawn, noon, t);
+            self.sun_illuminance = 10_500.0 + 6_500.0 * t;
+            self.fog_tint = mix(fog_dawn, fog_noon, t);
+            self.ambient_color = mix(amb_dusk, amb_day, t);
+            self.ambient_brightness = 200.0 + 45.0 * t;
+        } else if p < 0.50 {
+            let t = (p - 0.25) / 0.25;
+            self.sun_color = mix(noon, dusk, t);
+            self.sun_illuminance = 17_000.0 - 5_500.0 * t;
+            self.fog_tint = mix(fog_noon, fog_dusk, t);
+            self.ambient_color = mix(amb_day, amb_dusk, t);
+            self.ambient_brightness = 245.0 - 45.0 * t;
+        } else if p < 0.75 {
+            let t = (p - 0.50) / 0.25;
+            self.sun_color = mix(dusk, night, t);
+            self.sun_illuminance = 11_500.0 - 8_100.0 * t;
+            self.fog_tint = mix(fog_dusk, fog_night, t);
+            self.ambient_color = mix(amb_dusk, amb_night, t);
+            self.ambient_brightness = 200.0 - 65.0 * t;
+        } else {
+            let t = (p - 0.75) / 0.25;
+            self.sun_color = mix(night, dawn, t);
+            self.sun_illuminance = 3_400.0 + 7_100.0 * t;
+            self.fog_tint = mix(fog_night, fog_dawn, t);
+            self.ambient_color = mix(amb_night, amb_dusk, t);
+            self.ambient_brightness = 135.0 + 65.0 * t;
+        }
+    }
+
+    /// `0.0` at bright morning/noon (lamps off), smoothly ramping to `1.0` at dusk/moonlit night.
+    /// `threshold_offset` (`-0.12..0.12`) staggers individual lanterns so they ignite one by one.
+    pub fn lantern_factor(&self, threshold_offset: f32) -> f32 {
+        let on_edge = (0.70 + threshold_offset).clamp(0.45, 0.90);
+        let full_edge = (0.36 + threshold_offset).clamp(0.15, 0.70);
+        let t = ((on_edge - self.daylight) / (on_edge - full_edge).max(0.05)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<Tints>()
+        .init_resource::<DayCycle>()
         .add_systems(PreStartup, create)
         // Before anything in `Update` asks `Tints` for a material.
         .add_systems(PreUpdate, recolor);
@@ -229,6 +347,8 @@ fn create(
     mut commands: Commands,
     mut surfaces: ResMut<Assets<Surface>>,
     mut floors: ResMut<Assets<Floor>>,
+    mut stones: ResMut<Assets<StoneMat>>,
+    mut editions: ResMut<Assets<EditionMat>>,
     mut images: ResMut<Assets<Image>>,
 ) {
     let see_through = |mode| StandardMaterial {
@@ -247,6 +367,36 @@ fn create(
     let paint = surfaces.add(see_through(AlphaMode::Blend));
     let glow = surfaces.add(see_through(AlphaMode::Add));
     let mut new = || surfaces.add(Surface::default());
+    let mut new_stone = |roughness: f32| {
+        stones.add(StoneMat {
+            base: StandardMaterial {
+                perceptual_roughness: roughness,
+                reflectance: 0.42,
+                ..default()
+            },
+            extension: Stone {
+                data: StoneUniform::default(),
+            },
+        })
+    };
+    let crystal_ed = editions.add(make_edition_mat(
+        Color::srgb(1.0, 0.68, 0.22),
+        LinearRgba::new(1.3, 0.72, 0.16, 1.0),
+        0.14,
+        0.48,
+        EditionKind::Polychrome,
+        1.15,
+        0.08,
+    ));
+    let boulder_ed = editions.add(make_edition_mat(
+        Color::srgb(0.28, 0.30, 0.36),
+        LinearRgba::new(0.05, 0.08, 0.12, 1.0),
+        0.42,
+        0.55,
+        EditionKind::Foil,
+        0.82,
+        0.5,
+    ));
     commands.insert_resource(Style {
         ground: floors.add(Floor {
             base: StandardMaterial {
@@ -261,6 +411,12 @@ fn create(
         wall: new(),
         wall_alt: new(),
         wall_top: new(),
+        wall_stone: new_stone(0.88),
+        wall_alt_stone: new_stone(0.92),
+        wall_top_stone: new_stone(0.76),
+        cliff_stone: new_stone(0.93),
+        crystal_ed,
+        boulder_ed,
         cliff: new(),
         brass: new(),
         pale: new(),
@@ -272,6 +428,7 @@ fn create(
         shell_next: new(),
         recall: new(),
         gold: new(),
+        lantern_ember: new(),
         target: new(),
         flash: new(),
         mirror: new(),
@@ -291,32 +448,37 @@ fn create(
 }
 
 fn recolor(
-    time: Res<Time<Real>>,
+    time: Res<Time>,
+    real_time: Res<Time<Real>>,
     session: Res<Session>,
     content: Res<GameContent>,
+    mut day_cycle: ResMut<DayCycle>,
     mut style: ResMut<Style>,
     mut surfaces: ResMut<Assets<Surface>>,
     mut floors: ResMut<Assets<Floor>>,
+    mut stones: ResMut<Assets<StoneMat>>,
     mut commands: Commands,
     mut shown: Local<Option<Swatch>>,
 ) {
+    day_cycle.phase = (day_cycle.phase + time.delta_secs() / day_cycle.cycle_secs).rem_euclid(1.0);
+    day_cycle.evaluate();
+
     let Some(region) = content.0.content.regions.get(session.region) else {
         return;
     };
     let goal = Swatch::of(region);
-    if *shown == Some(goal) {
-        return;
-    }
     let now = shown.map_or(goal, |from| {
-        from.towards(goal, 1.0 - (-EASE * time.delta_secs()).exp())
+        from.towards(goal, 1.0 - (-EASE * real_time.delta_secs()).exp())
     });
     *shown = Some(now);
 
     let shade = now.shade();
     let mix = |a: LinearRgba, b: LinearRgba, t: f32| a.mix(&b, t);
     let dust = mix(now.ground, now.wall_top, 0.3);
-    // Warm sunlit mist filling the deep canyon below the clearing plinth.
-    let mist = mix(now.ground, now.shadow, 0.14).mix(&LinearRgba::new(0.94, 0.90, 0.86, 1.0), 0.56);
+    // Mist glides smoothly from peach dawn -> sunlit cream -> amber dusk -> starlit indigo night.
+    let night_factor = 1.0 - day_cycle.daylight;
+    let base_mist = mix(now.ground, now.shadow, 0.14).mix(&day_cycle.fog_tint, 0.62);
+    let mist = mix(base_mist, day_cycle.fog_tint, 0.25 + night_factor * 0.55);
 
     style.recall_color = now.recall.into();
     style.shell_color = now.shell.into();
@@ -380,6 +542,14 @@ fn recolor(
     set(&style.shell_next, now.shell, 1.55, 0.14, 0.35);
     set(&style.recall, now.recall, 1.35, 0.18, 0.32);
     set(&style.gold, hex(GOLD), 1.45, 0.22, 0.72);
+    let lamp = day_cycle.lantern_factor(0.0);
+    set(
+        &style.lantern_ember,
+        mix(hex("#7F6238"), hex("#FFB347"), lamp),
+        0.04 + lamp * 3.4,
+        0.24,
+        0.35,
+    );
     set(&style.target, now.telegraph, 0.18, 0.48, 0.16);
     set(&style.flash, LinearRgba::WHITE, 2.2, 0.2, 0.0);
     set(
@@ -392,8 +562,54 @@ fn recolor(
     set(&style.ink, hex(INK), 0.0, 0.52, 0.22);
     set(&style.wood, hex(WOOD), 0.0, 0.82, 0.0);
 
+    let mut set_stone = |handle: &Handle<StoneMat>, color: LinearRgba, r: f32, m: f32, w: f32| {
+        if let Some(mut slot) = stones.get_mut(handle) {
+            slot.base.base_color = color.into();
+            slot.base.perceptual_roughness = r;
+            slot.base.metallic = m;
+            slot.extension.data.shade = shade.extend(w);
+            slot.extension.data.accent =
+                Vec4::new(now.wall_top.red, now.wall_top.green, now.wall_top.blue, 0.0);
+        }
+    };
+    set_stone(
+        &style.wall_stone,
+        mix(now.wall, now.ground, 0.14),
+        0.88,
+        0.0,
+        1.0,
+    );
+    set_stone(
+        &style.wall_alt_stone,
+        mix(now.wall, now.shadow, 0.16),
+        0.91,
+        0.02,
+        1.1,
+    );
+    set_stone(
+        &style.wall_top_stone,
+        mix(now.wall_top, now.ground, 0.30),
+        0.76,
+        0.0,
+        0.35,
+    );
+    set_stone(
+        &style.cliff_stone,
+        mix(now.wall, now.shadow, 0.38),
+        0.92,
+        0.04,
+        1.25,
+    );
+
     if let Some(mut floor) = floors.get_mut(&style.ground) {
-        floor.base.base_color = mix(now.ground, LinearRgba::WHITE, 0.04).into();
+        // Ground slightly darker than pure travertine and subtly cooler under moonlight.
+        let floor_day = mix(now.ground, now.shadow, 0.15);
+        floor.base.base_color = mix(
+            floor_day,
+            LinearRgba::new(0.24, 0.28, 0.44, 1.0),
+            night_factor * 0.42,
+        )
+        .into();
         let uniform = &mut floor.extension.floor;
         uniform.shade = shade.extend(0.0);
         uniform.water = now.water.to_vec4();
@@ -402,16 +618,12 @@ fn recolor(
         uniform.marks.y = now.cracks;
     }
     if let Some(mut material) = surfaces.get_mut(&style.contact_shadow) {
-        material.base_color = Color::from(now.shadow).with_alpha(0.55);
+        material.base_color = Color::from(now.shadow).with_alpha(0.68);
     }
-    // Cool slate-blue ambient hemisphere fill contrasts warmly with the golden sun.
+    // Crisp cool slate fill vs bright golden sun (shifting smoothly to twilight moonlight at night).
     commands.insert_resource(GlobalAmbientLight {
-        color: Color::from(mix(
-            now.shadow,
-            LinearRgba::new(0.75, 0.82, 0.95, 1.0),
-            0.55,
-        )),
-        brightness: 340.0,
+        color: Color::from(mix(now.shadow, day_cycle.ambient_color, 0.62)),
+        brightness: day_cycle.ambient_brightness,
         ..default()
     });
     commands.insert_resource(ClearColor(mist.into()));
@@ -439,5 +651,34 @@ mod tests {
             now = now.towards(goal, 0.05);
         }
         assert_eq!(now, goal);
+    }
+
+    #[test]
+    fn day_cycle_transitions_smoothly_between_noon_and_moonlit_night() {
+        let mut dc = DayCycle::default();
+        assert!(dc.daylight > 0.9, "starts at crisp sunlit midday");
+        assert_eq!(dc.lantern_factor(0.0), 0.0, "lamps off at midday");
+        let noon_lux = dc.sun_illuminance;
+        dc.phase = 0.75;
+        dc.evaluate();
+        assert!(dc.daylight < 0.1, "night phase reaches moonlight");
+        assert!(dc.sun_illuminance < noon_lux * 0.5);
+        assert!(dc.ambient_brightness >= 130.0, "night stays readable");
+        assert!(dc.lantern_factor(0.0) > 0.95, "lamps blaze at night");
+    }
+
+    #[test]
+    fn lanterns_stagger_on_during_dusk_transition() {
+        let mut dc = DayCycle {
+            phase: 0.55, // dusk
+            ..default()
+        };
+        dc.evaluate();
+        let early = dc.lantern_factor(0.10);
+        let late = dc.lantern_factor(-0.10);
+        assert!(
+            early > late,
+            "staggered lanterns should light up progressively ({early} vs {late})"
+        );
     }
 }

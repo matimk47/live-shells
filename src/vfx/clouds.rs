@@ -52,6 +52,7 @@ fn update(
     session: Res<Session>,
     content: Res<GameContent>,
     style: Res<Style>,
+    day_cycle: Res<crate::style::DayCycle>,
     handle: Res<CloudHandle>,
     mut mats: ResMut<Assets<CloudMat>>,
     mut sea: Single<&mut Transform, With<CloudSea>>,
@@ -60,24 +61,32 @@ fn update(
         return;
     };
     let center = session.game.arena.center();
+    let p = session.game.player.pos;
     let max_r = session
         .game
         .arena
         .boundary
         .iter()
-        .map(|p| p.distance(center))
+        .map(|pt| pt.distance(center))
         .fold(14.0, f32::max);
-    sea.translation = Vec3::new(center.x, CLOUD_Y, center.y);
+    // Keep the vast cloud plane following the skater so scrolling never nears an edge.
+    sea.translation = Vec3::new(p.x, CLOUD_Y, p.y);
 
     let fog = LinearRgba::from(style.fog_color);
-    let crest = fog.mix(&LinearRgba::new(1.0, 0.96, 0.90, 1.0), 0.62);
-    let trough = fog.mix(&LinearRgba::new(0.46, 0.41, 0.50, 1.0), 0.42);
-    let az = content
+    let crest_tint = day_cycle
+        .sun_color
+        .mix(&LinearRgba::new(0.95, 0.94, 0.96, 1.0), 0.35);
+    let trough_tint = LinearRgba::new(0.18, 0.19, 0.30, 1.0)
+        .mix(&LinearRgba::new(0.46, 0.41, 0.50, 1.0), day_cycle.daylight);
+    let crest = fog.mix(&crest_tint, 0.62);
+    let trough = fog.mix(&trough_tint, 0.48);
+    let az = (content
         .0
         .content
         .regions
         .get(session.region)
         .map_or(135.0_f32, |r| r.environment.sun_azimuth_deg)
+        + day_cycle.azimuth_offset_deg)
         .to_radians();
     // Match Bevy's directional sun direction on the XZ plane.
     let sun_xz = Vec2::new(-az.sin(), -az.cos()).normalize_or(Vec2::new(-0.7, -0.7));

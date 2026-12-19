@@ -370,6 +370,13 @@ fn forward_events(
                 pan: pan_for(pos.x, center_x),
                 radius,
             },
+            Event::WallBroken { pos } => SoundEvent::Blast {
+                pan: pan_for(pos.x, center_x),
+                radius: 3.5,
+            },
+            Event::TrapTriggered { pos } => SoundEvent::Smash {
+                pan: pan_for(pos.x, center_x),
+            },
             Event::Fell { pos } => SoundEvent::Fell {
                 pan: pan_for(pos.x, center_x),
             },

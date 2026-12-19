@@ -1,18 +1,36 @@
-// Wider than deep so the whole floor fits the locked camera (see PROGRESS.md).
+// Grand ~80x53m sunlit hall with twin flanking corridors, mirror baffles, cracked vaults,
+// bronze grates, ice skating slabs, boost conduits, tar pits, and spike grates.
 (
     id: "wide_basin",
     boundary: [
-        (-16.0, -6.0), (-16.0, 6.0), (-10.0, 12.0), (10.0, 12.0),
-        (16.0, 6.0), (16.0, -6.0), (10.0, -12.0), (-10.0, -12.0),
+        (-40.0, -13.5), (-40.0, 13.5), (-26.5, 26.5), (26.5, 26.5),
+        (40.0, 13.5), (40.0, -13.5), (26.5, -26.5), (-26.5, -26.5),
     ],
     obstacles: [
-        Pillar(center: (-6.0, 0.0), radius: 1.4),
-        Pillar(center: (6.0, -2.0), radius: 1.4),
+        Wall(points: [(-28.0, -15.0), (-17.5, -18.5)], kind: Mirror),
+        Wall(points: [(17.5, -18.5), (28.0, -15.0)], kind: Mirror),
+        Wall(points: [(-26.5, -1.0), (-26.5, 10.5)], kind: Stone),
+        Wall(points: [(26.5, -1.0), (26.5, 10.5)], kind: Stone),
+        Wall(points: [(-19.0, 12.0), (-14.0, 12.0)], kind: Cracked),
+        Wall(points: [(14.0, 12.0), (19.0, 12.0)], kind: Cracked),
+        Wall(points: [(-5.0, -12.5), (5.0, -12.5)], kind: Grate),
+        Pillar(center: (-11.5, -14.0), radius: 1.55),
+        Pillar(center: (11.5, -14.0), radius: 1.55),
+        Pillar(center: (-15.0, 18.0), radius: 1.45),
+        Pillar(center: (15.0, 18.0), radius: 1.45),
     ],
-    entrance: (0.0, 12.0),
-    exits: [(-7.0, -12.0), (7.0, -12.0)],
+    entrance: (0.0, 26.5),
+    exits: [(-14.5, -26.5), (14.5, -26.5)],
     water: [
-        (center: (5.0, 9.0), radius: 2.4),
-        (center: (-12.5, -4.5), radius: 2.1),
+        (center: (21.5, 19.0), radius: 3.4),
+        (center: (-31.5, -5.0), radius: 3.2),
+    ],
+    patches: [
+        (kind: Ice, center: (-18.0, -4.5), half: (5.2, 4.0), rotation_deg: 0.0),
+        (kind: Tar, center: (18.5, -4.5), half: (4.8, 3.6), rotation_deg: 8.0),
+        (kind: Boost, center: (0.0, 15.0), half: (2.2, 5.2), rotation_deg: 0.0, dir: Some((0.0, -1.0))),
+        (kind: Spike, center: (-9.5, 4.5), half: (2.6, 2.6), rotation_deg: 0.0),
+        (kind: Spike, center: (-31.0, 12.0), half: (2.6, 2.6), rotation_deg: 0.0),
+        (kind: Spike, center: (31.0, -11.0), half: (2.6, 2.6), rotation_deg: 0.0),
     ],
 )

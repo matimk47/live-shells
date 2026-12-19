@@ -82,7 +82,8 @@ fn seed(field: &mut GrassField, session: &Session) {
         if arena
             .walls
             .iter()
-            .any(|&[a, b]| distance_to_segment(p, a, b) < 1.1)
+            .filter(|w| w.alive)
+            .any(|w| distance_to_segment(p, w.seg[0], w.seg[1]) < 1.1)
         {
             return false;
         }

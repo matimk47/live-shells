@@ -11,6 +11,7 @@ use crate::catch::CatchWindow;
 use crate::content::{ShapeDefinition, Tag};
 use crate::entity::{Behavior, Body, Mark, Peer, Tags};
 use crate::hooks::{Cast, Hooks};
+use crate::nav::NavField;
 use crate::player::Player;
 use crate::registry::Catalog;
 use crate::shell::{Flight, Shell, ShellState, recall_speed};
@@ -19,6 +20,10 @@ use crate::world::World;
 
 /// Fixed simulation rate.
 pub const STEP_HZ: f64 = 120.0;
+/// Seconds a combo stays active before resetting to zero.
+pub const COMBO_WINDOW_SECS: f32 = 4.0;
+/// Maximum combo multiplier applied to points.
+pub const MAX_COMBO: u32 = 12;
 
 /// Speed taken from the skater by each shot.
 const RECOIL_SPEED: f32 = 2.5;
@@ -76,6 +81,8 @@ pub enum Event {
     Deflected { pos: Vec2 },
     Smash { pos: Vec2 },
     Blast { pos: Vec2, radius: f32 },
+    WallBroken { pos: Vec2 },
+    TrapTriggered { pos: Vec2 },
     Fell { pos: Vec2 },
     ShotBroken { pos: Vec2 },
     Collected { pos: Vec2 },
@@ -117,6 +124,7 @@ impl Default for Kit {
 #[derive(Debug)]
 pub struct Game {
     pub arena: Arena,
+    pub nav: NavField,
     pub player: Player,
     pub shells: Vec<Shell>,
     /// What is loaded in each slot of `shells`.
@@ -135,6 +143,12 @@ pub struct Game {
     pub took_hit_this_room: bool,
     recall_kills: u8,
     recall_rewarded: bool,
+    pub score: u64,
+    pub combo: u32,
+    pub best_combo: u32,
+    pub combo_timer: f32,
+    pub last_score_gain: u64,
+    pub last_score_age: f32,
 }
 
 impl Game {
@@ -143,6 +157,7 @@ impl Game {
         let mut game = Self {
             player: Player::new(spawn),
             arena,
+            nav: NavField::default(),
             shells: Vec::new(),
             kits: Vec::new(),
             mods: Vec::new(),
@@ -158,6 +173,12 @@ impl Game {
             took_hit_this_room: false,
             recall_kills: 0,
             recall_rewarded: false,
+            score: 0,
+            combo: 0,
+            best_combo: 0,
+            combo_timer: 0.0,
+            last_score_gain: 0,
+            last_score_age: 10.0,
         };
         game.set_clip_size(shell::START_CLIP);
         game
@@ -298,6 +319,10 @@ impl Game {
         self.took_hit_this_room = false;
         self.recall_kills = 0;
         self.recall_rewarded = false;
+        self.combo = 0;
+        self.combo_timer = 0.0;
+        self.last_score_gain = 0;
+        self.last_score_age = 10.0;
     }
 
     /// The slot that fires next: the first ready shell in slot order after the last shot.
@@ -386,7 +411,15 @@ impl Game {
     }
 
     pub fn step(&mut self, input: &Input, dt: f32, events: &mut Vec<Event>) {
+        let step_start = events.len();
         self.time += dt;
+        self.last_score_age += dt;
+        if self.combo_timer > 0.0 {
+            self.combo_timer = (self.combo_timer - dt).max(0.0);
+            if self.combo_timer == 0.0 {
+                self.combo = 0;
+            }
+        }
         self.catch.scale = self
             .mods
             .iter()
@@ -415,6 +448,7 @@ impl Game {
             self.dash_buffer = 0.0;
             events.push(Event::Dashed);
         }
+        self.player.cleared_haste = self.world.cleared;
         self.player.step(dt, input.move_dir, &self.arena);
         self.step_world(dt, events);
 
@@ -435,14 +469,74 @@ impl Game {
             self.fire_buffer = (self.fire_buffer - dt).max(0.0);
         }
         self.dash_buffer = (self.dash_buffer - dt).max(0.0);
+        self.update_score(&events[step_start..]);
+    }
+
+    fn award_points(&mut self, base: u64, bump_combo: bool) {
+        if bump_combo {
+            self.combo = self.combo.saturating_add(1).min(MAX_COMBO);
+            self.best_combo = self.best_combo.max(self.combo);
+            self.combo_timer = COMBO_WINDOW_SECS;
+        } else if self.combo > 0 {
+            self.combo_timer = self.combo_timer.max(COMBO_WINDOW_SECS * 0.65);
+        }
+        let mult = u64::from(self.combo.max(1));
+        let gained = base * mult;
+        self.score = self.score.saturating_add(gained);
+        self.last_score_gain = gained;
+        self.last_score_age = 0.0;
+    }
+
+    fn update_score(&mut self, step_events: &[Event]) {
+        let any_recalling = self.shells.iter().any(|s| s.state == ShellState::Recalling);
+        for event in step_events {
+            match *event {
+                Event::Destroyed { uid, .. } => {
+                    let is_foe = self
+                        .world
+                        .entities
+                        .iter()
+                        .find(|e| e.body.uid == uid)
+                        .is_some_and(|e| e.body.foe);
+                    if is_foe {
+                        let base = if any_recalling && self.recall_kills >= 2 {
+                            150
+                        } else {
+                            100
+                        };
+                        self.award_points(base, true);
+                    } else {
+                        self.award_points(40, false);
+                    }
+                }
+                Event::Smash { .. } => self.award_points(30, true),
+                Event::ShotBroken { .. } => self.award_points(25, true),
+                Event::PerfectCatch { .. } => self.award_points(50, true),
+                Event::RoomCleared => {
+                    let clear_bonus = if self.took_hit_this_room { 300 } else { 500 };
+                    let mult = u64::from(self.combo.clamp(1, 10));
+                    let gained = clear_bonus * mult;
+                    self.score = self.score.saturating_add(gained);
+                    self.last_score_gain = gained;
+                    self.last_score_age = 0.0;
+                }
+                Event::PlayerHit { .. } => {
+                    self.combo = 0;
+                    self.combo_timer = 0.0;
+                }
+                _ => {}
+            }
+        }
     }
 
     fn step_world(&mut self, dt: f32, events: &mut Vec<Event>) {
         let start = events.len();
+        self.nav.update(&self.arena, self.player.pos);
         self.world.step(
             dt,
             self.time,
-            &self.arena,
+            &mut self.arena,
+            Some(&self.nav),
             &mut self.player,
             &mut self.shells,
             events,
@@ -553,7 +647,7 @@ impl Game {
         // when the trigger was pulled.
         self.hook(index, events, |h, cast| h.on_fire(cast));
         let mut flight = Flight {
-            arena: &self.arena,
+            arena: &mut self.arena,
             world: &mut self.world,
             player_pos: self.player.pos,
             flight_drag: self.tunables.flight_drag,
@@ -573,7 +667,7 @@ impl Game {
             let before = self.shells[index].state;
             let start = events.len();
             let mut flight = Flight {
-                arena: &self.arena,
+                arena: &mut self.arena,
                 world: &mut self.world,
                 player_pos: self.player.pos,
                 flight_drag: self.tunables.flight_drag,

@@ -1,5 +1,6 @@
-//! Custom shaders: PBR ground plane (`ground.wesl`) with architectural travertine inlays,
-//! wind-rippled sand, stone cracks and shallow pools, plus subtle post-processing (`post.wesl`).
+//! Custom shaders: PBR ground plane (`ground.wesl`), carved ashlar stone (`stone.wesl`),
+//! billowing cloud sea (`clouds.wesl`), Balatro-style optical edition shader (`edition.wesl`),
+//! domain-warped animated VFX runes (`fx.wesl`), and screen-space warp post-processing (`post.wesl`).
 
 use bevy::asset::embedded_asset;
 use bevy::core_pipeline::Core3dSystems;
@@ -14,13 +15,148 @@ use bevy::render::extract_component::ExtractComponent;
 use bevy::render::render_resource::{AsBindGroup, ShaderType};
 use bevy::shader::ShaderRef;
 
-/// Most ponds and ripple rings the floor shader can show at once.
+/// Most ponds, ripple rings, and simultaneous screen-space warps supported by shaders.
 pub const PONDS: usize = 4;
 pub const RINGS: usize = 16;
+pub const WARPS: usize = 6;
 
 /// Physically based surface material shared across ruins, constructs, skater and shells.
 pub type Surface = StandardMaterial;
 pub type Floor = ExtendedMaterial<StandardMaterial, Ground>;
+pub type EditionMat = ExtendedMaterial<StandardMaterial, Edition>;
+pub type StoneMat = ExtendedMaterial<StandardMaterial, Stone>;
+
+/// Balatro-style optical edition variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditionKind {
+    Foil,
+    Holographic,
+    Polychrome,
+    Negative,
+}
+
+impl EditionKind {
+    pub fn index(self) -> f32 {
+        match self {
+            Self::Foil => 0.0,
+            Self::Holographic => 1.0,
+            Self::Polychrome => 2.0,
+            Self::Negative => 3.0,
+        }
+    }
+}
+
+#[derive(ShaderType, Reflect, Debug, Clone, Default)]
+pub struct EditionUniform {
+    /// x: mode (`0..3`), y: intensity, z: elapsed seconds, w: hue offset.
+    pub params: Vec4,
+}
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct Edition {
+    #[uniform(100)]
+    pub data: EditionUniform,
+}
+
+impl MaterialExtension for Edition {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://live_shells/shading/edition.wesl".into()
+    }
+}
+
+#[derive(ShaderType, Reflect, Debug, Clone, Default)]
+pub struct StoneUniform {
+    /// rgb: cool shadow/mortar tint, a: ground weathering strength.
+    pub shade: Vec4,
+    /// rgb: warm sunlit mineral tint, a: reserved.
+    pub accent: Vec4,
+}
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct Stone {
+    #[uniform(100)]
+    pub data: StoneUniform,
+}
+
+impl MaterialExtension for Stone {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://live_shells/shading/stone.wesl".into()
+    }
+}
+
+/// Animated domain-warped VFX shader modes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FxMode {
+    EnemyRune,
+    BlastRune,
+    PortalVeil,
+    ThermalSpiral,
+    ShockwaveBurst,
+}
+
+impl FxMode {
+    pub fn index(self) -> f32 {
+        match self {
+            Self::EnemyRune => 0.0,
+            Self::BlastRune => 1.0,
+            Self::PortalVeil => 2.0,
+            Self::ThermalSpiral => 3.0,
+            Self::ShockwaveBurst => 4.0,
+        }
+    }
+}
+
+#[derive(ShaderType, Reflect, Debug, Clone, Default)]
+pub struct FxUniform {
+    /// rgb: primary HDR color, a: opacity/intensity.
+    pub color: Vec4,
+    /// rgb: secondary accent color, a: elapsed seconds.
+    pub accent: Vec4,
+    /// x: mode (0..4), y: progress (0..1), z: phase offset, w: warp strength.
+    pub params: Vec4,
+}
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct FxMat {
+    #[uniform(0)]
+    pub data: FxUniform,
+}
+
+impl Material for FxMat {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://live_shells/shading/fx.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+}
+
+#[derive(ShaderType, Reflect, Debug, Clone, Default)]
+pub struct PatchUniform {
+    /// rgb: primary color, a: opacity.
+    pub color: Vec4,
+    /// rgb: accent color, a: elapsed seconds.
+    pub accent: Vec4,
+    /// x: mode (`0..3`), y: trap state/progress, z: aspect (`half.x / half.y`), w: seed.
+    pub params: Vec4,
+}
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct PatchMat {
+    #[uniform(0)]
+    pub data: PatchUniform,
+}
+
+impl Material for PatchMat {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://live_shells/shading/patch.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Blend
+    }
+}
 
 /// Uniforms for the procedural billowing cloud-sea shader.
 #[derive(ShaderType, Reflect, Debug, Clone, Default)]
@@ -55,7 +191,7 @@ pub struct GroundUniform {
     pub marks: Vec4,
     /// Shallow pool colour.
     pub water: Vec4,
-    /// Warm brass/bronze inlay colour.
+    /// Warm brushed brass inlay colour.
     pub trim: Vec4,
     /// Centre x and z, radius.
     pub ponds: [Vec4; PONDS],
@@ -75,12 +211,14 @@ impl MaterialExtension for Ground {
     }
 }
 
-/// Subtle film grain and soft vignette scheduled after tonemapping.
+/// Screen-space optical warp pulses + film grading scheduled after tonemapping.
 #[derive(Component, ExtractComponent, Clone, Copy, ShaderType, Default)]
 #[extract_app(RenderApp)]
 pub struct Film {
-    /// x: elapsed seconds, y: grain strength, z: vignette strength, w: unused.
+    /// x: elapsed seconds, y: grain strength, z: vignette strength, w: grade strength.
     pub params: Vec4,
+    /// Up to 6 active screen-space warps: xy = UV centre, z = UV radius, w = signed strength.
+    pub warps: [Vec4; WARPS],
 }
 
 impl FullscreenMaterial for Film {
@@ -93,13 +231,137 @@ impl FullscreenMaterial for Film {
     }
 }
 
+/// Uniforms for the layered 3D volumetric laser shader (`laser.wesl`).
+#[derive(ShaderType, Reflect, Debug, Clone, Default)]
+pub struct LaserUniform {
+    /// rgb: primary HDR glow color, a: opacity/intensity multiplier.
+    pub color: Vec4,
+    /// rgb: secondary/core HDR accent color, a: elapsed seconds.
+    pub accent: Vec4,
+    /// x: mode (`0..4`), y: beam length in meters, z: hot pulse factor, w: phase seed.
+    pub params: Vec4,
+}
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct LaserMat {
+    #[uniform(0)]
+    pub data: LaserUniform,
+}
+
+impl Material for LaserMat {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://live_shells/shading/laser.wesl".into()
+    }
+
+    fn alpha_mode(&self) -> AlphaMode {
+        AlphaMode::Add
+    }
+}
+
+pub fn make_laser_mat(
+    color: LinearRgba,
+    accent: LinearRgba,
+    opacity: f32,
+    mode: f32,
+    length: f32,
+    pulse: f32,
+    seed: f32,
+) -> LaserMat {
+    LaserMat {
+        data: LaserUniform {
+            color: Vec4::new(color.red, color.green, color.blue, opacity),
+            accent: Vec4::new(accent.red, accent.green, accent.blue, 0.0),
+            params: Vec4::new(mode, length, pulse, seed),
+        },
+    }
+}
+
+/// Keeps every live `EditionMat`, `FxMat`, `PatchMat`, and `LaserMat` smoothly animated.
+fn tick_shaders(
+    time: Res<Time>,
+    mut editions: ResMut<Assets<EditionMat>>,
+    mut fx_mats: ResMut<Assets<FxMat>>,
+    mut patch_mats: ResMut<Assets<PatchMat>>,
+    mut laser_mats: ResMut<Assets<LaserMat>>,
+) {
+    let t = time.elapsed_secs();
+    for (_, mat) in editions.iter_mut() {
+        mat.extension.data.params.z = t;
+    }
+    for (_, mat) in fx_mats.iter_mut() {
+        mat.data.accent.w = t;
+    }
+    for (_, mat) in patch_mats.iter_mut() {
+        mat.data.accent.w = t;
+    }
+    for (_, mat) in laser_mats.iter_mut() {
+        mat.data.accent.w = t;
+    }
+}
+
+pub fn make_edition_mat(
+    base_color: Color,
+    emissive: LinearRgba,
+    roughness: f32,
+    metallic: f32,
+    kind: EditionKind,
+    intensity: f32,
+    hue_offset: f32,
+) -> EditionMat {
+    ExtendedMaterial {
+        base: StandardMaterial {
+            base_color,
+            emissive,
+            perceptual_roughness: roughness,
+            metallic,
+            ..default()
+        },
+        extension: Edition {
+            data: EditionUniform {
+                params: Vec4::new(kind.index(), intensity, 0.0, hue_offset),
+            },
+        },
+    }
+}
+
+pub fn make_fx_mat(
+    color: Color,
+    accent: Color,
+    opacity: f32,
+    mode: FxMode,
+    progress: f32,
+    phase: f32,
+    warp_strength: f32,
+) -> FxMat {
+    let c = color.to_linear();
+    let a = accent.to_linear();
+    FxMat {
+        data: FxUniform {
+            color: Vec4::new(c.red, c.green, c.blue, opacity),
+            accent: Vec4::new(a.red, a.green, a.blue, 0.0),
+            params: Vec4::new(mode.index(), progress, phase, warp_strength),
+        },
+    }
+}
+
 pub fn plugin(app: &mut App) {
     embedded_asset!(app, "ground.wesl");
+    embedded_asset!(app, "stone.wesl");
     embedded_asset!(app, "post.wesl");
     embedded_asset!(app, "clouds.wesl");
+    embedded_asset!(app, "edition.wesl");
+    embedded_asset!(app, "fx.wesl");
+    embedded_asset!(app, "patch.wesl");
+    embedded_asset!(app, "laser.wesl");
     app.add_plugins((
         MaterialPlugin::<Floor>::default(),
+        MaterialPlugin::<StoneMat>::default(),
         MaterialPlugin::<CloudMat>::default(),
+        MaterialPlugin::<EditionMat>::default(),
+        MaterialPlugin::<FxMat>::default(),
+        MaterialPlugin::<PatchMat>::default(),
+        MaterialPlugin::<LaserMat>::default(),
         FullscreenMaterialPlugin::<Film>::default(),
-    ));
+    ))
+    .add_systems(Update, tick_shaders);
 }

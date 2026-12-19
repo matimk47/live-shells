@@ -410,6 +410,18 @@ fn ground_marks(
         );
     }
 
+    // Subtle crisp turquoise-gold wind ring when room-clear haste is active.
+    if game.world.cleared {
+        gizmos.circle(
+            Isometry3d::new(
+                at(Vec2::ZERO) + Vec3::Y * 0.03,
+                Quat::from_rotation_x(FRAC_PI_2),
+            ),
+            tune::RADIUS + 0.56,
+            Color::srgba(0.24, 0.94, 0.86, 0.48),
+        );
+    }
+
     // The ring refills as the dash recharges and vanishes when ready.
     if game.player.cooldown_left > 0.0 {
         let ready = 1.0 - game.player.cooldown_left / tune::DASH_COOLDOWN_SECS;
@@ -428,17 +440,37 @@ fn petals(
     time: Res<Time>,
     session: Res<Session>,
     mut query: Query<(&ShieldPetal, &mut Transform, &mut Visibility)>,
+    mut last_alive: Local<Option<usize>>,
+    mut heal_pop: Local<f32>,
 ) {
+    let dt = time.delta_secs().min(0.05);
     let alive = session.game.player.petals as usize;
+    if let Some(prev) = *last_alive
+        && alive > prev
+    {
+        *heal_pop = 0.72;
+    }
+    *last_alive = Some(alive);
+    *heal_pop = (*heal_pop - dt).max(0.0);
+    let pop_t = (*heal_pop / 0.72).clamp(0.0, 1.0);
+
     let t = time.elapsed_secs();
     let count = alive.max(1) as f32;
+    let orbit_r = 1.05 + pop_t * 0.42;
+    let base_scale = Vec3::new(0.7, 1.65, 0.35);
     for (petal, mut at, mut vis) in &mut query {
         if petal.0 < alive {
             *vis = Visibility::Visible;
-            let angle = t * 1.35 + petal.0 as f32 * std::f32::consts::TAU / count;
-            let bob = (t * 2.4 + petal.0 as f32 * 1.9).sin() * 0.08;
-            at.translation = Vec3::new(angle.cos() * 1.05, 1.48 + bob, angle.sin() * 1.05);
+            let angle = t * (1.35 + pop_t * 3.0) + petal.0 as f32 * std::f32::consts::TAU / count;
+            let bob = (t * 2.4 + petal.0 as f32 * 1.9).sin() * 0.08 + pop_t * 0.25;
+            at.translation = Vec3::new(angle.cos() * orbit_r, 1.48 + bob, angle.sin() * orbit_r);
             at.rotation = Quat::from_rotation_y(-angle + FRAC_PI_2);
+            let boost = if petal.0 + 1 == alive && pop_t > 0.0 {
+                1.0 + pop_t * pop_t * 0.65
+            } else {
+                1.0 + pop_t * 0.18
+            };
+            at.scale = base_scale * boost;
         } else {
             *vis = Visibility::Hidden;
         }

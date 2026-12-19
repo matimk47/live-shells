@@ -6,8 +6,9 @@ use bevy::prelude::*;
 use sim::game::Event;
 use sim::shell::ShellState;
 
+use crate::GameContent;
 use crate::session::{Session, SimEvent};
-use crate::shading::{Floor, RINGS};
+use crate::shading::{Film, Floor, FxMat, FxMode, RINGS, WARPS, make_fx_mat};
 use crate::style::Style;
 use crate::ui::Paused;
 
@@ -23,13 +24,24 @@ const MAX_SHAKE_OFFSET: f32 = 0.42;
 const MULTI_KILL_WINDOW: f32 = 0.08;
 
 /// Current micro screen-shake offset read by the camera.
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct Shake {
     trauma: f32,
     clock: f32,
     pub offset: Vec3,
-    /// 1.0 = full, 0.45 = reduced, 0.0 = off (ready for Phase 6 pause menu).
+    /// 1.0 = full, 0.45 = reduced, 0.0 = off (controlled from Pause menu).
     pub scale: f32,
+}
+
+impl Default for Shake {
+    fn default() -> Self {
+        Self {
+            trauma: 0.0,
+            clock: 0.0,
+            offset: Vec3::ZERO,
+            scale: 1.0,
+        }
+    }
 }
 
 impl Shake {
@@ -79,25 +91,103 @@ impl RipplePool {
     }
 }
 
-pub fn plugin(app: &mut App) {
-    app.insert_resource(Shake {
-        scale: 1.0,
-        ..default()
-    })
-    .init_resource::<Hitstop>()
-    .init_resource::<RipplePool>()
-    .add_systems(Update, (react_to_events, tick_hitstop, tick_shake, ripples));
+#[derive(Clone, Copy)]
+struct WarpPulse {
+    world_pos: Vec2,
+    age: f32,
+    life: f32,
+    max_radius: f32,
+    /// Positive = expanding shockwave ripple, negative = inward gravitational vortex lens.
+    strength: f32,
 }
 
+#[derive(Resource, Default)]
+struct WarpPool {
+    pulses: Vec<WarpPulse>,
+}
+
+impl WarpPool {
+    fn push(&mut self, world_pos: Vec2, life: f32, max_radius: f32, strength: f32) {
+        if self.pulses.len() >= WARPS {
+            self.pulses.remove(0);
+        }
+        self.pulses.push(WarpPulse {
+            world_pos,
+            age: 0.0,
+            life,
+            max_radius,
+            strength,
+        });
+    }
+}
+
+#[derive(Component)]
+struct ShockBurst {
+    age: f32,
+    life: f32,
+    mat: Handle<FxMat>,
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Shake>()
+        .init_resource::<Hitstop>()
+        .init_resource::<RipplePool>()
+        .init_resource::<WarpPool>()
+        .add_systems(
+            Update,
+            (
+                react_to_events,
+                tick_hitstop,
+                tick_shake,
+                ripples,
+                tick_warps,
+                tick_bursts,
+            ),
+        );
+}
+
+#[allow(clippy::too_many_arguments)]
 fn react_to_events(
+    mut commands: Commands,
     mut events: MessageReader<SimEvent>,
+    session: Res<Session>,
     mut shake: ResMut<Shake>,
     mut hitstop: ResMut<Hitstop>,
+    mut warps: ResMut<WarpPool>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut fx_mats: ResMut<Assets<FxMat>>,
 ) {
+    let mut spawn_burst = |pos: Vec2, size: f32, life: f32, color: Color, accent: Color| {
+        let mat = fx_mats.add(make_fx_mat(
+            color,
+            accent,
+            1.1,
+            FxMode::ShockwaveBurst,
+            0.0,
+            pos.x * 0.3 + pos.y * 0.2,
+            1.2,
+        ));
+        commands.spawn((
+            ShockBurst {
+                age: 0.0,
+                life,
+                mat: mat.clone(),
+            },
+            Mesh3d(meshes.add(Rectangle::new(size, size))),
+            MeshMaterial3d(mat),
+            Transform::from_xyz(pos.x, 0.14, pos.y)
+                .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
+            bevy::light::NotShadowCaster,
+        ));
+    };
+
     for event in events.read() {
         match event.0 {
             Event::Fired { supercharged, .. } => {
                 shake.add(if supercharged { 0.16 } else { 0.08 });
+                if supercharged {
+                    warps.push(session.game.player.pos, 0.24, 0.14, 0.016);
+                }
             }
             Event::Bounced { speed, .. } => {
                 if speed > 16.0 {
@@ -107,33 +197,250 @@ fn react_to_events(
             Event::PerfectCatch { .. } => {
                 shake.add(0.18);
                 hitstop.trigger(0.032);
+                warps.push(session.game.player.pos, 0.34, 0.22, 0.024);
+                spawn_burst(
+                    session.game.player.pos,
+                    5.2,
+                    0.36,
+                    Color::srgb(1.0, 0.85, 0.30),
+                    Color::srgb(0.28, 0.96, 0.92),
+                );
             }
-            Event::Smash { .. } => {
+            Event::Smash { pos } => {
                 shake.add(0.32);
                 hitstop.trigger(0.04);
+                warps.push(pos, 0.36, 0.24, 0.028);
+                spawn_burst(
+                    pos,
+                    5.8,
+                    0.38,
+                    Color::srgb(0.88, 0.92, 1.0),
+                    Color::srgb(1.0, 0.72, 0.28),
+                );
             }
-            Event::Blast { .. } => {
+            Event::Blast { pos, radius } => {
                 shake.add(0.45);
                 hitstop.trigger(0.048);
+                warps.push(pos, 0.44, 0.34, 0.044);
+                spawn_burst(
+                    pos,
+                    radius * 2.4,
+                    0.44,
+                    Color::srgb(1.0, 0.56, 0.12),
+                    Color::srgb(1.0, 0.92, 0.48),
+                );
             }
-            Event::Destroyed { .. } => {
+            Event::WallBroken { pos } => {
+                shake.add(0.38);
+                hitstop.trigger(0.042);
+                warps.push(pos, 0.38, 0.28, 0.034);
+                spawn_burst(
+                    pos,
+                    6.5,
+                    0.40,
+                    Color::srgb(0.95, 0.65, 0.28),
+                    Color::srgb(0.88, 0.80, 0.65),
+                );
+            }
+            Event::TrapTriggered { pos } => {
+                shake.add(0.24);
+                warps.push(pos, 0.30, 0.22, 0.025);
+                spawn_burst(
+                    pos,
+                    5.4,
+                    0.34,
+                    Color::srgb(1.0, 0.32, 0.18),
+                    Color::srgb(1.0, 0.78, 0.22),
+                );
+            }
+            Event::Destroyed { pos, .. } => {
                 hitstop.recent_kills += 1;
                 hitstop.kill_window = MULTI_KILL_WINDOW;
                 if hitstop.recent_kills >= 2 {
                     shake.add(0.35);
                     hitstop.trigger(0.045);
+                    warps.push(pos, 0.34, 0.22, 0.026);
                 } else {
                     shake.add(0.18);
                 }
+                spawn_burst(
+                    pos,
+                    4.2,
+                    0.30,
+                    Color::srgb(1.0, 0.25, 0.38),
+                    Color::srgb(1.0, 0.82, 0.36),
+                );
             }
-            Event::PlayerHit { .. } => {
+            Event::PlayerHit { pos } => {
                 shake.add(0.5);
                 hitstop.trigger(0.05);
+                warps.push(pos, 0.45, 0.36, -0.038);
+                spawn_burst(
+                    pos,
+                    6.4,
+                    0.42,
+                    Color::srgb(1.0, 0.16, 0.34),
+                    Color::srgb(0.75, 0.28, 1.0),
+                );
+            }
+            Event::RecallStarted { count } => {
+                warps.push(
+                    session.game.player.pos,
+                    0.30,
+                    0.18 + count as f32 * 0.03,
+                    -0.018,
+                );
+            }
+            Event::RoomCleared => {
+                warps.push(session.game.player.pos, 0.58, 0.48, 0.032);
+                spawn_burst(
+                    session.game.player.pos,
+                    12.0,
+                    0.62,
+                    Color::srgb(1.0, 0.86, 0.36),
+                    Color::srgb(0.24, 0.94, 0.88),
+                );
+            }
+            Event::PetalRegrown { .. } => {
+                let p = session.game.player.pos;
+                warps.push(p, 0.42, 0.28, 0.024);
+                spawn_burst(
+                    p,
+                    6.8,
+                    0.50,
+                    Color::srgb(0.32, 1.0, 0.68),
+                    Color::srgb(1.0, 0.90, 0.42),
+                );
+                spawn_burst(
+                    p,
+                    4.4,
+                    0.38,
+                    Color::srgb(1.0, 0.88, 0.38),
+                    Color::srgb(0.42, 1.0, 0.82),
+                );
+            }
+            Event::RunLost => {
+                shake.add(0.85);
+                hitstop.trigger(0.08);
+                let p = session.game.player.pos;
+                warps.push(p, 0.72, 0.65, -0.055);
+                warps.push(p, 0.55, 0.42, 0.042);
+                spawn_burst(
+                    p,
+                    11.0,
+                    0.75,
+                    Color::srgb(1.0, 0.14, 0.30),
+                    Color::srgb(0.65, 0.22, 1.0),
+                );
+                spawn_burst(
+                    p,
+                    7.2,
+                    0.52,
+                    Color::srgb(1.0, 0.68, 0.28),
+                    Color::srgb(1.0, 0.18, 0.36),
+                );
             }
             Event::Dashed => {
                 shake.add(0.05);
+                warps.push(session.game.player.pos, 0.22, 0.12, 0.014);
             }
             _ => {}
+        }
+    }
+}
+
+fn tick_warps(
+    real: Res<Time<Real>>,
+    paused: Res<Paused>,
+    session: Res<Session>,
+    content: Res<GameContent>,
+    cam: Single<(&Camera, &GlobalTransform, &mut Film), With<Camera3d>>,
+    mut pool: ResMut<WarpPool>,
+) {
+    let dt = if paused.0 {
+        0.0
+    } else {
+        real.delta_secs().min(0.05)
+    };
+    pool.pulses.retain_mut(|p| {
+        p.age += dt;
+        p.age < p.life
+    });
+    let (camera, xform, mut film) = cam.into_inner();
+    let Some(size) = camera.logical_viewport_size() else {
+        return;
+    };
+    let mut slots = [Vec4::ZERO; WARPS];
+    let mut count = 0usize;
+
+    // Live gravitational lensing pull around any active sitting Vortex shell!
+    for (i, shell) in session.game.shells.iter().enumerate() {
+        if count >= WARPS {
+            break;
+        }
+        if shell.state != ShellState::Sitting {
+            continue;
+        }
+        let is_vortex = session
+            .game
+            .kits
+            .get(i)
+            .and_then(|k| content.0.shell_def(&k.id))
+            .is_some_and(|d| d.behavior_id == "vortex");
+        if is_vortex
+            && let Ok(vp) =
+                camera.world_to_viewport(xform, Vec3::new(shell.pos.x, 0.5, shell.pos.y))
+        {
+            let uv = vp / size.max(Vec2::ONE);
+            if uv.x > -0.18 && uv.x < 1.18 && uv.y > -0.18 && uv.y < 1.18 {
+                slots[count] = Vec4::new(uv.x, uv.y, 0.18, -0.022);
+                count += 1;
+            }
+        }
+    }
+
+    for pulse in &pool.pulses {
+        if count >= WARPS {
+            break;
+        }
+        let Ok(vp) =
+            camera.world_to_viewport(xform, Vec3::new(pulse.world_pos.x, 0.4, pulse.world_pos.y))
+        else {
+            continue;
+        };
+        let uv = vp / size.max(Vec2::ONE);
+        if uv.x < -0.18 || uv.x > 1.18 || uv.y < -0.18 || uv.y > 1.18 {
+            continue;
+        }
+        let t = (pulse.age / pulse.life).clamp(0.0, 1.0);
+        let radius = pulse.max_radius * (0.25 + 0.75 * t);
+        let strength = pulse.strength * (1.0 - t) * (1.0 - t);
+        slots[count] = Vec4::new(uv.x, uv.y, radius, strength);
+        count += 1;
+    }
+    film.warps = slots;
+}
+
+fn tick_bursts(
+    mut commands: Commands,
+    real: Res<Time<Real>>,
+    paused: Res<Paused>,
+    mut fx_mats: ResMut<Assets<FxMat>>,
+    mut bursts: Query<(Entity, &mut ShockBurst)>,
+) {
+    let dt = if paused.0 {
+        0.0
+    } else {
+        real.delta_secs().min(0.05)
+    };
+    for (entity, mut burst) in &mut bursts {
+        burst.age += dt;
+        if burst.age >= burst.life {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        if let Some(mut mat) = fx_mats.get_mut(&burst.mat) {
+            mat.data.params.y = (burst.age / burst.life).clamp(0.0, 1.0);
         }
     }
 }

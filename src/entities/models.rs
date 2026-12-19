@@ -438,6 +438,81 @@ pub fn build(shape: &Shape) -> Vec<Part> {
             p.add(Cuboid::new(1.65, 0.42, 1.65), pale, hung);
             p.add(Cuboid::new(1.72, 0.09, 1.72), brass, hung + Vec3::Y * 0.16);
         }
+        // Ember Charger: low horned furnace ram carrying a volatile glowing core cage.
+        Look::Charger => {
+            p.turned(
+                prism(r * 0.88, r * 0.56, 6),
+                ink,
+                Transform::from_xyz(0.0, r * 0.42, 0.0).with_scale(Vec3::new(1.05, 1.0, 1.18)),
+            );
+            p.turned(
+                Torus::new(r * 0.78, r * 0.92),
+                brass,
+                Transform::from_xyz(0.0, r * 0.52, 0.0),
+            );
+            // Exposed glowing magma-crimson explosive core.
+            p.add(diamond(r * 0.52), main, Vec3::Y * (r * 0.92));
+            p.add(
+                Torus::new(r * 0.56, r * 0.64),
+                &style.gold,
+                Vec3::Y * (r * 0.92),
+            );
+            // Twin swept battering horns pointing forward toward -Z.
+            for side in [-1.0_f32, 1.0] {
+                p.turned(
+                    spike(r * 0.22, r * 1.08, 5),
+                    brass,
+                    Transform::from_xyz(side * r * 0.58, r * 0.46, -r * 0.72).with_rotation(
+                        Quat::from_rotation_x(-FRAC_PI_2 - 0.12)
+                            * Quat::from_rotation_z(side * 0.22),
+                    ),
+                );
+                // Side exhaust fins.
+                p.turned(
+                    Cuboid::new(r * 0.28, r * 0.44, r * 0.58),
+                    slate,
+                    Transform::from_xyz(side * r * 0.82, r * 0.44, r * 0.22)
+                        .with_rotation(Quat::from_rotation_y(side * -0.25)),
+                );
+            }
+        }
+        // Prism Lancer: tall fluted obsidian obelisk with twin brass focusing vanes and glowing lens.
+        Look::Lancer => {
+            p.add(prism(r * 0.94, 0.34, 6), slate, Vec3::Y * 0.17);
+            p.add(prism(r * 0.76, 0.12, 6), brass, Vec3::Y * 0.38);
+            p.add(
+                faceted(
+                    ConicalFrustum {
+                        radius_top: r * 0.36,
+                        radius_bottom: r * 0.62,
+                        height: 1.08,
+                    }
+                    .mesh()
+                    .resolution(6)
+                    .build(),
+                ),
+                ink,
+                Vec3::Y * 0.96,
+            );
+            // Vertical focusing lens ring pointing toward -Z.
+            p.turned(
+                Torus::new(r * 0.34, r * 0.46),
+                brass,
+                Transform::from_xyz(0.0, 1.24, -r * 0.52)
+                    .with_rotation(Quat::from_rotation_x(FRAC_PI_2)),
+            );
+            p.add(diamond(r * 0.26), main, Vec3::new(0.0, 1.24, -r * 0.56));
+            // Twin swept brass emitter fins.
+            for side in [-1.0_f32, 1.0] {
+                p.turned(
+                    Cuboid::new(r * 0.12, 1.15, r * 0.46),
+                    brass,
+                    Transform::from_xyz(side * r * 0.62, 1.18, -r * 0.10)
+                        .with_rotation(Quat::from_rotation_y(side * -0.22)),
+                );
+            }
+            p.add(spike(r * 0.26, 0.62, 4), main, Vec3::Y * 1.88);
+        }
     }
     parts.0
 }

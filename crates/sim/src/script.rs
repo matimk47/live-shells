@@ -8,7 +8,7 @@ use crate::game::{Game, Input, STEP_HZ};
 use crate::pedestal::Pedestal;
 use crate::registry::Catalog;
 use crate::shell::ShellState;
-use crate::tuning::shell::MAX_CLIP;
+use crate::tuning::shell::{MAX_CLIP, START_CLIP};
 
 /// Intent for the given step number: skate in loops, shoot at targets, recall now and then.
 pub fn input(game: &Game, step: u64) -> Input {
@@ -74,7 +74,7 @@ fn fill(game: &mut Game, catalog: &Catalog) {
 pub fn smoke_run(catalog: &Catalog, shape: &ShapeDefinition, steps: u64) -> Result<(), String> {
     let content = &catalog.content;
     let dt = 1.0 / STEP_HZ as f32;
-    for clip in [MAX_CLIP - 1, MAX_CLIP] {
+    for clip in [START_CLIP, MAX_CLIP] {
         let mut game = Game::from_shape(shape);
         game.set_clip_size(clip);
         fill(&mut game, catalog);
