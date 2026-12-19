@@ -85,6 +85,43 @@ fn shells_fire_in_slot_order_and_run_out() {
 }
 
 #[test]
+fn a_recall_starts_the_clip_over_from_the_left() {
+    let mut game = game();
+    press(&mut game, fire(Vec2::X));
+    press(&mut game, fire(Vec2::X));
+    run(&mut game, Input::default(), 1.0);
+    assert_eq!(game.next_shell(), Some(2));
+    press(&mut game, RECALL);
+    run(&mut game, Input::default(), 1.0);
+    assert_eq!(game.next_shell(), Some(0));
+}
+
+#[test]
+fn the_mark_waits_on_the_leftmost_shell_however_they_land() {
+    let mut game = game();
+    for _ in 0..3 {
+        press(&mut game, fire(Vec2::X));
+    }
+    run(&mut game, Input::default(), 1.0);
+    assert_eq!(game.up_next(), None);
+    // The leftmost rests farthest off, so it lands last.
+    for (shell, x) in game.shells.iter_mut().zip([14.0, 9.0, 3.0]) {
+        shell.pos = Vec2::new(x, 0.0);
+    }
+    press(&mut game, RECALL);
+    while game.shells[2].state != ShellState::Idle {
+        assert_eq!(game.up_next(), Some(0));
+        game.step(&Input::default(), DT, &mut Vec::new());
+    }
+    assert_eq!(game.shells[0].state, ShellState::Recalling);
+    // A shot taken early still fires what is in hand.
+    let events = press(&mut game, fire(Vec2::X));
+    assert!(events.iter().any(|e| matches!(e, Event::Fired { .. })));
+    assert_eq!(game.shells[0].state, ShellState::Recalling);
+    assert_eq!(game.up_next(), Some(0));
+}
+
+#[test]
 fn a_shot_buffered_just_before_a_catch_still_fires() {
     let mut game = game();
     for _ in 0..3 {
@@ -210,10 +247,7 @@ fn tap_as_the_shell_arrives_is_a_perfect_catch_and_supercharges() {
     events.extend(run(&mut game, Input::default(), 0.3));
     assert!(perfect(&events), "{events:?}");
     assert!(game.shells[0].supercharged);
-    // Slot order fires the other two first, then the supercharged one.
-    press(&mut game, fire(Vec2::X));
-    press(&mut game, fire(Vec2::X));
-    assert!(!game.shells[1].overdrive && !game.shells[2].overdrive);
+    // It is back in the leftmost slot, so it fires next.
     let events = press(&mut game, fire(Vec2::X));
     assert!(events.contains(&Event::Fired {
         shell: 0,

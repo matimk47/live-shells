@@ -192,7 +192,6 @@ pub struct Game {
     /// Recall is held, so preview lines should show.
     pub recall_held: bool,
     spawn: Vec2,
-    next: usize,
     fire_buffer: f32,
     dash_buffer: f32,
     catch: CatchWindow,
@@ -222,7 +221,6 @@ impl Game {
             time: 0.0,
             recall_held: false,
             spawn,
-            next: 0,
             fire_buffer: 0.0,
             dash_buffer: 0.0,
             catch: CatchWindow::default(),
@@ -260,7 +258,6 @@ impl Game {
         let pos = self.player.pos;
         self.shells.resize_with(size, || Shell::idle_at(pos));
         self.kits.resize_with(size, Kit::default);
-        self.next %= size;
     }
 
     /// Puts a shell from the catalog into a slot.
@@ -370,7 +367,6 @@ impl Game {
             *shell = Shell::idle_at(pos);
             shell.stats = stats;
         }
-        self.next = 0;
         self.fire_buffer = 0.0;
         self.dash_buffer = 0.0;
         self.catch = CatchWindow::default();
@@ -383,12 +379,19 @@ impl Game {
         self.last_score_age = 10.0;
     }
 
-    /// The slot that fires next: the first ready shell in slot order after the last shot.
+    /// The slot a shot fires now: the leftmost shell in hand, so each recall starts the clip
+    /// over from the left.
     pub fn next_shell(&self) -> Option<usize> {
-        let n = self.shells.len();
-        (0..n)
-            .map(|i| (self.next + i) % n)
-            .find(|&i| self.shells[i].state == ShellState::Idle)
+        self.shells.iter().position(|s| s.state == ShellState::Idle)
+    }
+
+    /// The slot to show as next. It counts shells still on their way back, so the mark goes
+    /// straight to its place instead of following whichever lands first.
+    pub fn up_next(&self) -> Option<usize> {
+        use ShellState::{Caught, Idle, Recalling};
+        self.shells
+            .iter()
+            .position(|s| matches!(s.state, Idle | Caught | Recalling))
     }
 
     /// Where a shot would go now, including aim assist.
@@ -726,7 +729,6 @@ impl Game {
         self.shells[index].leave_muzzle(index, &mut flight);
         self.dispatch(index, start, events);
         self.player.vel -= dir * RECOIL_SPEED;
-        self.next = (index + 1) % self.shells.len();
         self.fire_buffer = 0.0;
     }
 

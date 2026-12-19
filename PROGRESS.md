@@ -406,7 +406,9 @@ Chosen during Phase 1, open to change:
 - Recall passes over walls and pillars, so it can never trap a shell.
 - Recall is not buffered, unlike fire and dash: a deferred recall would swallow a shot as soon
   as the 0.18 s lockout ended.
-- Shells fire in fixed slot order.
+- The leftmost shell in hand fires next, so every recall starts the clip over from the left.
+  A rotating order started mid-row after a recall and the mark jumped as shells landed. While
+  shells fly home the mark sits on the leftmost one; a shot taken early fires one in hand.
 - A flying shell deflects off a body that survives and passes through one that shatters.
 - After its fourth bounce a shell brakes hard but can still strike until it drops below 5 m/s.
 - Perfect Catch: a tap from 0.17 s before to 0.05 s after arrival, or a skate pass (at least

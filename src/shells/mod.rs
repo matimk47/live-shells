@@ -211,7 +211,7 @@ fn animate(
     let game = &session.game;
     let alpha = fixed.overstep_fraction();
     let player = game.player.prev_pos.lerp(game.player.pos, alpha);
-    let next = game.next_shell();
+    let next = game.up_next();
     let elapsed = time.elapsed_secs();
     let ease = 1.0 - (-ORBIT_EASE * time.delta_secs()).exp();
     let night_boost = 1.0 + (1.0 - day_cycle.daylight) * 0.95;

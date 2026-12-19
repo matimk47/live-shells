@@ -848,7 +848,7 @@ fn update_clip_hud(
         return;
     }
     let game = &session.game;
-    let next = game.next_shell();
+    let next = game.up_next();
     let (title_text, title_color) = if let Some(idx) = next {
         let kit = &game.kits[idx];
         let shell_name = content
