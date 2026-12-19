@@ -25,7 +25,7 @@ mod vfx;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
-use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured, save_to_disk};
 use bevy::window::{MonitorSelection, PresentMode, WindowMode};
 use sim::registry::Catalog;
 
@@ -35,6 +35,9 @@ use crate::style::DayCycle;
 
 /// Late enough for shaders to compile; in a demo run, mid way through a recall preview.
 const SCREENSHOT_AT_SECS: f32 = 2.25;
+/// How long past that to wait for the frame to arrive before giving up. A software renderer can
+/// take seconds over each one.
+const SCREENSHOT_PATIENCE_SECS: f32 = 60.0;
 /// Long enough for the launch fade to clear before a benchmark starts counting.
 const BENCH_AFTER_SECS: f32 = 4.0;
 /// Simulation steps per smoke run: one minute of play.
@@ -343,7 +346,7 @@ fn main() -> AppExit {
     let mut exit_after = args.exit_after;
     let at = args.screenshot_at.unwrap_or(SCREENSHOT_AT_SECS);
     if let Some(path) = args.screenshot {
-        exit_after.get_or_insert(at + 1.0);
+        exit_after.get_or_insert(at + SCREENSHOT_PATIENCE_SECS);
         app.add_systems(
             Update,
             move |mut commands: Commands, time: Res<Time<Real>>, mut taken: Local<bool>| {
@@ -351,7 +354,12 @@ fn main() -> AppExit {
                     *taken = true;
                     commands
                         .spawn(Screenshot::primary_window())
-                        .observe(save_to_disk(path.clone()));
+                        .observe(save_to_disk(path.clone()))
+                        .observe(
+                            |_: On<ScreenshotCaptured>, mut exit: MessageWriter<AppExit>| {
+                                exit.write(AppExit::Success);
+                            },
+                        );
                 }
             },
         );

@@ -49,14 +49,18 @@ jobs:
       # Proof that the packed game starts and draws. The Linux runner has no display.
       - name: Take a screenshot
         if: runner.os != 'Linux'
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           game=$(find dist -type f \( -name live-shells -o -name live-shells.exe \) | head -1)
-          "$game" --windowed --size 1280x720 --demo --cleared --hour 0.25 --at 20 \
-            --screenshot "screenshot-${{ matrix.platform }}.png" >game.log 2>&1 || status=$?
+          # Windows runners draw in software, so their shaders take far longer to be ready.
+          at=$([ "$RUNNER_OS" = Windows ] && echo 90 || echo 20)
+          shot="screenshot-${{ matrix.platform }}.png"
+          status=0
+          "$game" --windowed --size 1280x720 --demo --cleared --hour 0.25 --at "$at" \
+            --screenshot "$shot" >game.log 2>&1 || status=$?
           cat game.log
-          test -f "screenshot-${{ matrix.platform }}.png"
-          exit ${status:-0}
+          echo "game exit status: $status"
+          test "$status" = 0 && test -f "$shot"
 
       - uses: actions/upload-artifact@v7
         with:
