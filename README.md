@@ -5,9 +5,13 @@ clip of ricocheting shells and magnetically pull them back through whatever is i
 
 Early development: a sunlit architectural practice clearing with every shell, mod, hazard and enemy to try, rendered with procedural PBR shaders, ribbons, particles, hitstop, shake and optional Pixel and 8-bit modes. See [PROGRESS.md](PROGRESS.md) for what works and [SPEC.md](SPEC.md) for the design.
 
-## Run
+## Download
 
-Needs Rust 1.97.1 or newer and Linux (Wayland or X11) with Vulkan.
+Builds for Windows, macOS and Linux are on the [releases page](https://github.com/matimk47/live-shells/releases). They are not code-signed, so the release notes say how to get past the first-run warning.
+
+## Run from source
+
+Needs Rust 1.97.1 or newer. On Linux it also needs Vulkan, Wayland or X11, and the ALSA and udev development packages.
 
 ```sh
 cargo run                  # borderless fullscreen
@@ -51,3 +55,7 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 cargo run -- --smoke-test  # simulates play without opening a window
 ```
+
+## Release
+
+Set the version in `Cargo.toml`, then push a matching tag such as `v0.2.0`. GitHub Actions builds all three platforms and leaves a draft release to check and publish. `packaging/package.sh` does the packing and also runs locally.

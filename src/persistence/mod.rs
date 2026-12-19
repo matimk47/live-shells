@@ -1,5 +1,5 @@
-//! Zero-dependency XDG auto-save and resume (`$XDG_DATA_HOME/live-shells/run.save`), and the
-//! settings that outlive runs (`settings` beside it).
+//! Zero-dependency auto-save and resume (`live-shells/run.save` in the platform's data folder),
+//! and the settings that outlive runs (`settings` beside it).
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -128,18 +128,25 @@ fn list(val: &str) -> Vec<String> {
         .collect()
 }
 
-/// Resolves `$XDG_DATA_HOME/live-shells` or `~/.local/share/live-shells`.
+/// A `live-shells` folder where this platform keeps application data: `%APPDATA%` on Windows,
+/// `~/Library/Application Support` on macOS and `~/.local/share` elsewhere. `$XDG_DATA_HOME`
+/// overrides all three.
 fn data_dir() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(dir).join("live-shells"));
-    }
-    let home = std::env::var_os("HOME").filter(|s| !s.is_empty())?;
-    Some(
-        PathBuf::from(home)
-            .join(".local")
-            .join("share")
-            .join("live-shells"),
-    )
+    let var = |name| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    let base = var("XDG_DATA_HOME").or_else(|| {
+        if cfg!(windows) {
+            var("APPDATA")
+        } else if cfg!(target_os = "macos") {
+            Some(var("HOME")?.join("Library/Application Support"))
+        } else {
+            Some(var("HOME")?.join(".local/share"))
+        }
+    })?;
+    Some(base.join("live-shells"))
 }
 
 /// Where the run is saved.

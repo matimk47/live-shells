@@ -10,7 +10,20 @@
 | 5: Seamless world stitching, wardens and persistence | Done (2026-12-19); owner approved ("Continue to the next phase") |
 | 6: Pause menu, polish and verification | Done (2026-12-19); owner approved ("Yeah it feels fine") |
 
-## Now: the view on groups, doors that light up
+## Now: releases for Linux, Windows and macOS
+
+Asked for by the owner (2026-12-19):
+
+- `.github/workflows/release.yml` builds all three on a `v*` tag and leaves a **draft** release
+  to check and publish; a manual run only builds. `packaging/package.sh` packs each platform
+  (static C runtime on Windows, a universal ad-hoc-signed `.app` on macOS) and smoke-tests the
+  packed game with the source `assets/` hidden. Windows and macOS runs also take a screenshot.
+- Saves and settings now go to `%APPDATA%` on Windows (they were lost before, as `HOME` is
+  unset) and `~/Library/Application Support` on macOS.
+- Builds are not code-signed or notarised, and the repo is private, so only people with access
+  to it can see the releases.
+
+## The view on groups, doors that light up
 
 Asked for by the owner (2026-12-19), who found the lean towards a last foe very useful:
 
@@ -403,6 +416,7 @@ cargo run -- --demo --screenshot /tmp/frame.png   # scripted player, save a fram
 cargo run -- --exit-after 5             # close after N seconds
 cargo test
 FUZZ_RUNS=600 cargo test -p sim --test robustness   # ten times the usual random play
+TARGET_DIR=/mnt/diskct/cargo-target/live-shells packaging/package.sh linux-x86_64   # pack into dist/
 ```
 
 To stage a screenshot, add to `--demo`: `--at SECS` (when to take it, at least 2 s), `--region N`,

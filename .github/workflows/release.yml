@@ -1,0 +1,99 @@
+name: Release
+
+# Pushing a v* tag builds the game for Linux, Windows and macOS and leaves a draft release to
+# check and publish. A manual run builds without releasing.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest Ubuntu still offered, so the build runs on older distributions too.
+          - { os: ubuntu-22.04, platform: linux-x86_64 }
+          - { os: windows-latest, platform: windows-x86_64 }
+          - { os: macos-latest, platform: macos-universal }
+    name: ${{ matrix.platform }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev pkg-config
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Build and pack
+        run: packaging/package.sh ${{ matrix.platform }}
+
+      # Proof that the packed game starts and draws. The Linux runner has no display.
+      - name: Take a screenshot
+        if: runner.os != 'Linux'
+        timeout-minutes: 5
+        run: |
+          game=$(find dist -type f \( -name live-shells -o -name live-shells.exe \) | head -1)
+          "$game" --windowed --size 1280x720 --demo --cleared --hour 0.25 --at 20 \
+            --screenshot "screenshot-${{ matrix.platform }}.png" >game.log 2>&1 || status=$?
+          cat game.log
+          test -f "screenshot-${{ matrix.platform }}.png"
+          exit ${status:-0}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.platform }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        with:
+          name: check-${{ matrix.platform }}
+          path: |
+            screenshot-*.png
+            game.log
+          if-no-files-found: ignore
+
+  draft:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: "{linux,windows,macos}-*"
+          path: dist
+          merge-multiple: true
+
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag \
+            --title "Live Shells & Recall $GITHUB_REF_NAME" \
+            --notes-file packaging/release-notes.md

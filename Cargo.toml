@@ -29,6 +29,10 @@ debug = "line-tables-only"
 opt-level = 3
 debug = false
 
+[profile.release]
+lto = "thin"
+strip = true
+
 # Bevy systems are ordinary functions whose parameters are their queries.
 [lints.clippy]
 too_many_arguments = "allow"

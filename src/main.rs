@@ -1,3 +1,6 @@
+// A release build on Windows opens no console behind the game.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod archways;
 mod arena;
 mod audio;
@@ -136,12 +139,18 @@ fn number<T: std::str::FromStr>(flag: &str, value: Option<String>) -> Result<T, 
         .ok_or_else(|| format!("{flag} needs a number"))
 }
 
-/// Content beside the executable wins; otherwise use the source tree this binary was built from.
+/// Content shipped beside the executable, or in a macOS app's `Resources`, wins; otherwise use
+/// the source tree this binary was built from.
 fn content_root() -> PathBuf {
     std::env::current_exe()
         .ok()
-        .and_then(|exe| Some(exe.parent()?.join("assets/content")))
-        .filter(|dir| dir.is_dir())
+        .and_then(|exe| {
+            let beside = exe.parent()?;
+            [beside.to_path_buf(), beside.join("../Resources")]
+                .into_iter()
+                .map(|dir| dir.join("assets/content"))
+                .find(|dir| dir.is_dir())
+        })
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/content"))
 }
 
