@@ -1,15 +1,23 @@
 //! Minimal controller-navigable Pause overlay and soft death-reset fade scrim.
 //! Per SPEC.md §7, this is the only UI allowed in the game.
 
+use bevy::ecs::system::SystemParam;
+use bevy::input::keyboard::{Key, KeyboardInput};
+use bevy::input_focus::tab_navigation::TabIndex;
+use bevy::input_focus::{FocusCause, FocusedInput, InputFocus};
 use bevy::picking::events::{PointerClick, PointerOver};
 use bevy::prelude::*;
-use bevy::text::LetterSpacing;
+use bevy::text::{
+    EditableText, EditableTextFilter, EditableTextSystems, LetterSpacing, TextCursorStyle,
+};
 use bevy::ui::{BackgroundGradient, ColorStop, LinearGradient};
+use bevy::ui_widgets::{SelectAllOnFocus, TextInput};
 use bevy::window::PrimaryWindow;
 
 use crate::GameContent;
 use crate::audio::AudioMix;
 use crate::camera::PixelMode;
+use crate::frame_cap::FrameCap;
 use crate::sandbox::Sandbox;
 use crate::session::{
     BANNER_SECS, DEATH_LOCKOUT_SECS, ENTER_TRANSITION_SECS, EXIT_TRANSITION_SECS, Intent,
@@ -27,6 +35,11 @@ const VOLUME_STEP: f32 = 0.05;
 const STICK_NAV_THRESHOLD: f32 = 0.55;
 const STICK_REPEAT_INITIAL: f32 = 0.34;
 const STICK_REPEAT_FAST: f32 = 0.14;
+/// Digits the frame cap box takes.
+const CAP_DIGITS: usize = 6;
+/// The caps that left and right step through, for a pad with nothing to type with. The last
+/// stands for no cap.
+const CAP_STEPS: [u32; 10] = [30, 60, 90, 120, 144, 165, 180, 240, 360, u32::MAX];
 
 /// Discrete screenshake levels mapped onto `Shake::scale`.
 const SHAKE_LEVELS: [(f32, &str); 3] = [(1.0, "On"), (0.45, "Reduced"), (0.0, "Off")];
@@ -70,22 +83,15 @@ enum MenuRow {
     Master,
     Ambient,
     Sfx,
-    PixelMode,
-    Screenshake,
+    Video,
     Restart,
     Quit,
+    PixelMode,
+    Retro,
+    Screenshake,
+    FrameCap,
+    Back,
 }
-
-const ROWS: [MenuRow; 8] = [
-    MenuRow::Resume,
-    MenuRow::Master,
-    MenuRow::Ambient,
-    MenuRow::Sfx,
-    MenuRow::PixelMode,
-    MenuRow::Screenshake,
-    MenuRow::Restart,
-    MenuRow::Quit,
-];
 
 impl MenuRow {
     fn title(self) -> &'static str {
@@ -94,22 +100,72 @@ impl MenuRow {
             Self::Master => "Master Volume",
             Self::Ambient => "Ambient Volume",
             Self::Sfx => "SFX Volume",
-            Self::PixelMode => "Pixel Mode",
-            Self::Screenshake => "Screenshake",
+            Self::Video => "Video Options",
             Self::Restart => "Restart Run",
             Self::Quit => "Quit",
+            Self::PixelMode => "Pixel Mode",
+            Self::Retro => "8-Bit Mode",
+            Self::Screenshake => "Screenshake",
+            Self::FrameCap => "Frame Cap",
+            Self::Back => "Back",
         }
     }
 }
 
+/// Which panel of the pause menu is up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum MenuPage {
+    #[default]
+    Main,
+    Video,
+}
+
+impl MenuPage {
+    fn rows(self) -> &'static [MenuRow] {
+        use MenuRow::*;
+        match self {
+            Self::Main => &[Resume, Master, Ambient, Sfx, Video, Restart, Quit],
+            Self::Video => &[PixelMode, Retro, Screenshake, FrameCap, Back],
+        }
+    }
+
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Main => "PAUSED",
+            Self::Video => "VIDEO",
+        }
+    }
+}
+
+/// Demo only: open the pause menu at this page as soon as play starts, for screenshots.
+#[derive(Resource)]
+pub struct StagedMenu(pub MenuPage);
+
 #[derive(Resource, Default)]
 struct MenuState {
+    page: MenuPage,
     focus: usize,
     clicked: Option<usize>,
+    /// The panel has to be built again, for another page.
+    redraw: bool,
     stick_y_held: i8,
     stick_x_held: i8,
     stick_timer_y: f32,
     stick_timer_x: f32,
+    /// What the frame cap box held at the end of the last frame, while it is being typed in.
+    draft: Option<String>,
+    /// Enter was pressed in the box.
+    submitted: bool,
+}
+
+impl MenuState {
+    /// Shows `page` with the focus on `row`.
+    fn turn_to(&mut self, page: MenuPage, row: MenuRow) {
+        self.page = page;
+        self.focus = page.rows().iter().position(|&r| r == row).unwrap_or(0);
+        self.clicked = None;
+        self.redraw = true;
+    }
 }
 
 #[derive(Component)]
@@ -126,6 +182,16 @@ struct RowValue(usize);
 
 #[derive(Component)]
 struct FooterText;
+
+/// The frame cap's text box, the border around it and the word shown while it is empty.
+#[derive(Component)]
+struct CapBox;
+
+#[derive(Component)]
+struct CapFrame;
+
+#[derive(Component)]
+struct CapHint;
 
 #[derive(Component)]
 struct LostFadeScrim;
@@ -233,10 +299,13 @@ pub fn plugin(app: &mut App) {
                 toggle,
                 navigate,
                 quick_shortcuts,
+                redraw_menu,
                 sync_overlay,
+                sync_cap_box,
             )
                 .chain(),
-        );
+        )
+        .add_systems(PostUpdate, commit_cap.after(EditableTextSystems));
 }
 
 fn scale_ui(window: Query<&Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>) {
@@ -1286,10 +1355,45 @@ fn row_value(row: MenuRow, mix: &AudioMix, pixel_mode: &PixelMode, shake: &Shake
         MenuRow::Master => format!("{}%", (mix.master * 100.0).round() as u32),
         MenuRow::Ambient => format!("{}%", (mix.ambient * 100.0).round() as u32),
         MenuRow::Sfx => format!("{}%", (mix.sfx * 100.0).round() as u32),
-        MenuRow::PixelMode => if pixel_mode.enabled { "On" } else { "Off" }.into(),
+        MenuRow::PixelMode => on_off(pixel_mode.enabled),
+        MenuRow::Retro => on_off(pixel_mode.retro),
+        MenuRow::Video => "›".into(),
         MenuRow::Screenshake => SHAKE_LEVELS[shake_index(shake.scale)].1.into(),
-        MenuRow::Resume | MenuRow::Restart | MenuRow::Quit => String::new(),
+        // The frame cap shows in its own box.
+        MenuRow::Resume | MenuRow::FrameCap | MenuRow::Restart | MenuRow::Quit | MenuRow::Back => {
+            String::new()
+        }
     }
+}
+
+fn on_off(on: bool) -> String {
+    if on { "On" } else { "Off" }.into()
+}
+
+fn cap_text(cap: FrameCap) -> String {
+    cap.0.map_or_else(String::new, |fps| fps.to_string())
+}
+
+/// What was typed, as a cap. Anything but a number above zero turns it off.
+fn parse_cap(text: &str) -> FrameCap {
+    FrameCap(text.parse().ok())
+}
+
+/// The next cap up or down from `cap`, which need not be one of the steps.
+fn step_cap(cap: FrameCap, dir: i8) -> FrameCap {
+    let now = cap.0.map_or(u32::MAX, |fps| fps.get());
+    let next = if dir > 0 {
+        CAP_STEPS.iter().find(|&&step| step > now)
+    } else {
+        CAP_STEPS.iter().rev().find(|&&step| step < now)
+    };
+    let wrapped = CAP_STEPS[if dir > 0 { 0 } else { CAP_STEPS.len() - 1 }];
+    let next = next.copied().unwrap_or(wrapped);
+    parse_cap(&if next == u32::MAX {
+        String::new()
+    } else {
+        next.to_string()
+    })
 }
 
 fn step_volume(value: &mut f32, dir: i8) {
@@ -1320,10 +1424,85 @@ fn apply_adjust(
         MenuRow::Master => step_volume(&mut mix.master, dir),
         MenuRow::Ambient => step_volume(&mut mix.ambient, dir),
         MenuRow::Sfx => step_volume(&mut mix.sfx, dir),
-        MenuRow::PixelMode => pixel_mode.enabled = !pixel_mode.enabled,
+        MenuRow::PixelMode => pixel_mode.toggle_pixel(),
+        MenuRow::Retro => pixel_mode.toggle_retro(),
         MenuRow::Screenshake => cycle_shake(shake, dir),
-        MenuRow::Resume | MenuRow::Restart | MenuRow::Quit => {}
+        MenuRow::Resume
+        | MenuRow::Video
+        | MenuRow::FrameCap
+        | MenuRow::Restart
+        | MenuRow::Quit
+        | MenuRow::Back => {}
     }
+}
+
+/// The text box for the frame cap: digits only, and typing replaces what was there.
+fn spawn_cap_box(commands: &mut Commands, cap: FrameCap, fonts: &UiFonts) -> Entity {
+    let font = TextFont {
+        font: fonts.ui.clone().into(),
+        font_size: FontSize::Px(17.5),
+        ..default()
+    };
+    let frame = commands
+        .spawn((
+            CapFrame,
+            Node {
+                padding: UiRect::axes(px(8), px(0)),
+                border: UiRect::all(px(1)),
+                border_radius: BorderRadius::all(px(3)),
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba_u8(0x0E, 0x10, 0x1A, 0xD0)),
+            BorderColor::all(PANEL_BORDER),
+        ))
+        .id();
+    let text = commands
+        .spawn((
+            CapBox,
+            TextInput,
+            EditableText {
+                max_characters: Some(CAP_DIGITS),
+                visible_width: Some(CAP_DIGITS as f32),
+                ..EditableText::new(cap_text(cap))
+            },
+            EditableTextFilter::new(|c| c.is_ascii_digit()),
+            SelectAllOnFocus,
+            // What lets a click focus it.
+            TabIndex(0),
+            font.clone(),
+            TextColor(TEXT_BRASS),
+            TextCursorStyle {
+                color: TEXT_ACCENT,
+                selection_color: TEXT_ACCENT.with_alpha(0.3),
+                ..default()
+            },
+        ))
+        .observe(
+            |key: On<FocusedInput<KeyboardInput>>, mut menu: ResMut<MenuState>| {
+                let pressed = key.input.state.is_pressed() && !key.input.repeat;
+                if pressed && key.input.logical_key == Key::Enter {
+                    menu.submitted = true;
+                }
+            },
+        )
+        .id();
+    let hint = commands
+        .spawn((
+            CapHint,
+            Text::new("Off"),
+            font,
+            TextColor(TEXT_MUTED),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(8),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .id();
+    commands.entity(frame).add_children(&[text, hint]);
+    frame
 }
 
 fn resume_game(
@@ -1341,9 +1520,11 @@ fn resume_game(
 
 fn spawn_overlay(
     commands: &mut Commands,
+    menu: &MenuState,
     mix: &AudioMix,
     pixel_mode: &PixelMode,
     shake: &Shake,
+    cap: FrameCap,
     session: &Session,
     fonts: &UiFonts,
 ) {
@@ -1382,7 +1563,7 @@ fn spawn_overlay(
 
     let title = commands
         .spawn((
-            Text::new("PAUSED"),
+            Text::new(menu.page.heading()),
             TextFont {
                 font: fonts.display.clone().into(),
                 font_size: FontSize::Px(30.0),
@@ -1410,7 +1591,8 @@ fn spawn_overlay(
         .id();
     commands.entity(panel).add_child(divider);
 
-    for (idx, row) in ROWS.iter().copied().enumerate() {
+    for (idx, row) in menu.page.rows().iter().copied().enumerate() {
+        let focused = idx == menu.focus;
         let btn = commands
             .spawn((
                 RowButton(idx),
@@ -1423,8 +1605,8 @@ fn spawn_overlay(
                     border_radius: BorderRadius::all(px(4)),
                     ..default()
                 },
-                BackgroundColor(if idx == 0 { ROW_FOCUS_BG } else { ROW_IDLE_BG }),
-                BorderColor::all(if idx == 0 {
+                BackgroundColor(if focused { ROW_FOCUS_BG } else { ROW_IDLE_BG }),
+                BorderColor::all(if focused {
                     ROW_FOCUS_BORDER
                 } else {
                     Color::NONE
@@ -1448,9 +1630,16 @@ fn spawn_overlay(
                     font_size: FontSize::Px(19.0),
                     ..default()
                 },
-                TextColor(if idx == 0 { TEXT_IVORY } else { TEXT_MUTED }),
+                TextColor(if focused { TEXT_IVORY } else { TEXT_MUTED }),
             ))
             .id();
+
+        if row == MenuRow::FrameCap {
+            let cap_box = spawn_cap_box(commands, cap, fonts);
+            commands.entity(btn).add_children(&[label, cap_box]);
+            commands.entity(panel).add_child(btn);
+            continue;
+        }
 
         let value = commands
             .spawn((
@@ -1461,7 +1650,7 @@ fn spawn_overlay(
                     font_size: FontSize::Px(17.5),
                     ..default()
                 },
-                TextColor(if idx == 0 { TEXT_ACCENT } else { TEXT_BRASS }),
+                TextColor(if focused { TEXT_ACCENT } else { TEXT_BRASS }),
             ))
             .id();
 
@@ -1504,8 +1693,10 @@ fn toggle(
     mix: Res<AudioMix>,
     pixel_mode: Res<PixelMode>,
     shake: Res<Shake>,
+    cap: Res<FrameCap>,
     session: Res<Session>,
     fonts: Res<UiFonts>,
+    staged: Option<Res<StagedMenu>>,
     mut menu: ResMut<MenuState>,
     mut paused: ResMut<Paused>,
     mut time: ResMut<Time<Virtual>>,
@@ -1513,32 +1704,88 @@ fn toggle(
     mut commands: Commands,
     overlay: Query<Entity, With<Overlay>>,
 ) {
-    let pressed = keys.just_pressed(KeyCode::Escape)
-        || pads.iter().any(|p| p.just_pressed(GamepadButton::Start));
-    let cancel_close = paused.0 && pads.iter().any(|p| p.just_pressed(GamepadButton::East));
+    // Escape in the frame cap box only leaves the box.
+    let escape = keys.just_pressed(KeyCode::Escape) && menu.draft.is_none();
+    let start = pads.iter().any(|p| p.just_pressed(GamepadButton::Start));
+    let cancel = paused.0 && pads.iter().any(|p| p.just_pressed(GamepadButton::East));
+    let pressed = escape || start || staged.is_some();
     // Nothing pressed while paused may leak into the game.
     if paused.0 || pressed {
         intent.0 = default();
     }
-    if !pressed && !cancel_close {
+    if !pressed && !cancel {
         return;
     }
     if paused.0 {
-        resume_game(&mut paused, &mut time, &mut commands, &overlay);
+        // Escape and B step back a page; Start closes from anywhere.
+        if !start && menu.page == MenuPage::Video {
+            menu.turn_to(MenuPage::Main, MenuRow::Video);
+        } else if escape || start || cancel {
+            resume_game(&mut paused, &mut time, &mut commands, &overlay);
+        }
         return;
     }
-    if !paused.0 && session.run.phase != RunPhase::Playing {
+    if session.run.phase != RunPhase::Playing {
         return;
     }
     paused.0 = true;
+    menu.page = staged.as_ref().map_or_else(MenuPage::default, |s| s.0);
+    if staged.is_some() {
+        commands.remove_resource::<StagedMenu>();
+    }
     menu.focus = 0;
     menu.clicked = None;
+    menu.redraw = false;
     menu.stick_y_held = 0;
     menu.stick_x_held = 0;
     menu.stick_timer_y = 0.0;
     menu.stick_timer_x = 0.0;
+    menu.draft = None;
+    menu.submitted = false;
     time.pause();
-    spawn_overlay(&mut commands, &mix, &pixel_mode, &shake, &session, &fonts);
+    spawn_overlay(
+        &mut commands,
+        &menu,
+        &mix,
+        &pixel_mode,
+        &shake,
+        *cap,
+        &session,
+        &fonts,
+    );
+}
+
+/// Builds the panel again after the menu has turned to another page.
+#[allow(clippy::too_many_arguments)]
+fn redraw_menu(
+    paused: Res<Paused>,
+    mix: Res<AudioMix>,
+    pixel_mode: Res<PixelMode>,
+    shake: Res<Shake>,
+    cap: Res<FrameCap>,
+    session: Res<Session>,
+    fonts: Res<UiFonts>,
+    mut menu: ResMut<MenuState>,
+    mut commands: Commands,
+    overlay: Query<Entity, With<Overlay>>,
+) {
+    if !menu.redraw || !paused.0 {
+        return;
+    }
+    menu.redraw = false;
+    for entity in &overlay {
+        commands.entity(entity).despawn();
+    }
+    spawn_overlay(
+        &mut commands,
+        &menu,
+        &mix,
+        &pixel_mode,
+        &shake,
+        *cap,
+        &session,
+        &fonts,
+    );
 }
 
 fn stick_step(value: f32, held: &mut i8, timer: &mut f32, dt: f32) -> i8 {
@@ -1567,6 +1814,14 @@ fn stick_step(value: f32, held: &mut i8, timer: &mut f32, dt: f32) -> i8 {
     0
 }
 
+#[derive(SystemParam)]
+struct MenuSettings<'w> {
+    mix: ResMut<'w, AudioMix>,
+    pixel_mode: ResMut<'w, PixelMode>,
+    shake: ResMut<'w, Shake>,
+    cap: ResMut<'w, FrameCap>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn navigate(
     real: Res<Time<Real>>,
@@ -1576,9 +1831,9 @@ fn navigate(
     mut menu: ResMut<MenuState>,
     mut paused: ResMut<Paused>,
     mut time: ResMut<Time<Virtual>>,
-    mut mix: ResMut<AudioMix>,
-    mut pixel_mode: ResMut<PixelMode>,
-    mut shake: ResMut<Shake>,
+    mut settings: MenuSettings,
+    mut focus: ResMut<InputFocus>,
+    cap_box: Query<Entity, With<CapBox>>,
     mut session: ResMut<Session>,
     mut sandbox: ResMut<Sandbox>,
     mut exit: MessageWriter<AppExit>,
@@ -1590,17 +1845,21 @@ fn navigate(
     }
     let dt = real.delta_secs().min(0.05);
 
-    let dpad_up = keys.just_pressed(KeyCode::ArrowUp)
-        || keys.just_pressed(KeyCode::KeyW)
+    // The frame cap box has the keyboard while it is being typed in.
+    let typing = menu.draft.is_some();
+    let key = |code| !typing && keys.just_pressed(code);
+
+    let dpad_up = key(KeyCode::ArrowUp)
+        || key(KeyCode::KeyW)
         || pads.iter().any(|p| p.just_pressed(GamepadButton::DPadUp));
-    let dpad_down = keys.just_pressed(KeyCode::ArrowDown)
-        || keys.just_pressed(KeyCode::KeyS)
+    let dpad_down = key(KeyCode::ArrowDown)
+        || key(KeyCode::KeyS)
         || pads.iter().any(|p| p.just_pressed(GamepadButton::DPadDown));
-    let dpad_left = keys.just_pressed(KeyCode::ArrowLeft)
-        || keys.just_pressed(KeyCode::KeyA)
+    let dpad_left = key(KeyCode::ArrowLeft)
+        || key(KeyCode::KeyA)
         || pads.iter().any(|p| p.just_pressed(GamepadButton::DPadLeft));
-    let dpad_right = keys.just_pressed(KeyCode::ArrowRight)
-        || keys.just_pressed(KeyCode::KeyD)
+    let dpad_right = key(KeyCode::ArrowRight)
+        || key(KeyCode::KeyD)
         || pads
             .iter()
             .any(|p| p.just_pressed(GamepadButton::DPadRight));
@@ -1632,28 +1891,50 @@ fn navigate(
     );
 
     let move_y = i8::from(dpad_down) - i8::from(dpad_up) + sy;
+    let move_x = i8::from(dpad_right) - i8::from(dpad_left) + sx;
+    let pad_confirm = pads.iter().any(|p| p.just_pressed(GamepadButton::South));
+    // A pad has nothing to type with: using it leaves the box, keeping what was typed.
+    if typing && (move_y != 0 || move_x != 0 || pad_confirm) {
+        focus.clear();
+        return;
+    }
+    // Toggle may have turned the page this frame; its rows are not up yet.
+    if state.redraw {
+        return;
+    }
+    let rows = state.page.rows();
     if move_y != 0 {
-        let len = ROWS.len() as i32;
+        let len = rows.len() as i32;
         state.focus = (state.focus as i32 + i32::from(move_y)).rem_euclid(len) as usize;
     }
 
-    let row = ROWS[state.focus];
-    let move_x = i8::from(dpad_right) - i8::from(dpad_left) + sx;
+    let row = rows[state.focus];
     if move_x != 0 {
-        apply_adjust(row, move_x.signum(), &mut mix, &mut pixel_mode, &mut shake);
+        if row == MenuRow::FrameCap {
+            *settings.cap = step_cap(*settings.cap, move_x.signum());
+        } else {
+            apply_adjust(
+                row,
+                move_x.signum(),
+                &mut settings.mix,
+                &mut settings.pixel_mode,
+                &mut settings.shake,
+            );
+        }
     }
 
-    let clicked = state.clicked.take().map(|idx| ROWS[idx]);
-    let confirm = keys.just_pressed(KeyCode::Enter)
-        || keys.just_pressed(KeyCode::Space)
-        || pads.iter().any(|p| p.just_pressed(GamepadButton::South));
+    let clicked = state.clicked.take().map(|idx| rows[idx]);
+    let confirm = key(KeyCode::Enter) || key(KeyCode::Space) || pad_confirm;
     if let Some(target) = clicked.or(confirm.then_some(row)) {
         activate_row(
             target,
+            state,
             &mut paused,
             &mut time,
-            &mut pixel_mode,
-            &mut shake,
+            &mut settings.pixel_mode,
+            &mut settings.shake,
+            &mut focus,
+            &cap_box,
             &mut session,
             &mut sandbox,
             &content,
@@ -1667,10 +1948,13 @@ fn navigate(
 #[allow(clippy::too_many_arguments)]
 fn activate_row(
     row: MenuRow,
+    menu: &mut MenuState,
     paused: &mut Paused,
     time: &mut Time<Virtual>,
     pixel_mode: &mut PixelMode,
     shake: &mut Shake,
+    focus: &mut ResMut<InputFocus>,
+    cap_box: &Query<Entity, With<CapBox>>,
     session: &mut Session,
     sandbox: &mut Sandbox,
     content: &GameContent,
@@ -1680,8 +1964,18 @@ fn activate_row(
 ) {
     match row {
         MenuRow::Resume => resume_game(paused, time, commands, overlay),
-        MenuRow::PixelMode => pixel_mode.enabled = !pixel_mode.enabled,
+        MenuRow::PixelMode => pixel_mode.toggle_pixel(),
+        MenuRow::Retro => pixel_mode.toggle_retro(),
+        MenuRow::Video => menu.turn_to(MenuPage::Video, MenuRow::PixelMode),
+        MenuRow::Back => menu.turn_to(MenuPage::Main, MenuRow::Video),
         MenuRow::Screenshake => cycle_shake(shake, 1),
+        MenuRow::FrameCap => {
+            if let Ok(id) = cap_box.single()
+                && focus.get() != Some(id)
+            {
+                focus.set(id, FocusCause::Navigated);
+            }
+        }
         MenuRow::Restart => {
             sandbox.active = false;
             session.reset_run(&content.0);
@@ -1698,19 +1992,18 @@ fn quick_shortcuts(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     paused: Res<Paused>,
+    menu: Res<MenuState>,
     mut pixel_mode: ResMut<PixelMode>,
     mut exit: MessageWriter<AppExit>,
 ) {
     if !paused.0 {
         return;
     }
-    if keys.just_pressed(KeyCode::KeyP) || pads.iter().any(|p| p.just_pressed(GamepadButton::North))
-    {
-        pixel_mode.enabled = !pixel_mode.enabled;
+    let key = |code| menu.draft.is_none() && keys.just_pressed(code);
+    if key(KeyCode::KeyP) || pads.iter().any(|p| p.just_pressed(GamepadButton::North)) {
+        pixel_mode.toggle_pixel();
     }
-    if keys.just_pressed(KeyCode::KeyQ)
-        || pads.iter().any(|p| p.just_pressed(GamepadButton::Select))
-    {
+    if key(KeyCode::KeyQ) || pads.iter().any(|p| p.just_pressed(GamepadButton::Select)) {
         exit.write(AppExit::Success);
     }
 }
@@ -1748,7 +2041,10 @@ fn sync_overlay(
         };
     }
     for (val, mut text, mut color) in &mut values {
-        let next = row_value(ROWS[val.0], &mix, &pixel_mode, &shake);
+        let Some(&row) = menu.page.rows().get(val.0) else {
+            continue;
+        };
+        let next = row_value(row, &mix, &pixel_mode, &shake);
         if text.0 != next {
             text.0 = next;
         }
@@ -1763,6 +2059,70 @@ fn sync_overlay(
         if line.0 != next {
             line.0 = next;
         }
+    }
+}
+
+/// Shows the cap in its box, leaving alone whatever is being typed there.
+fn sync_cap_box(
+    menu: Res<MenuState>,
+    focus: Res<InputFocus>,
+    cap: Res<FrameCap>,
+    mut boxes: Query<(Entity, &mut EditableText), With<CapBox>>,
+    mut frames: Query<&mut BorderColor, With<CapFrame>>,
+    mut hints: Query<&mut Visibility, With<CapHint>>,
+) {
+    let Ok((id, mut text)) = boxes.single_mut() else {
+        return;
+    };
+    let focused = focus.get() == Some(id);
+    let wanted = cap_text(*cap);
+    if !focused && menu.draft.is_none() && text.value() != wanted.as_str() {
+        text.editor_mut().set_text(&wanted);
+    }
+    for mut border in &mut frames {
+        border.set_if_neq(BorderColor::all(if focused {
+            ROW_FOCUS_BORDER
+        } else {
+            PANEL_BORDER
+        }));
+    }
+    for mut hint in &mut hints {
+        hint.set_if_neq(if !focused && text.value() == "" {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+/// Takes what was typed in the frame cap box once the typing is over: on Enter, on a click or
+/// pad press elsewhere, or as the menu closes. Escape leaves the cap as it was. Runs after
+/// the frame's keystrokes have reached the box.
+fn commit_cap(
+    keys: Res<ButtonInput<KeyCode>>,
+    boxes: Query<(Entity, &EditableText), With<CapBox>>,
+    mut focus: ResMut<InputFocus>,
+    mut menu: ResMut<MenuState>,
+    mut cap: ResMut<FrameCap>,
+) {
+    let submitted = std::mem::take(&mut menu.submitted);
+    let typed = match boxes.iter().find(|(id, _)| focus.get() == Some(*id)) {
+        Some((_, text)) if submitted => {
+            focus.clear();
+            menu.draft = None;
+            Some(text.value().to_string())
+        }
+        Some((_, text)) => {
+            menu.draft = Some(text.value().to_string());
+            None
+        }
+        None => {
+            let escaped = keys.just_pressed(KeyCode::Escape);
+            menu.draft.take().filter(|_| !escaped)
+        }
+    };
+    if let Some(typed) = typed {
+        cap.set_if_neq(parse_cap(&typed));
     }
 }
 
@@ -1815,5 +2175,281 @@ mod tests {
         assert_eq!(stick_step(0.8, &mut held, &mut timer, 0.30), 1);
         assert_eq!(stick_step(0.0, &mut held, &mut timer, 0.016), 0);
         assert_eq!(held, 0);
+    }
+
+    fn rows_shown(app: &mut App) -> usize {
+        app.world_mut()
+            .query::<&RowButton>()
+            .iter(app.world())
+            .count()
+    }
+
+    #[test]
+    fn video_options_open_from_the_menu_and_escape_steps_back_out() {
+        let (mut app, window, _) = cap_input_app(None);
+        let tap = |app: &mut App, code, logical| key_tap(app, window, code, logical, None);
+        // Down from Resume to Video Options.
+        for _ in 0..4 {
+            tap(&mut app, KeyCode::ArrowDown, Key::ArrowDown);
+        }
+        tap(&mut app, KeyCode::Enter, Key::Enter);
+        assert_eq!(app.world().resource::<MenuState>().page, MenuPage::Video);
+        assert_eq!(rows_shown(&mut app), MenuPage::Video.rows().len());
+
+        // Pixel Mode, then 8-Bit Mode below it, which takes its place.
+        tap(&mut app, KeyCode::Enter, Key::Enter);
+        assert!(app.world().resource::<PixelMode>().enabled);
+        tap(&mut app, KeyCode::ArrowDown, Key::ArrowDown);
+        tap(&mut app, KeyCode::Enter, Key::Enter);
+        let mode = app.world().resource::<PixelMode>();
+        assert!(mode.retro && !mode.enabled);
+
+        tap(&mut app, KeyCode::Escape, Key::Escape);
+        let menu = app.world().resource::<MenuState>();
+        assert_eq!(menu.page, MenuPage::Main);
+        assert_eq!(menu.page.rows()[menu.focus], MenuRow::Video);
+        assert_eq!(rows_shown(&mut app), MenuPage::Main.rows().len());
+        assert!(app.world().resource::<Paused>().0);
+
+        tap(&mut app, KeyCode::Escape, Key::Escape);
+        assert!(!app.world().resource::<Paused>().0);
+    }
+
+    #[test]
+    fn cap_parsing_and_stepping_cover_custom_values_and_wrapping() {
+        use std::num::NonZeroU32;
+        let cap = |fps| FrameCap(NonZeroU32::new(fps));
+
+        assert_eq!(parse_cap(""), FrameCap(None));
+        assert_eq!(parse_cap("0"), FrameCap(None));
+        assert_eq!(parse_cap("000"), FrameCap(None));
+        assert_eq!(parse_cap("abc"), FrameCap(None));
+        assert_eq!(parse_cap("0120"), cap(120));
+        assert_eq!(parse_cap("999999"), cap(999_999));
+
+        assert_eq!(step_cap(cap(137), 1), cap(144));
+        assert_eq!(step_cap(cap(137), -1), cap(120));
+        assert_eq!(step_cap(cap(360), 1), FrameCap(None));
+        assert_eq!(step_cap(FrameCap(None), 1), cap(30));
+        assert_eq!(step_cap(cap(30), -1), FrameCap(None));
+        assert_eq!(step_cap(FrameCap(None), -1), cap(360));
+    }
+
+    fn cap_input_app(initial: Option<u32>) -> (App, Entity, Entity) {
+        use bevy::input::InputPlugin;
+        use bevy::input_focus::{InputDispatchPlugin, InputFocusPlugin};
+        use bevy::text::TextPlugin;
+        use bevy::ui_widgets::TextInputPlugin;
+
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            AssetPlugin::default(),
+            WindowPlugin {
+                primary_window: None,
+                exit_condition: bevy::window::ExitCondition::DontExit,
+                ..default()
+            },
+            InputPlugin,
+            InputFocusPlugin,
+            InputDispatchPlugin,
+            TextPlugin,
+            bevy::picking::DefaultPickingPlugins,
+            bevy::ui::UiPlugin,
+            TextInputPlugin,
+        ))
+        .init_asset::<Image>()
+        .init_asset::<TextureAtlasLayout>();
+        let mut fonts = app.world_mut().resource_mut::<Assets<Font>>();
+        let ui = fonts.add(Font::from_bytes(
+            include_bytes!("../../assets/fonts/NotoSans-Medium.ttf").to_vec(),
+        ));
+        let ui_fonts = UiFonts {
+            display: ui.clone(),
+            ui,
+        };
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/content");
+        let catalog = sim::registry::Catalog::load(&root).expect("shipped content loads");
+        let shape = catalog
+            .content
+            .shapes
+            .iter()
+            .find(|s| s.id == crate::session::DEFAULT_SHAPE)
+            .expect("default shape");
+        let session = Session::new(shape, &catalog, crate::session::FIXED_SEED);
+        let content = GameContent(catalog);
+        let window = app
+            .world_mut()
+            .spawn((Window::default(), PrimaryWindow))
+            .id();
+        let initial_cap = FrameCap(initial.and_then(std::num::NonZeroU32::new));
+        app.insert_resource(ui_fonts)
+            .insert_resource(content)
+            .insert_resource(session)
+            .insert_resource(initial_cap)
+            .init_resource::<Paused>()
+            .init_resource::<MenuState>()
+            .init_resource::<AudioMix>()
+            .init_resource::<PixelMode>()
+            .init_resource::<Shake>()
+            .init_resource::<Sandbox>()
+            .init_resource::<Intent>()
+            .add_systems(
+                Update,
+                (
+                    toggle,
+                    navigate,
+                    quick_shortcuts,
+                    redraw_menu,
+                    sync_overlay,
+                    sync_cap_box,
+                )
+                    .chain(),
+            )
+            .add_systems(PostUpdate, commit_cap.after(EditableTextSystems));
+
+        // Pause and attach the box so the full pause-menu path runs.
+        app.world_mut().resource_mut::<Paused>().0 = true;
+        let overlay = app.world_mut().spawn(Overlay).id();
+        let fonts_clone = app.world().resource::<UiFonts>().clone();
+        let frame_id = {
+            let mut cmd = app.world_mut().commands();
+            let frame = spawn_cap_box(&mut cmd, initial_cap, &fonts_clone);
+            cmd.entity(overlay).add_child(frame);
+            frame
+        };
+        app.update();
+        let input_id = app
+            .world_mut()
+            .query_filtered::<Entity, With<CapBox>>()
+            .iter(app.world())
+            .find(|e| {
+                app.world()
+                    .get::<ChildOf>(*e)
+                    .is_some_and(|c| c.parent() == frame_id)
+            })
+            .unwrap();
+        (app, window, input_id)
+    }
+
+    fn key_tap(app: &mut App, window: Entity, code: KeyCode, logical: Key, text: Option<&str>) {
+        use bevy::input::ButtonState;
+        use bevy::input::keyboard::KeyboardInput;
+        app.world_mut().write_message(KeyboardInput {
+            key_code: code,
+            logical_key: logical.clone(),
+            state: ButtonState::Pressed,
+            text: text.map(Into::into),
+            repeat: false,
+            window,
+        });
+        app.update();
+        app.world_mut().write_message(KeyboardInput {
+            key_code: code,
+            logical_key: logical,
+            state: ButtonState::Released,
+            text: None,
+            repeat: false,
+            window,
+        });
+        app.update();
+    }
+
+    #[test]
+    fn typing_digits_and_enter_commits_cap_and_blocks_menu_shortcuts() {
+        let (mut app, window, input) = cap_input_app(None);
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(input, FocusCause::Navigated);
+        app.update();
+
+        let pixel_before = app.world().resource::<PixelMode>().enabled;
+        // Letters should be filtered out and not toggle pixel mode or quit.
+        key_tap(
+            &mut app,
+            window,
+            KeyCode::KeyP,
+            Key::Character("p".into()),
+            Some("p"),
+        );
+        key_tap(
+            &mut app,
+            window,
+            KeyCode::KeyQ,
+            Key::Character("q".into()),
+            Some("q"),
+        );
+        assert_eq!(app.world().resource::<PixelMode>().enabled, pixel_before);
+        assert!(app.world().resource::<Paused>().0);
+
+        for (code, ch) in [
+            (KeyCode::Digit1, "1"),
+            (KeyCode::Digit3, "3"),
+            (KeyCode::Digit7, "7"),
+        ] {
+            key_tap(&mut app, window, code, Key::Character(ch.into()), Some(ch));
+        }
+        assert_eq!(app.world().resource::<FrameCap>().0, None);
+
+        key_tap(&mut app, window, KeyCode::Enter, Key::Enter, None);
+        assert_eq!(
+            app.world().resource::<FrameCap>().0,
+            std::num::NonZeroU32::new(137)
+        );
+        assert_eq!(app.world().resource::<InputFocus>().get(), None);
+        assert!(app.world().resource::<Paused>().0);
+    }
+
+    #[test]
+    fn escape_cancels_draft_without_closing_menu_or_changing_cap() {
+        let (mut app, window, input) = cap_input_app(Some(180));
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(input, FocusCause::Navigated);
+        app.update();
+
+        key_tap(
+            &mut app,
+            window,
+            KeyCode::Digit9,
+            Key::Character("9".into()),
+            Some("9"),
+        );
+        key_tap(&mut app, window, KeyCode::Escape, Key::Escape, None);
+
+        assert_eq!(
+            app.world().resource::<FrameCap>().0,
+            std::num::NonZeroU32::new(180)
+        );
+        assert_eq!(app.world().resource::<InputFocus>().get(), None);
+        assert!(app.world().resource::<Paused>().0);
+        assert_eq!(
+            app.world().get::<EditableText>(input).unwrap().value(),
+            "180"
+        );
+    }
+
+    #[test]
+    fn losing_focus_without_escape_commits_typed_cap() {
+        let (mut app, window, input) = cap_input_app(Some(60));
+        app.world_mut()
+            .resource_mut::<InputFocus>()
+            .set(input, FocusCause::Navigated);
+        app.update();
+
+        for (code, ch) in [
+            (KeyCode::Digit2, "2"),
+            (KeyCode::Digit4, "4"),
+            (KeyCode::Digit0, "0"),
+        ] {
+            key_tap(&mut app, window, code, Key::Character(ch.into()), Some(ch));
+        }
+        app.world_mut().resource_mut::<InputFocus>().clear();
+        app.update();
+
+        assert_eq!(
+            app.world().resource::<FrameCap>().0,
+            std::num::NonZeroU32::new(240)
+        );
     }
 }

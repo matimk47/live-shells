@@ -1,6 +1,7 @@
-//! Tilted telephoto camera: fits the clearing to the window, leans towards the aim, eases
-//! out when shells rest near the edges, adds micro shake, selective bloom, grain/vignette
-//! and optional 640×360 nearest-neighbor Pixel Mode.
+//! Tilted telephoto camera: follows the skater, leans towards the aim and towards what has to
+//! be seen (a miniboss, the last foe, the open doors), eases out when shells rest far off, adds
+//! micro shake, selective bloom, grain/vignette and the optional low-res looks: 640×360 Pixel
+//! Mode and 320×180 8-bit mode.
 
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{Hdr, RenderTarget};
@@ -13,6 +14,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::ui::IsDefaultUiCamera;
 use bevy::window::PrimaryWindow;
+use sim::framing::{interest, lean_towards};
 use sim::tuning::camera::{FOV_Y_DEG, MAX_ZOOM_OUT, PITCH_DEG};
 
 use crate::session::{LAUNCH_SECS, RESET_FADE_SECS, RunPhase, Session};
@@ -29,6 +31,11 @@ const LOOK_AHEAD: f32 = 2.3;
 const SPRING: f32 = 36.0;
 const DAMPING: f32 = 12.0;
 const FOCUS_EASE: f32 = 7.5;
+/// How briskly the view swings to something worth seeing. Slow enough not to jolt when the
+/// last foe falls and the doors take over.
+const INTEREST_EASE: f32 = 2.6;
+/// The farthest the view leans off the skater, as a share of half the screen.
+const LEAN_LIMIT: f32 = 0.5;
 /// Shells beyond this distance from the player gently nudge zoom out during recall.
 const RECALL_ZOOM_OUT: f32 = 1.16;
 
@@ -36,12 +43,21 @@ const RECALL_ZOOM_OUT: f32 = 1.16;
 pub const PIXEL_WIDTH: u32 = 640;
 pub const PIXEL_HEIGHT: u32 = 360;
 
-/// Toggle for the crisp 640×360 nearest-neighbor Pixel Mode.
+/// Resolution of 8-bit mode, a home console's in 16:9.
+pub const RETRO_WIDTH: u32 = 320;
+pub const RETRO_HEIGHT: u32 = 180;
+/// Width of the aim dashes and other hairlines, in pixels of whatever is drawn to.
+const LINE_WIDTH: f32 = 3.0;
+
+/// The low-res looks. At most one is on at a time.
 #[derive(Resource, Default)]
 pub struct PixelMode {
+    /// The crisp 640×360 nearest-neighbor Pixel Mode.
     pub enabled: bool,
-    applied: bool,
-    image: Option<Handle<Image>>,
+    /// 8-bit mode: 320×180 in a dithered palette.
+    pub retro: bool,
+    /// The size of the target the world is being drawn to.
+    applied: Option<UVec2>,
 }
 
 impl PixelMode {
@@ -52,22 +68,47 @@ impl PixelMode {
         }
     }
 
+    pub fn retro() -> Self {
+        Self {
+            retro: true,
+            ..default()
+        }
+    }
+
+    pub fn toggle_pixel(&mut self) {
+        self.enabled = !self.enabled;
+        self.retro &= !self.enabled;
+    }
+
+    pub fn toggle_retro(&mut self) {
+        self.retro = !self.retro;
+        self.enabled &= !self.retro;
+    }
+
+    /// The low-res target the world is drawn to, or `None` to draw straight to the window.
+    pub fn target(&self) -> Option<UVec2> {
+        if self.retro {
+            Some(UVec2::new(RETRO_WIDTH, RETRO_HEIGHT))
+        } else {
+            self.enabled
+                .then_some(UVec2::new(PIXEL_WIDTH, PIXEL_HEIGHT))
+        }
+    }
+
     /// Where a point of the world camera's viewport lands in the window.
     pub fn to_window(&self, at: Vec2, window_size: Vec2) -> Vec2 {
-        if !self.enabled {
+        let Some(target) = self.target().map(|t| t.as_vec2()) else {
             return at;
-        }
-        let target = Vec2::new(PIXEL_WIDTH as f32, PIXEL_HEIGHT as f32);
+        };
         let scale = (window_size.x / target.x).min(window_size.y / target.y);
         (window_size - target * scale) * 0.5 + at * scale
     }
 
-    /// Maps a primary-window cursor position into the 640×360 render target when active.
+    /// Maps a primary-window cursor position into the low-res render target when there is one.
     pub fn map_cursor(&self, cursor: Vec2, window_size: Vec2) -> Option<Vec2> {
-        if !self.enabled {
+        let Some(target) = self.target().map(|t| t.as_vec2()) else {
             return Some(cursor);
-        }
-        let target = Vec2::new(PIXEL_WIDTH as f32, PIXEL_HEIGHT as f32);
+        };
         let scale = (window_size.x / target.x).min(window_size.y / target.y);
         if scale <= 0.0 {
             return None;
@@ -95,6 +136,10 @@ struct Rig {
     lean_velocity: Vec2,
     zoom: f32,
     target: Vec3,
+    /// The eased lean towards the point of interest.
+    seek: Vec2,
+    /// The layout `seek` belongs to; a new room starts level.
+    layout: u32,
 }
 
 /// Demo only: frame the whole room from above, to review how it is laid out.
@@ -177,28 +222,33 @@ fn sync_pixel_mode(
     mut commands: Commands,
     mut mode: ResMut<PixelMode>,
     mut images: ResMut<Assets<Image>>,
+    mut gizmos: ResMut<GizmoConfigStore>,
     window: Query<&Window, With<PrimaryWindow>>,
-    camera3d: Single<Entity, With<Camera3d>>,
+    camera3d: Single<(Entity, &mut Film), With<Camera3d>>,
     display_cam: Query<Entity, With<PixelCamera>>,
     mut display_sprite: Query<(Entity, &mut Transform), With<PixelDisplay>>,
 ) {
-    if mode.enabled != mode.applied {
-        mode.applied = mode.enabled;
-        if mode.enabled {
-            let handle = mode.image.clone().unwrap_or_else(|| {
-                let mut image = Image::new_target_texture(
-                    PIXEL_WIDTH,
-                    PIXEL_HEIGHT,
-                    TextureFormat::Rgba8UnormSrgb,
-                    None,
-                );
-                image.sampler = ImageSampler::nearest();
-                let handle = images.add(image);
-                mode.image = Some(handle.clone());
-                handle
-            });
+    let (camera3d, mut film) = camera3d.into_inner();
+    let wanted = mode.target();
+    if wanted != mode.applied {
+        mode.applied = wanted;
+        for entity in &display_cam {
+            commands.entity(entity).despawn();
+        }
+        for (entity, _) in &display_sprite {
+            commands.entity(entity).despawn();
+        }
+        film.retro.x = f32::from(u8::from(mode.retro));
+        // A hairline as wide as ever would be a girder at 320×180.
+        gizmos.config_mut::<DefaultGizmoConfigGroup>().0.line.width =
+            if mode.retro { 1.0 } else { LINE_WIDTH };
+        if let Some(size) = wanted {
+            let mut image =
+                Image::new_target_texture(size.x, size.y, TextureFormat::Rgba8UnormSrgb, None);
+            image.sampler = ImageSampler::nearest();
+            let handle = images.add(image);
             commands
-                .entity(*camera3d)
+                .entity(camera3d)
                 .insert(RenderTarget::Image(handle.clone().into()))
                 .remove::<IsDefaultUiCamera>();
             commands.spawn((
@@ -220,23 +270,14 @@ fn sync_pixel_mode(
             ));
         } else {
             commands
-                .entity(*camera3d)
+                .entity(camera3d)
                 .insert((RenderTarget::default(), IsDefaultUiCamera));
-            for entity in &display_cam {
-                commands.entity(entity).despawn();
-            }
-            for (entity, _) in &display_sprite {
-                commands.entity(entity).despawn();
-            }
         }
     }
-    if !mode.enabled {
-        return;
-    }
-    let Ok(window) = window.single() else {
+    let (Some(size), Ok(window)) = (wanted, window.single()) else {
         return;
     };
-    let scale = (window.width() / PIXEL_WIDTH as f32).min(window.height() / PIXEL_HEIGHT as f32);
+    let scale = (window.width() / size.x as f32).min(window.height() / size.y as f32);
     for (_, mut transform) in &mut display_sprite {
         transform.scale = Vec3::splat(scale.max(0.01));
     }
@@ -306,7 +347,23 @@ fn follow(
     let clamp_x = (half.x - vis_half_x * 0.65).max(0.0);
     let clamp_y = (half.y - vis_half_y * 0.62).max(0.0);
 
-    let desired = player_pos + rig.lean;
+    // Lean on towards whatever has to be seen, keeping the skater well on screen.
+    let reach = Vec2::new(distance * (fov * 0.5).tan() * aspect, vis_half_y) * LEAN_LIMIT;
+    if rig.layout != session.layout {
+        rig.layout = session.layout;
+        rig.seek = Vec2::ZERO;
+    }
+    let seeking = if session.run.phase == RunPhase::Playing {
+        let exits: Vec<Vec2> = session.run.archways.iter().map(|a| a.pos).collect();
+        interest(&game.world, session.run.is_warden, &exits)
+    } else {
+        None
+    };
+    let goal = seeking.map_or(Vec2::ZERO, |at| lean_towards(player_pos, at, reach));
+    let ease = 1.0 - (-INTEREST_EASE * dt).exp();
+    rig.seek = rig.seek.lerp(goal, ease);
+
+    let desired = player_pos + (rig.lean + rig.seek).clamp(-reach, reach);
     let clamped = Vec2::new(
         desired.x.clamp(center.x - clamp_x, center.x + clamp_x),
         desired.y.clamp(center.y - clamp_y, center.y + clamp_y),
@@ -347,6 +404,19 @@ mod tests {
             mode.map_cursor(Vec2::new(640.0, 360.0), Vec2::new(1280.0, 720.0)),
             Some(Vec2::new(320.0, 180.0))
         );
+        // 8-bit mode replaces Pixel Mode and maps into its own, smaller target.
+        mode.toggle_retro();
+        assert!(!mode.enabled);
+        assert_eq!(
+            mode.map_cursor(Vec2::new(640.0, 360.0), Vec2::new(1280.0, 720.0)),
+            Some(Vec2::new(160.0, 90.0))
+        );
+        assert_eq!(
+            mode.to_window(Vec2::new(160.0, 90.0), Vec2::new(1280.0, 720.0)),
+            Vec2::new(640.0, 360.0)
+        );
+        mode.toggle_pixel();
+        assert!(!mode.retro);
         // Letterboxed square window: bars at top and bottom.
         assert_eq!(
             mode.map_cursor(Vec2::new(320.0, 10.0), Vec2::new(640.0, 640.0)),

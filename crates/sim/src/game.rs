@@ -385,13 +385,15 @@ impl Game {
         self.shells.iter().position(|s| s.state == ShellState::Idle)
     }
 
-    /// The slot to show as next. It counts shells still on their way back, so the mark goes
-    /// straight to its place instead of following whichever lands first.
+    /// The slot to show as next: what a shot would fire now. With nothing in hand it is the
+    /// leftmost shell on its way back.
     pub fn up_next(&self) -> Option<usize> {
-        use ShellState::{Caught, Idle, Recalling};
-        self.shells
-            .iter()
-            .position(|s| matches!(s.state, Idle | Caught | Recalling))
+        use ShellState::{Caught, Recalling};
+        self.next_shell().or_else(|| {
+            self.shells
+                .iter()
+                .position(|s| matches!(s.state, Caught | Recalling))
+        })
     }
 
     /// Where a shot would go now, including aim assist.

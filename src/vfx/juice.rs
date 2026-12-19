@@ -45,6 +45,14 @@ impl Default for Shake {
 }
 
 impl Shake {
+    /// Still, at the strength the player chose.
+    pub fn scaled(scale: f32) -> Self {
+        Self {
+            scale,
+            ..Self::default()
+        }
+    }
+
     pub fn add(&mut self, amount: f32) {
         self.trauma = (self.trauma + amount).min(1.0);
     }

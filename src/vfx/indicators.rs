@@ -178,10 +178,15 @@ fn sync_shell_ticks(
             continue;
         }
         let dist = shell.pos.distance(player);
+        // A thirtieth of the height, whatever the size being drawn to.
+        let margin = vp_size.y / 30.0;
         let offscreen = cam
             .world_to_viewport(cam_xform, Vec3::new(shell.pos.x, 0.5, shell.pos.y))
             .map_or(true, |vp| {
-                vp.x < 24.0 || vp.x > vp_size.x - 24.0 || vp.y < 24.0 || vp.y > vp_size.y - 24.0
+                vp.x < margin
+                    || vp.x > vp_size.x - margin
+                    || vp.y < margin
+                    || vp.y > vp_size.y - margin
             });
         // Show the diegetic floor tick whenever a shell rests beyond 7m or sits offscreen.
         if !offscreen && dist < 7.5 && shell.state != ShellState::Sitting {

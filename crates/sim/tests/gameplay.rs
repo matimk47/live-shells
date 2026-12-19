@@ -97,7 +97,7 @@ fn a_recall_starts_the_clip_over_from_the_left() {
 }
 
 #[test]
-fn the_mark_waits_on_the_leftmost_shell_however_they_land() {
+fn the_mark_is_always_on_the_shell_a_shot_would_fire() {
     let mut game = game();
     for _ in 0..3 {
         press(&mut game, fire(Vec2::X));
@@ -110,15 +110,21 @@ fn the_mark_waits_on_the_leftmost_shell_however_they_land() {
     }
     press(&mut game, RECALL);
     while game.shells[2].state != ShellState::Idle {
+        // Nothing in hand yet: the mark waits on the leftmost.
+        assert_eq!(game.next_shell(), None);
         assert_eq!(game.up_next(), Some(0));
         game.step(&Input::default(), DT, &mut Vec::new());
     }
     assert_eq!(game.shells[0].state, ShellState::Recalling);
-    // A shot taken early still fires what is in hand.
+    // The one that landed first is in hand, so it is marked and it is what goes out.
+    assert_eq!(game.up_next(), Some(2));
     let events = press(&mut game, fire(Vec2::X));
-    assert!(events.iter().any(|e| matches!(e, Event::Fired { .. })));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Fired { shell: 2, .. }))
+    );
     assert_eq!(game.shells[0].state, ShellState::Recalling);
-    assert_eq!(game.up_next(), Some(0));
 }
 
 #[test]

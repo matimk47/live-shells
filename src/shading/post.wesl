@@ -2,6 +2,7 @@
 // true screen-space optical shockwave & gravity-well warping with subtle chromatic refraction,
 // gentle micro-sharpening, filmic S-curve contrast, cool-shadow / warm-highlight split toning,
 // selective vibrance, warm sun-wash, slate-tinted vignette and subtle steady film grain.
+// 8-bit mode drops the grain and dithers what is left down to an 8-bit palette.
 
 import bevy_core_pipeline::fullscreen_vertex_shader::FullscreenVertexOutput;
 
@@ -11,6 +12,8 @@ struct Post {
     // Up to 6 active screen-space warps: xy = UV centre, z = UV radius, w = signed strength
     // (positive = expanding shockwave ripple, negative = inward gravitational vortex lens).
     warps: array<vec4<f32>, 6>,
+    // x: 1 in 8-bit mode.
+    retro: vec4<f32>,
 }
 
 @group(0) @binding(0) var screen_texture: texture_2d<f32>;
@@ -27,6 +30,25 @@ fn grain_hash(p: vec2<f32>) -> f32 {
 
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// 4x4 ordered dither, as thresholds strictly between 0 and 1.
+fn bayer(p: vec2<f32>) -> f32 {
+    let q = vec2<u32>(p) % vec2<u32>(4u);
+    let x = q.x ^ q.y;
+    let index = ((x & 1u) << 3u) | ((q.y & 1u) << 2u) | (x & 2u) | ((q.y & 2u) >> 1u);
+    return (f32(index) + 0.5) / 16.0;
+}
+
+// The nearest of 6 reds, 7 greens and 6 blues (252 colours), lightly dithered so flat stone
+// stays flat. The levels are evenly spaced as the eye sees them, so the steps are taken in
+// (near enough) display space, not linear light.
+fn palette_8bit(color: vec3<f32>, p: vec2<f32>) -> vec3<f32> {
+    let steps = vec3<f32>(5.0, 6.0, 5.0);
+    let shown = pow(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+    let nudge = (bayer(p) - 0.5) * 0.35;
+    let level = clamp(floor(shown * steps + 0.5 + nudge), vec3<f32>(0.0), steps) / steps;
+    return pow(level, vec3<f32>(2.2));
 }
 
 @fragment
@@ -118,6 +140,10 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
     let dist = length(centered * vec2<f32>(1.18, 1.02));
     let vig_t = smoothstep(0.38, 0.96, dist) * post.params.z;
     color = mix(color, color * vec3<f32>(0.26, 0.25, 0.39), vig_t);
+
+    if post.retro.x > 0.5 {
+        return vec4<f32>(palette_8bit(color, in.position.xy), sampled_g.a);
+    }
 
     // Fine static photographic grain (no high-frequency frame strobing).
     let grain = grain_hash(in.position.xy) * post.params.y;

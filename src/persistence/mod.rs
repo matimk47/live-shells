@@ -1,6 +1,8 @@
-//! Zero-dependency XDG auto-save and resume (`$XDG_DATA_HOME/live-shells/run.save`).
+//! Zero-dependency XDG auto-save and resume (`$XDG_DATA_HOME/live-shells/run.save`), and the
+//! settings that outlive runs (`settings` beside it).
 
-use std::path::PathBuf;
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 
 /// Persistent run state saved on every clearing transition.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,41 +128,117 @@ fn list(val: &str) -> Vec<String> {
         .collect()
 }
 
-/// Resolves `$XDG_DATA_HOME/live-shells/run.save` or `~/.local/share/live-shells/run.save`.
-pub fn save_path() -> Option<PathBuf> {
+/// Resolves `$XDG_DATA_HOME/live-shells` or `~/.local/share/live-shells`.
+fn data_dir() -> Option<PathBuf> {
     if let Some(dir) = std::env::var_os("XDG_DATA_HOME").filter(|s| !s.is_empty()) {
-        return Some(PathBuf::from(dir).join("live-shells").join("run.save"));
+        return Some(PathBuf::from(dir).join("live-shells"));
     }
     let home = std::env::var_os("HOME").filter(|s| !s.is_empty())?;
     Some(
         PathBuf::from(home)
             .join(".local")
             .join("share")
-            .join("live-shells")
-            .join("run.save"),
+            .join("live-shells"),
     )
 }
 
+/// Where the run is saved.
+pub fn save_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("run.save"))
+}
+
 pub fn load() -> Option<RunSave> {
-    let path = save_path()?;
-    let text = std::fs::read_to_string(path).ok()?;
+    let text = std::fs::read_to_string(save_path()?).ok()?;
     RunSave::decode(&text)
 }
 
-/// Atomically writes `save` (temp file + rename) so a crash never truncates the file.
 pub fn save(run: &RunSave) {
-    let Some(path) = save_path() else {
-        return;
-    };
+    if let Some(path) = save_path() {
+        write_atomically(&path, &run.encode());
+    }
+}
+
+/// Atomically writes a file (temp file + rename) so a crash never truncates it.
+fn write_atomically(path: &Path, contents: &str) {
     let Some(parent) = path.parent() else {
         return;
     };
     if std::fs::create_dir_all(parent).is_err() {
         return;
     }
-    let tmp = path.with_extension("save.tmp");
-    if std::fs::write(&tmp, run.encode()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, contents).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+/// What the player has set in the video menu.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Video {
+    /// `None` is uncapped.
+    pub frame_cap: Option<NonZeroU32>,
+    pub pixel: bool,
+    pub retro: bool,
+    /// From 0.0, no screenshake, to 1.0, all of it.
+    pub shake: f32,
+}
+
+impl Default for Video {
+    fn default() -> Self {
+        Self {
+            frame_cap: None,
+            pixel: false,
+            retro: false,
+            shake: 1.0,
+        }
+    }
+}
+
+/// The settings are kept apart from the run, so that neither can spoil the other.
+fn settings_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("settings"))
+}
+
+fn encode_settings(video: &Video) -> String {
+    format!(
+        "frame_cap={}\npixel_mode={}\nretro={}\nscreenshake={}\n",
+        video.frame_cap.map_or(0, NonZeroU32::get),
+        video.pixel,
+        video.retro,
+        video.shake,
+    )
+}
+
+/// Anything missing or unreadable keeps its default.
+fn decode_settings(text: &str) -> Video {
+    let mut video = Video::default();
+    for (key, value) in text.lines().filter_map(|line| line.trim().split_once('=')) {
+        match key {
+            "frame_cap" => video.frame_cap = value.parse().ok(),
+            "pixel_mode" => video.pixel = value == "true",
+            "retro" => video.retro = value == "true",
+            "screenshake" => {
+                if let Ok(shake) = value.parse::<f32>()
+                    && shake.is_finite()
+                {
+                    video.shake = shake.clamp(0.0, 1.0);
+                }
+            }
+            _ => {}
+        }
+    }
+    video
+}
+
+pub fn load_video() -> Video {
+    settings_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .map_or_else(Video::default, |text| decode_settings(&text))
+}
+
+pub fn save_video(video: &Video) {
+    if let Some(path) = settings_path() {
+        write_atomically(&path, &encode_settings(video));
     }
 }
 
@@ -198,5 +276,36 @@ mod tests {
         assert!(!older.risky);
         assert_eq!(RunSave::decode("garbage"), None);
         assert_eq!(RunSave::decode("version=99\nseed=1\n"), None);
+    }
+
+    #[test]
+    fn video_settings_survive_a_round_trip_and_bad_text_keeps_the_defaults() {
+        for video in [
+            Video::default(),
+            Video {
+                frame_cap: NonZeroU32::new(237),
+                pixel: true,
+                retro: false,
+                shake: 0.45,
+            },
+            Video {
+                frame_cap: NonZeroU32::new(1),
+                pixel: false,
+                retro: true,
+                shake: 0.0,
+            },
+        ] {
+            assert_eq!(decode_settings(&encode_settings(&video)), video);
+        }
+        assert_eq!(decode_settings(""), Video::default());
+        assert_eq!(
+            decode_settings("frame_cap=fast\nscreenshake=NaN\nnonsense\n"),
+            Video::default()
+        );
+        // A file from before there was more than the cap.
+        assert_eq!(
+            decode_settings("frame_cap=120\n").frame_cap,
+            NonZeroU32::new(120)
+        );
     }
 }

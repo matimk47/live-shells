@@ -61,15 +61,6 @@ pub enum TransitionPhase {
     },
 }
 
-/// A shell that a reward pushed out of the clip, waiting to be taken back.
-#[derive(Debug, Clone)]
-pub struct DroppedShell {
-    pub id: String,
-    /// The slot it came out of.
-    pub slot: usize,
-    pub pos: Vec2,
-}
-
 /// Endless run metadata persisted across clearings via `persistence::RunSave`.
 #[derive(Debug, Clone)]
 pub struct RunState {
@@ -81,7 +72,6 @@ pub struct RunState {
     pub best_score: u64,
     pub best_combo: u32,
     pub archways: Vec<Archway>,
-    pub dropped_shell: Option<DroppedShell>,
     pub next_replace_slot: usize,
     /// Every shell equipped so far, so the doors can lead with others.
     pub equipped: BTreeSet<String>,
@@ -110,7 +100,6 @@ impl Default for RunState {
             best_score: 0,
             best_combo: 0,
             archways: Vec::new(),
-            dropped_shell: None,
             next_replace_slot: 0,
             equipped: BTreeSet::new(),
             is_warden: false,
@@ -138,7 +127,7 @@ pub struct Session {
     pub inlays: Vec<Inlay>,
     /// Bumped whenever the arena or its contents are replaced, so views rebuild.
     pub layout: u32,
-    /// Endless progression state (archways, depth, streaks, dropped shell).
+    /// Endless progression state (archways, depth, streaks).
     pub run: RunState,
     /// In the practice clearing or generated run (not sandbox).
     practice: bool,
@@ -234,7 +223,6 @@ impl Session {
             best_score: save.best_score.max(save.score),
             best_combo: save.best_combo,
             archways: plan.archways,
-            dropped_shell: None,
             next_replace_slot: save.next_replace,
             equipped,
             is_warden: plan.is_warden,
@@ -303,38 +291,30 @@ impl Session {
         self.run.archways = plan.archways;
         self.run.is_warden = plan.is_warden;
         self.run.room_name = plan.room.name;
-        self.run.dropped_shell = None;
         self.layout += 1;
     }
 
     /// Takes an archway's reward on the way to `next_depth`, growing the clip if that depth
     /// earns a shell. A new shell reward fills the new slot; with no new slot it replaces the
-    /// oldest, which is returned with its slot so it can be dropped.
-    fn equip_reward(
-        &mut self,
-        reward: &ArchReward,
-        next_depth: u32,
-        catalog: &Catalog,
-    ) -> Option<(String, usize)> {
+    /// oldest, which is gone for good.
+    fn equip_reward(&mut self, reward: &ArchReward, next_depth: u32, catalog: &Catalog) {
         let held = self.game.shells.len();
         self.set_clip_size(progression::clip_size(next_depth), catalog);
         let id = match reward {
             ArchReward::Shell(id) => id,
             ArchReward::Mod(id) => {
                 self.game.add_mod(catalog, id);
-                return None;
+                return;
             }
         };
         let clip = self.game.shells.len();
         if clip > held {
             self.game.load_shell(held, catalog, id);
-            return None;
+            return;
         }
         let slot = self.run.next_replace_slot % clip;
         self.run.next_replace_slot = (slot + 1) % clip;
-        let old = self.game.kits[slot].id.to_string();
         self.game.load_shell(slot, catalog, id);
-        Some((old, slot))
     }
 
     fn save_run(&self) {
@@ -418,7 +398,7 @@ impl Session {
         self.inlays = shape.inlays.clone();
         self.fill(shape, catalog);
         self.run.archways.clear();
-        self.run.dropped_shell = None;
+        self.run.is_warden = false;
         self.layout += 1;
     }
 
@@ -427,7 +407,7 @@ impl Session {
         self.game.world.clear();
         self.refill = Default::default();
         self.run.archways.clear();
-        self.run.dropped_shell = None;
+        self.run.is_warden = false;
         self.layout += 1;
     }
 
@@ -463,7 +443,7 @@ impl Session {
         let Some(arch) = self.run.archways.get(index).cloned() else {
             return;
         };
-        let old_shell = self.equip_reward(&arch.reward, arch.next_depth, catalog);
+        self.equip_reward(&arch.reward, arch.next_depth, catalog);
         self.run.streak += 1;
         self.run.best_streak = self.run.best_streak.max(self.run.streak);
         let loadout = self.loadout();
@@ -477,14 +457,6 @@ impl Session {
         );
         self.run.risky = arch.risky;
         self.apply_plan(plan, catalog);
-        // A replaced shell is left right behind the new entrance, to be taken back.
-        if let Some((id, slot)) = old_shell {
-            self.run.dropped_shell = Some(DroppedShell {
-                id,
-                slot,
-                pos: self.game.spawn() + Vec2::new(0.0, 2.0),
-            });
-        }
         self.show_chamber_banner(catalog);
         self.save_run();
     }
@@ -508,22 +480,6 @@ impl Session {
                 timer: 0.0,
             };
         }
-    }
-
-    /// Skating over a popped shell takes it back, undoing the swap.
-    fn check_dropped_shell(&mut self, catalog: &Catalog) {
-        let player = self.game.player.pos;
-        let Some(dropped) = self
-            .run
-            .dropped_shell
-            .take_if(|dropped| dropped.pos.distance(player) <= 1.25)
-        else {
-            return;
-        };
-        self.game.load_shell(dropped.slot, catalog, &dropped.id);
-        // It is the oldest again, so the next reward takes its place.
-        self.run.next_replace_slot = dropped.slot;
-        self.save_run();
     }
 
     fn refill(&mut self, dt: f32, cleared: bool, catalog: &Catalog) {
@@ -708,7 +664,6 @@ fn step(
         session.run.banner_timer = BANNER_SECS;
     }
     session.refill(dt, cleared, &content.0);
-    session.check_dropped_shell(&content.0);
     session.check_archways();
     out.write_batch(events.drain(..).map(SimEvent));
 }
@@ -770,13 +725,11 @@ mod tests {
         let heavy = ArchReward::Shell("heavy_slug".into());
         let prism = ArchReward::Shell("prism_shell".into());
 
-        let popped = session.equip_reward(&heavy, 1, &catalog);
-        assert_eq!(popped, Some((STARTING_SHELL.to_string(), 0)));
-        assert_eq!(session.game.shells.len(), 1);
+        session.equip_reward(&heavy, 1, &catalog);
+        assert_eq!(clip(&session), ["heavy_slug"]);
 
-        assert_eq!(session.equip_reward(&prism, 2, &catalog), None);
-        let ids: Vec<&str> = session.game.kits.iter().map(|k| &*k.id).collect();
-        assert_eq!(ids, ["heavy_slug", "prism_shell"]);
+        session.equip_reward(&prism, 2, &catalog);
+        assert_eq!(clip(&session), ["heavy_slug", "prism_shell"]);
     }
 
     fn offered(session: &Session) -> Vec<String> {
@@ -862,22 +815,24 @@ mod tests {
     }
 
     #[test]
-    fn taking_a_popped_shell_back_undoes_the_swap() {
+    fn a_replaced_shell_is_gone_for_good() {
         let catalog = catalog();
         let mut session = fresh(&catalog);
         session.transition_via(0, &catalog);
         session.transition_via(0, &catalog);
-        let before = clip(&session);
         // The third chamber adds no slot, so its reward pushes a shell out.
         session.transition_via(0, &catalog);
-        assert_ne!(clip(&session), before);
-        let dropped = session.run.dropped_shell.clone().expect("one popped out");
+        let after = clip(&session);
 
-        session.game.player.pos = dropped.pos;
-        session.check_dropped_shell(&catalog);
-        assert_eq!(clip(&session), before);
-        assert!(session.run.dropped_shell.is_none());
-        assert_eq!(session.run.next_replace_slot, dropped.slot);
+        // Nothing waits by the entrance to swap it back.
+        let entrance = session.game.spawn();
+        for step in 0..=20 {
+            session.game.player.pos = entrance + Vec2::new(0.0, step as f32 * 0.2);
+            session
+                .game
+                .step(&Input::default(), 1.0 / 120.0, &mut Vec::new());
+        }
+        assert_eq!(clip(&session), after);
     }
 
     #[test]

@@ -10,7 +10,31 @@
 | 5: Seamless world stitching, wardens and persistence | Done (2026-12-19); owner approved ("Continue to the next phase") |
 | 6: Pause menu, polish and verification | Done (2026-12-19); owner approved ("Yeah it feels fine") |
 
-## Now: 240 fps
+## Now: vision, video options and two fixes
+
+Asked for by the owner (2026-12-19):
+
+- **The popped shell is gone.** A shell reward that replaces one no longer drops the old one as
+  a gem to take back.
+- **One plain shell at the doors.** Curved Recall looked and read like a second Kinetic, a
+  leftover from when it was a frame mod, so doors no longer offer it. The shell itself stays.
+- **A bullet "turning into" Kinetic** had two causes found by reading the code. Skating over
+  the gem put an old Kinetic back, and while shells flew home the mark sat on one that a shot
+  would not fire. The mark is now always on the shell a shot would fire.
+- **The camera leans** halfway, and at most half a screen, towards the last foe or a Warden
+  (both Twins count as one spot), or towards the open doors once a room is clear
+  (`sim/src/framing.rs`).
+- **Video Options** is its own page of the pause menu: Pixel Mode, 8-Bit Mode, Screenshake and
+  Frame Cap. Its choices are kept between launches (`src/settings.rs`).
+- **8-Bit Mode** draws the world at 320×180 in 252 dithered colours; the HUD and menus stay
+  sharp. It and Pixel Mode switch each other off.
+- **Frame Cap** takes a typed number; left and right step through the usual ones, and empty
+  means no cap.
+- Full gate passed (**185 tests**). Checked in headless screenshots, not playtested.
+- To judge in play: how far the camera should lean, and whether the mark moving left as
+  recalled shells land reads well (an earlier report was that it jumped about).
+
+## 240 fps
 
 The owner asked for a stable 240 fps (2026-12-19). The monitor here tops out at 180 Hz.
 
@@ -93,8 +117,8 @@ Owner bug reports after the overhaul, both fixed (2026-12-19):
   falls back to the one fired before, and runs to the skater when it is the only shell in the
   clip, which a first-door pickup could leave it as. Two Tethers still share one wire.
 - **Curved Recall bent every recall:** it was a frame mod behind a door orb that looked like any
-  shell. It is now a shell (`curved_shell`, white), offered at ordinary doors, and only its own
-  recall bends. A saved run that had the mod loses it.
+  shell. It is now a shell (`curved_shell`, white) and only its own recall bends. A saved run
+  that had the mod loses it. (Doors stopped offering it later the same day.)
 
 ## Phase 6 handoff
 
@@ -336,7 +360,8 @@ Open to verify during playtest:
 - Generated rooms joined by exit doors, each with a purpose, breakable clutter and doors that
   demonstrate what they give; shield petals, three Wardens, a difficulty ramp, score and combo,
   auto-save and resume.
-- A follow camera, procedural audio, a controller-navigable pause menu and Pixel Mode.
+- A follow camera, procedural audio, a controller-navigable pause menu with video options,
+  Pixel Mode and 8-Bit Mode.
 - A practice clearing with every hazard and enemy, which refills 3 s after the foes are gone
   (now only reached by leaving the F1 room).
 - The F1 practice room: spawn anything, load any shell, fit any mod, watch each item's
@@ -356,8 +381,9 @@ FUZZ_RUNS=600 cargo test -p sim --test robustness   # ten times the usual random
 
 To stage a screenshot, add to `--demo`: `--at SECS` (when to take it, at least 2 s), `--region N`,
 `--depth N`, `--room ID`, `--overview` (the whole room from above), `--title`, `--cleared` (doors
-open), `--near exit|foe|x,y` (stand still there) and `--pixel`. `--hour 0..1` freezes the day cycle
-there, and `--size WxH` sets the window.
+open), `--near exit|foe|x,y` (stand still there), `--pixel`, `--retro` (8-Bit Mode) and
+`--menu main|video` (pause there). `--hour 0..1` freezes the day cycle there, and `--size WxH`
+sets the window. A demo ignores saved video settings, but a connected controller still reaches it.
 
 `--bench SECS` times every frame after a 4 s warm-up (or `--at`), prints the percentiles, the
 worst frames and the GPU time of each pass, and exits. To run it without a window on the desktop:
@@ -417,6 +443,8 @@ Agreed with the owner:
 - The clip starts at 1 shell, gains 1 every 2 clearings and caps at 7 (replaces the spec's
   "start with 3, cap at 4"). Difficulty starts gentler and climbs with it.
 - Curved Recall is a shell, not the spec's frame mod, and the Tether works from any slot.
+- A replaced shell is simply gone; the spec drops it behind the skater to be taken back.
+- Curved Recall is not offered at doors.
 
 Chosen with the new rooms, open to change:
 
@@ -436,8 +464,9 @@ Chosen during Phase 1, open to change:
 - Recall is not buffered, unlike fire and dash: a deferred recall would swallow a shot as soon
   as the 0.18 s lockout ended.
 - The leftmost shell in hand fires next, so every recall starts the clip over from the left.
-  A rotating order started mid-row after a recall and the mark jumped as shells landed. While
-  shells fly home the mark sits on the leftmost one; a shot taken early fires one in hand.
+  A rotating order started mid-row after a recall and the mark jumped as shells landed. The
+  mark is on the shell a shot would fire, and on the leftmost one in the air when none is in
+  hand.
 - A flying shell deflects off a body that survives and passes through one that shatters.
 - After its fourth bounce a shell brakes hard but can still strike until it drops below 5 m/s.
 - Perfect Catch: a tap from 0.17 s before to 0.05 s after arrival, or a skate pass (at least
@@ -472,6 +501,8 @@ Chosen during Phase 2, open to change:
 
 - Shooting a door's pedestal does not equip its item. The spec allows it "while passing", but a
   stray ricochet in a cleared room would then pick a door by accident.
+- Doors can still offer plain Kinetic later in a run, where it replaces the oldest shell, which
+  may be a better one.
 - Room changes use a curtain sweep, not the spec's stitched passages.
 - `SPEC.md` still describes older looks: section 3 the glossy detail, section 8 a toon shader
   and outlines.

@@ -4,6 +4,7 @@ mod audio;
 mod camera;
 mod diagnostics;
 mod entities;
+mod frame_cap;
 mod input;
 mod mesh;
 mod pedestals;
@@ -11,6 +12,7 @@ mod persistence;
 mod player;
 mod sandbox;
 mod session;
+mod settings;
 mod shading;
 mod shells;
 mod style;
@@ -69,6 +71,10 @@ struct Args {
     cleared: bool,
     /// Start in Pixel Mode.
     pixel: bool,
+    /// Start in 8-bit mode.
+    retro: bool,
+    /// Open the pause menu at this page.
+    menu: Option<ui::MenuPage>,
     /// Stand still just short of the first door or foe, or at `x,y`.
     near: Option<String>,
     /// Frame the whole room from above.
@@ -95,6 +101,14 @@ impl Args {
                 "--title" => parsed.title = true,
                 "--cleared" => parsed.cleared = true,
                 "--pixel" => parsed.pixel = true,
+                "--retro" => parsed.retro = true,
+                "--menu" => {
+                    parsed.menu = Some(match args.next().as_deref() {
+                        Some("main") => ui::MenuPage::Main,
+                        Some("video") => ui::MenuPage::Video,
+                        _ => return Err("--menu needs main or video".into()),
+                    });
+                }
                 "--overview" => parsed.overview = true,
                 "--near" => parsed.near = Some(args.next().ok_or("--near needs exit, foe or x,y")?),
                 "--size" => {
@@ -245,6 +259,14 @@ fn main() -> AppExit {
     if args.demo && args.pixel {
         app.insert_resource(PixelMode::on());
     }
+    if args.demo && args.retro {
+        app.insert_resource(PixelMode::retro());
+    }
+    if args.demo
+        && let Some(page) = args.menu
+    {
+        app.insert_resource(ui::StagedMenu(page));
+    }
     if let Some(phase) = args.hour {
         // An endless cycle never moves on from where it starts.
         let mut day = DayCycle {
@@ -290,7 +312,10 @@ fn main() -> AppExit {
         sandbox::plugin,
         diagnostics::plugin,
     ))
-    .add_plugins(pedestals::plugin);
+    .add_plugins((pedestals::plugin, frame_cap::plugin));
+    if !args.demo {
+        settings::remember(&mut app);
+    }
     if args.demo && args.near.is_none() {
         app.init_resource::<Demo>();
     }

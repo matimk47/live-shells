@@ -251,6 +251,8 @@ pub struct Film {
     pub params: Vec4,
     /// Up to 6 active screen-space warps: xy = UV centre, z = UV radius, w = signed strength.
     pub warps: [Vec4; WARPS],
+    /// x: 1 in 8-bit mode.
+    pub retro: Vec4,
 }
 
 impl FullscreenMaterial for Film {

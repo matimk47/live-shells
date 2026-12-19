@@ -1,6 +1,6 @@
-//! Exit archway gates, glowing floor threshold runners, floating reward emblems,
-//! and popped-shell ground pickups. Gates stay low and sit inside the north wall line
-//! so they read unmistakably from the tilted 54° camera.
+//! Exit archway gates, glowing floor threshold runners and floating reward emblems.
+//! Gates stay low and sit inside the north wall line so they read unmistakably from the
+//! tilted 54° camera.
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
@@ -17,16 +17,15 @@ use crate::style::Style;
 const POST_HEIGHT: f32 = 1.85;
 const LINTEL_Y: f32 = 1.98;
 const ORB_BASE_Y: f32 = 1.05;
-const DROP_BASE_Y: f32 = 0.85;
 /// Pull the gate forward inside the north wall face so the whole silhouette is visible.
 pub const INSIDE_OFFSET_Z: f32 = 0.55;
 
 #[derive(Component)]
 struct ArchView;
 
-/// A bobbing emblem: its phase and the height it bobs around.
+/// A bobbing emblem: its phase.
 #[derive(Component)]
-struct RewardOrb(f32, f32);
+struct RewardOrb(f32);
 
 #[derive(Component)]
 struct RewardHalo(f32);
@@ -37,14 +36,10 @@ struct ArchLight {
     phase: f32,
 }
 
-#[derive(Component)]
-struct DroppedView;
-
 #[derive(Default)]
 struct ArchState {
     layout: Option<u32>,
     open: bool,
-    had_drop: bool,
 }
 
 pub fn plugin(app: &mut App) {
@@ -107,13 +102,9 @@ fn rebuild(
     mut editions: ResMut<Assets<EditionMat>>,
     mut fx_mats: ResMut<Assets<FxMat>>,
     old_arch: Query<Entity, With<ArchView>>,
-    old_drop: Query<Entity, With<DroppedView>>,
     mut state: Local<ArchState>,
 ) {
     let open = session.game.world.cleared && !session.run.archways.is_empty();
-    let has_drop = session.run.dropped_shell.is_some();
-
-    // Another clearing can drop another shell without there ever being none.
     let moved = state.layout != Some(session.layout);
     if moved || state.open != open {
         for entity in &old_arch {
@@ -245,7 +236,7 @@ fn rebuild(
                 phase * 0.4,
             ));
             commands.entity(root).with_child((
-                RewardOrb(phase, ORB_BASE_Y),
+                RewardOrb(phase),
                 Mesh3d(orb_mesh.clone()),
                 MeshMaterial3d(orb_mat),
                 Transform::from_xyz(0.0, ORB_BASE_Y, 1.05),
@@ -296,37 +287,6 @@ fn rebuild(
             }
         }
     }
-
-    if moved || state.had_drop != has_drop {
-        for entity in &old_drop {
-            commands.entity(entity).despawn();
-        }
-        state.had_drop = has_drop;
-        if let Some(dropped) = &session.run.dropped_shell {
-            let pos = dropped.pos;
-            let col = content
-                .0
-                .shell_def(&dropped.id)
-                .and_then(|d| d.color.as_deref())
-                .and_then(sim::content::parse_hex)
-                .map(hex_to_color)
-                .unwrap_or(style.shell_color);
-            let mat = surfaces.add(StandardMaterial {
-                base_color: col,
-                emissive: LinearRgba::from(col) * 1.4,
-                perceptual_roughness: 0.25,
-                metallic: 0.35,
-                ..default()
-            });
-            commands.spawn((
-                DroppedView,
-                RewardOrb(0.4, DROP_BASE_Y),
-                Mesh3d(meshes.add(Sphere::new(0.42).mesh().ico(0).unwrap())),
-                MeshMaterial3d(mat),
-                Transform::from_xyz(pos.x, DROP_BASE_Y, pos.y),
-            ));
-        }
-    }
 }
 
 fn animate(
@@ -339,7 +299,7 @@ fn animate(
     let t = time.elapsed_secs();
     let lamp = day_cycle.lantern_factor(0.05);
     for (orb, mut at) in &mut orbs {
-        at.translation.y = orb.1 + (t * 2.3 + orb.0).sin() * 0.14;
+        at.translation.y = ORB_BASE_Y + (t * 2.3 + orb.0).sin() * 0.14;
         at.rotation = Quat::from_rotation_y(t * 1.65 + orb.0) * Quat::from_rotation_x(0.35);
     }
     for (halo, mut at) in &mut halos {

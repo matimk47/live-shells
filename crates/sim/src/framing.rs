@@ -1,6 +1,32 @@
-//! Camera fit for a camera pitched down by `pitch` radians and looking towards world -Z.
+//! Camera fit for a camera pitched down by `pitch` radians and looking towards world -Z, and
+//! what that camera should lean towards.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
+
+use crate::world::World;
+
+/// What the player needs to see and may not: every miniboss still standing, else the last foe,
+/// else the open doors. Several points count as the spot between them.
+pub fn interest(world: &World, boss_room: bool, exits: &[Vec2]) -> Option<Vec2> {
+    let middle = |points: &[Vec2]| {
+        (!points.is_empty()).then(|| points.iter().sum::<Vec2>() / points.len() as f32)
+    };
+    let foes: Vec<Vec2> = world
+        .bodies()
+        .filter(|b| b.foe && b.alive())
+        .map(|b| b.pos)
+        .collect();
+    if !foes.is_empty() {
+        return middle(&foes).filter(|_| boss_room || foes.len() == 1);
+    }
+    middle(exits).filter(|_| world.cleared)
+}
+
+/// How far to move the view off the skater at `from` to show `target`: half way there, so that
+/// both sit equally far from the centre, but never further than `reach` along either axis.
+pub fn lean_towards(from: Vec2, target: Vec2, reach: Vec2) -> Vec2 {
+    ((target - from) * 0.5).clamp(-reach, reach)
+}
 
 /// How far the look-at point must sit towards the viewer (+Z) for an area to appear centred
 /// vertically. A tilted camera sees further beyond its look-at point than in front of it.
@@ -50,6 +76,52 @@ mod tests {
         assert!(
             needed <= camera::DISTANCE && needed > camera::DISTANCE - 0.3,
             "{needed}"
+        );
+    }
+
+    fn foe(world: &mut World, at: Vec2) -> u32 {
+        #[derive(Debug)]
+        struct Still;
+        impl crate::entity::Behavior for Still {}
+        let mut body = crate::entity::Body::new("foe", at, 0.8);
+        body.foe = true;
+        world.spawn(body, Box::new(Still))
+    }
+
+    #[test]
+    fn the_view_seeks_the_last_foe_a_boss_or_the_open_doors() {
+        let exits = [Vec2::new(-10.0, -20.0), Vec2::new(10.0, -20.0)];
+        let between_exits = Vec2::new(0.0, -20.0);
+        let mut world = World::default();
+        assert_eq!(interest(&world, false, &exits), None, "doors still shut");
+
+        foe(&mut world, Vec2::new(4.0, 0.0));
+        let second = foe(&mut world, Vec2::new(8.0, 2.0));
+        assert_eq!(interest(&world, false, &exits), None, "a fight, not a hunt");
+        assert_eq!(interest(&world, true, &exits), Some(Vec2::new(6.0, 1.0)));
+
+        for e in &mut world.entities {
+            e.body.dead |= e.body.uid == second;
+        }
+        assert_eq!(interest(&world, false, &exits), Some(Vec2::new(4.0, 0.0)));
+
+        world.clear();
+        world.cleared = true;
+        assert_eq!(interest(&world, false, &exits), Some(between_exits));
+        assert_eq!(interest(&world, true, &exits), Some(between_exits));
+        assert_eq!(interest(&world, false, &[]), None);
+    }
+
+    #[test]
+    fn a_lean_splits_the_distance_without_losing_the_skater() {
+        let reach = Vec2::new(7.0, 5.0);
+        assert_eq!(
+            lean_towards(Vec2::ONE, Vec2::new(5.0, -3.0), reach),
+            Vec2::new(2.0, -2.0)
+        );
+        assert_eq!(
+            lean_towards(Vec2::ZERO, Vec2::new(100.0, -100.0), reach),
+            Vec2::new(7.0, -5.0)
         );
     }
 
