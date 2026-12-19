@@ -1,6 +1,7 @@
 //! Custom shaders: PBR ground plane (`ground.wesl`), carved ashlar stone (`stone.wesl`),
 //! the mist in the drop (`clouds.wesl`), Balatro-style optical edition shader (`edition.wesl`),
-//! domain-warped animated VFX runes (`fx.wesl`), and screen-space warp post-processing (`post.wesl`).
+//! domain-warped animated VFX runes (`fx.wesl`), screen-space warp post-processing (`post.wesl`),
+//! and the flat colour of the door stages, drawn over the world (`on_top.wesl`).
 
 use bevy::asset::embedded_asset;
 use bevy::core_pipeline::Core3dSystems;
@@ -379,7 +380,34 @@ pub fn make_fx_mat(
     }
 }
 
+/// Flat colour drawn in front of the whole world, for the stages over the doors.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct OnTopMat {
+    #[uniform(0)]
+    pub color: LinearRgba,
+}
+
+impl Material for OnTopMat {
+    fn vertex_shader() -> ShaderRef {
+        "embedded://live_shells/shading/on_top.wesl".into()
+    }
+
+    fn fragment_shader() -> ShaderRef {
+        "embedded://live_shells/shading/on_top.wesl".into()
+    }
+
+    // Neither pass would use the shader's own depth.
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
+}
+
 pub fn plugin(app: &mut App) {
+    embedded_asset!(app, "on_top.wesl");
     embedded_asset!(app, "ground.wesl");
     embedded_asset!(app, "stone.wesl");
     embedded_asset!(app, "post.wesl");
@@ -393,6 +421,7 @@ pub fn plugin(app: &mut App) {
         MaterialPlugin::<StoneMat>::default(),
         MaterialPlugin::<CloudMat>::default(),
         MaterialPlugin::<EditionMat>::default(),
+        MaterialPlugin::<OnTopMat>::default(),
         MaterialPlugin::<FxMat>::default(),
         MaterialPlugin::<PatchMat>::default(),
         MaterialPlugin::<LaserMat>::default(),

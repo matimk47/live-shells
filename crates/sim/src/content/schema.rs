@@ -133,7 +133,6 @@ pub struct Pools {
     pub enemies: Vec<Weighted>,
     pub wardens: Vec<Weighted>,
     pub shells: Vec<Weighted>,
-    pub mods: Vec<Weighted>,
 }
 
 /// What a room is for, which decides when the generator uses it.

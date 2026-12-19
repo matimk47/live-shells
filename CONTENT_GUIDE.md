@@ -80,14 +80,13 @@ All colors must be `#RRGGBB`. `player`, `shell`, `recall`, `telegraph`, `foliage
         enemies: [(id: "bell_drone", weight: 1.0)],
         wardens: [(id: "prism_weaver", weight: 1.0)],
         shells: [(id: "kinetic_standard", weight: 1.0)],
-        mods: [(id: "wide_catch", weight: 1.0)],
     ),
 )
 ```
 
 *Room note:* `pools.shapes` lists the rooms this region uses. A run opens on its first `Threshold` room and then shuffles its `Chamber` rooms (heavier ones tend to come sooner), so give it several (the tests ask the shipped regions for four). `pools.stamps` only sets how often a setpiece is chosen where a plot offers it; unlisted ones weigh 1.
 
-*Door note:* A room's doors draw from `shells` (or `mods` after a Warden) without repeating. Shells never equipped in the run come first, then ones not in the clip; `weight` decides within each group.
+*Door note:* A room's doors draw from `shells` without repeating. Shells never equipped in the run come first, then ones not in the clip; `weight` decides within each group.
 
 *Music note:* Regions automatically alternate between the built-in ambient piano soundtracks (`SunkenCourtyard` on even indices, `AmberDusk` on odd indices) and retune procedural DSP cues to `scale`.
 
@@ -203,6 +202,8 @@ Registered shell `behavior_id`s and exact params:
 ---
 
 ## 5. Mods (`assets/content/mods/*.ron`)
+
+No door offers a mod; fit one in the practice room (F1).
 
 ```ron
 (

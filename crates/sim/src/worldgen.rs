@@ -22,13 +22,6 @@ const SQUAD_GAP: f32 = 1.6;
 /// How many clearings between Sanctum Warden encounters.
 pub const WARDEN_INTERVAL: u32 = 5;
 
-/// What an exit archway's pedestal offers when the clearing is complete.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ArchReward {
-    Shell(String),
-    Mod(String),
-}
-
 /// What the run has already had, so the exits can offer something else.
 #[derive(Debug, Clone, Default)]
 pub struct Loadout {
@@ -36,8 +29,6 @@ pub struct Loadout {
     pub equipped: BTreeSet<String>,
     /// The shells in the clip now.
     pub held: BTreeSet<String>,
-    /// The frame mods fitted now.
-    pub mods: BTreeSet<String>,
 }
 
 impl Loadout {
@@ -55,7 +46,8 @@ impl Loadout {
 #[derive(Debug, Clone)]
 pub struct Archway {
     pub pos: Vec2,
-    pub reward: ArchReward,
+    /// The shell its pedestal offers.
+    pub shell: String,
     pub risky: bool,
     pub next_region: usize,
     pub next_depth: u32,
@@ -521,27 +513,15 @@ pub fn generate_in(
         region_idx
     };
     let doors = room.exits.len();
-    let rewards: Vec<ArchReward> = if warden.is_some() && !region.pools.mods.is_empty() {
-        rng.draw(&region.pools.mods, doors, |id| {
-            u8::from(loadout.mods.contains(id))
-        })
-        .into_iter()
-        .map(ArchReward::Mod)
-        .collect()
-    } else {
-        rng.draw(&region.pools.shells, doors, |id| loadout.shell_rank(id))
-            .into_iter()
-            .map(ArchReward::Shell)
-            .collect()
-    };
+    let shells = rng.draw(&region.pools.shells, doors, |id| loadout.shell_rank(id));
     let archways = room
         .exits
         .iter()
-        .zip(rewards)
+        .zip(shells)
         .enumerate()
-        .map(|(i, (&exit, reward))| Archway {
+        .map(|(i, (&exit, shell))| Archway {
             pos: Vec2::from(exit),
-            reward,
+            shell,
             risky: i == doors - 1 && doors >= 2,
             next_region,
             next_depth,

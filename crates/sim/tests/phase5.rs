@@ -8,7 +8,7 @@ use sim::content::Tag;
 use sim::entity::{Cause, Damage, Outcome, Tags};
 use sim::game::{Event, Game, Input, STEP_HZ};
 use sim::registry::Catalog;
-use sim::worldgen::{self, ArchReward, ENTRANCE_CLEARANCE, Loadout, WARDEN_INTERVAL};
+use sim::worldgen::{self, ENTRANCE_CLEARANCE, Loadout, WARDEN_INTERVAL};
 
 const DT: f32 = 1.0 / STEP_HZ as f32;
 
@@ -67,12 +67,7 @@ fn worldgen_is_deterministic_safe_and_schedules_wardens() {
                 assert!(a.archways.iter().any(|x| x.risky));
             }
             if a.is_warden {
-                assert!(
-                    a.archways
-                        .iter()
-                        .all(|x| matches!(x.reward, ArchReward::Mod(_))
-                            && x.next_region == (region + 1) % 3)
-                );
+                assert!(a.archways.iter().all(|x| x.next_region == (region + 1) % 3));
             }
         }
     }
@@ -886,26 +881,18 @@ fn clearings_start_gentle_and_fill_out_as_the_clip_grows() {
 fn doors_never_repeat_and_offer_what_has_not_been_tried_first() {
     let cat = catalog();
     let shells: Vec<String> = cat.content.shells.iter().map(|d| d.id.clone()).collect();
-    let mods: Vec<String> = cat.content.mods.iter().map(|d| d.id.clone()).collect();
     // Every history from nothing tried to everything tried, with up to everything in hand.
     for tried in 0..=shells.len() {
         for held in 0..=tried {
             let loadout = Loadout {
                 equipped: shells[..tried].iter().cloned().collect(),
                 held: shells[..held].iter().cloned().collect(),
-                mods: mods[..2].iter().cloned().collect(),
             };
             for seed in 0..12 {
-                // Depth 5 is a Warden, whose doors offer mods.
+                // Depth 5 is a Warden, whose doors follow the same rules.
                 for depth in [0, 3, WARDEN_INTERVAL] {
                     let plan = worldgen::generate(&cat, seed, 0, depth, false, &loadout);
-                    let ids: Vec<&String> = plan
-                        .archways
-                        .iter()
-                        .map(|a| match &a.reward {
-                            ArchReward::Shell(id) | ArchReward::Mod(id) => id,
-                        })
-                        .collect();
+                    let ids: Vec<&String> = plan.archways.iter().map(|a| &a.shell).collect();
                     let doors = ids.len();
                     assert!(doors >= 2);
                     for (i, id) in ids.iter().enumerate() {
@@ -914,11 +901,6 @@ fn doors_never_repeat_and_offer_what_has_not_been_tried_first() {
                     let among = |set: &std::collections::BTreeSet<String>| {
                         ids.iter().filter(|&&id| set.contains(id)).count()
                     };
-                    if plan.is_warden {
-                        let unfitted = mods.len() - loadout.mods.len();
-                        assert_eq!(doors - among(&loadout.mods), doors.min(unfitted));
-                        continue;
-                    }
                     let untried = shells.len() - tried;
                     assert_eq!(doors - among(&loadout.equipped), doors.min(untried));
                     let not_held = shells.len() - held;

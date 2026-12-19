@@ -104,9 +104,6 @@ fn dummy_fourth_region_loads_and_runs_without_code_changes() {
             (id: "kinetic_standard", weight: 1.0),
             (id: "prism_shell", weight: 1.0),
         ],
-        mods: [
-            (id: "wide_catch", weight: 1.0),
-        ],
     ),
 )"##;
     fs::write(tmp.join("regions/04_alabaster_citadel.ron"), fourth).unwrap();

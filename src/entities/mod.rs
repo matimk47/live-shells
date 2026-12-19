@@ -1104,8 +1104,8 @@ fn flyers(
 }
 
 /// Draws one marking. `place` maps a floor point and height into the world.
-pub fn draw_mark(
-    gizmos: &mut Gizmos,
+pub fn draw_mark<G: GizmoConfigGroup>(
+    gizmos: &mut Gizmos<G>,
     mark: Mark,
     style: &Style,
     scale: f32,

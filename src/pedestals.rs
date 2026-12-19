@@ -4,19 +4,17 @@
 use std::collections::VecDeque;
 use std::f32::consts::FRAC_PI_2;
 
-use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use sim::content::Tag;
 use sim::game::Event;
 use sim::pedestal::{Pedestal, STAGE_HALF};
 use sim::shell::{Shell, ShellState};
-use sim::worldgen::ArchReward;
 
 use crate::GameContent;
 use crate::archways::{INSIDE_OFFSET_Z, reward_color, theme_color};
 use crate::entities::draw_mark;
 use crate::session::Session;
-use crate::shading::Surface;
+use crate::shading::OnTopMat;
 use crate::style::Style;
 
 /// Stage metres to room metres, so that a stage is about as wide as its gate.
@@ -42,7 +40,7 @@ struct Stage {
     centre: Vec3,
     color: Color,
     rim: Color,
-    shell: Handle<Surface>,
+    shell: Handle<OnTopMat>,
     tails: Vec<VecDeque<Vec2>>,
     flashes: Vec<Flash>,
 }
@@ -63,12 +61,16 @@ struct Kit {
     stone: Handle<Mesh>,
     post: Handle<Mesh>,
     cloak: Handle<Mesh>,
-    ivory: Handle<Surface>,
-    slate: Handle<Surface>,
-    target: Handle<Surface>,
-    rock: Handle<Surface>,
-    hot: Handle<Surface>,
+    ivory: Handle<OnTopMat>,
+    slate: Handle<OnTopMat>,
+    target: Handle<OnTopMat>,
+    rock: Handle<OnTopMat>,
+    hot: Handle<OnTopMat>,
 }
+
+/// The lines of the stages, which like the rest of them show over pillars and walls.
+#[derive(Default, Reflect, GizmoConfigGroup)]
+struct StageLines;
 
 /// The fixed scenery of a stage.
 #[derive(Component)]
@@ -80,15 +82,28 @@ struct Piece;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Stages>()
-        .add_systems(Update, (arrange, draw).chain())
+        .insert_gizmo_config(
+            StageLines,
+            GizmoConfig {
+                depth_bias: -1.0,
+                ..default()
+            },
+        )
+        .add_systems(Update, (match_line_width, arrange, draw).chain())
         .add_systems(FixedUpdate, step);
 }
 
-fn flat(color: Color) -> StandardMaterial {
-    StandardMaterial {
-        base_color: color,
-        unlit: true,
-        ..default()
+/// Keeps the stages' lines as wide as the rest, which 8-bit mode thins.
+fn match_line_width(mut store: ResMut<GizmoConfigStore>) {
+    let width = store.config::<DefaultGizmoConfigGroup>().0.line.width;
+    if store.config::<StageLines>().0.line.width != width {
+        store.config_mut::<StageLines>().0.line.width = width;
+    }
+}
+
+fn flat(color: Color) -> OnTopMat {
+    OnTopMat {
+        color: color.to_linear(),
     }
 }
 
@@ -101,7 +116,7 @@ fn arrange(
     style: Res<Style>,
     mut stages: ResMut<Stages>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut surfaces: ResMut<Assets<Surface>>,
+    mut surfaces: ResMut<Assets<OnTopMat>>,
     backdrops: Query<Entity, With<Backdrop>>,
     mut built: Local<Option<(u32, bool)>>,
 ) {
@@ -132,27 +147,23 @@ fn arrange(
     let backing = surfaces.add(flat(Color::srgb_u8(0x1C, 0x1F, 0x36)));
     for arch in &session.run.archways {
         let catalog = &content.0;
-        let pedestal = match &arch.reward {
-            ArchReward::Shell(id) => Pedestal::shell(catalog, id),
-            ArchReward::Mod(id) => Pedestal::modifier(catalog, id),
+        let Some(pedestal) = Pedestal::shell(catalog, &arch.shell) else {
+            continue;
         };
-        let Some(pedestal) = pedestal else { continue };
         let centre = Vec3::new(arch.pos.x, HEIGHT, arch.pos.y + INSIDE_OFFSET_Z - NORTH);
-        let color = reward_color(&content, &arch.reward, style.shell_color);
+        let color = reward_color(&content, &arch.shell, style.shell_color);
         let rim = theme_color(arch.risky);
         commands.spawn((
             Backdrop,
             Mesh3d(disc.clone()),
             MeshMaterial3d(backing.clone()),
             Transform::from_translation(centre - Vec3::Y * 0.08),
-            NotShadowCaster,
         ));
         commands.spawn((
             Backdrop,
             Mesh3d(rim_mesh.clone()),
             MeshMaterial3d(surfaces.add(flat(rim))),
             Transform::from_translation(centre),
-            NotShadowCaster,
         ));
         stages.0.push(Stage {
             tails: vec![VecDeque::new(); pedestal.game().shells.len()],
@@ -218,11 +229,11 @@ fn draw(
     stages: Res<Stages>,
     style: Res<Style>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut surfaces: ResMut<Assets<Surface>>,
+    mut surfaces: ResMut<Assets<OnTopMat>>,
     mut pieces: Query<
         (
             &mut Mesh3d,
-            &mut MeshMaterial3d<Surface>,
+            &mut MeshMaterial3d<OnTopMat>,
             &mut Transform,
             &mut Visibility,
         ),
@@ -230,7 +241,7 @@ fn draw(
     >,
     mut pool: Local<Vec<Entity>>,
     mut kit: Local<Option<Kit>>,
-    mut gizmos: Gizmos,
+    mut gizmos: Gizmos<StageLines>,
 ) {
     let kit = kit.get_or_insert_with(|| Kit {
         ball: meshes.add(Sphere::new(1.0).mesh().ico(2).unwrap()),
@@ -245,10 +256,10 @@ fn draw(
     });
 
     let lie = Quat::from_rotation_x(FRAC_PI_2);
-    let mut wanted: Vec<(Handle<Mesh>, Handle<Surface>, Transform)> = Vec::new();
+    let mut wanted: Vec<(Handle<Mesh>, Handle<OnTopMat>, Transform)> = Vec::new();
     for stage in &stages.0 {
         let game = stage.pedestal.game();
-        let mut piece = |mesh: &Handle<Mesh>, material: &Handle<Surface>, at: Vec3, size: Vec3| {
+        let mut piece = |mesh: &Handle<Mesh>, material: &Handle<OnTopMat>, at: Vec3, size: Vec3| {
             wanted.push((
                 mesh.clone(),
                 material.clone(),
@@ -402,7 +413,6 @@ fn draw(
                     MeshMaterial3d(material),
                     transform,
                     Visibility::default(),
-                    NotShadowCaster,
                 ))
                 .id(),
         );

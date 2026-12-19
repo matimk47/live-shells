@@ -242,12 +242,6 @@ fn regions(problems: &mut Problems, content: &Content) {
             &|id| c.shells.iter().any(|d| d.id == id),
             true,
         );
-        pool(
-            "mods",
-            &pools.mods,
-            &|id| c.mods.iter().any(|d| d.id == id),
-            false,
-        );
     }
 }
 

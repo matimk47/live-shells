@@ -10,14 +10,26 @@
 | 5: Seamless world stitching, wardens and persistence | Done (2026-12-19); owner approved ("Continue to the next phase") |
 | 6: Pause menu, polish and verification | Done (2026-12-19); owner approved ("Yeah it feels fine") |
 
-## Now: vision, video options and two fixes
+## Now: upgrades off the doors, demos in front
+
+Asked for by the owner (2026-12-19), after the pass below fixed the wrong door entry:
+
+- **Doors no longer offer frame mods.** The "duplicated Kinetic" was the rainbow orb after a
+  Warden: a frame mod, demonstrated on plain shells, and at the first Warden the clip grew on
+  the same step, so what arrived was a Kinetic. Warden doors now offer shells like any other.
+- **Curved Recall is back at the doors.** Removing it was the wrong reading of the request.
+- **Door demos draw over everything** (`shading/on_top.wesl`): the column behind each gate
+  covered part of them.
+- Full gate passed (**186 tests**). Compared headless screenshots of six rooms before and
+  after; not playtested.
+
+## Vision, video options and two fixes
 
 Asked for by the owner (2026-12-19):
 
 - **The popped shell is gone.** A shell reward that replaces one no longer drops the old one as
   a gem to take back.
-- **One plain shell at the doors.** Curved Recall looked and read like a second Kinetic, a
-  leftover from when it was a frame mod, so doors no longer offer it. The shell itself stays.
+- **One plain shell at the doors.** Curved Recall was taken off them by mistake (see above).
 - **A bullet "turning into" Kinetic** had two causes found by reading the code. Skating over
   the gem put an old Kinetic back, and while shells flew home the mark sat on one that a shot
   would not fire. The mark is now always on the shell a shot would fire.
@@ -118,7 +130,7 @@ Owner bug reports after the overhaul, both fixed (2026-12-19):
   clip, which a first-door pickup could leave it as. Two Tethers still share one wire.
 - **Curved Recall bent every recall:** it was a frame mod behind a door orb that looked like any
   shell. It is now a shell (`curved_shell`, white) and only its own recall bends. A saved run
-  that had the mod loses it. (Doors stopped offering it later the same day.)
+  that had the mod loses it.
 
 ## Phase 6 handoff
 
@@ -355,7 +367,7 @@ Open to verify during playtest:
 - Swept collision against outlines (concave too), angled walls, pillars and bodies.
 - Tags and verbs: every hazard and enemy is a body that reacts only to its tags, so any shell
   works on any of them.
-- Seven shells, three frame mods, six hazards and four enemies, all defined in `.ron` files and
+- Seven shells, three frame mods (practice room only), six hazards and four enemies, all defined in `.ron` files and
   checked on startup. A new file that reuses a behaviour needs no code.
 - Generated rooms joined by exit doors, each with a purpose, breakable clutter and doors that
   demonstrate what they give; shield petals, three Wardens, a difficulty ramp, score and combo,
@@ -444,7 +456,8 @@ Agreed with the owner:
   "start with 3, cap at 4"). Difficulty starts gentler and climbs with it.
 - Curved Recall is a shell, not the spec's frame mod, and the Tether works from any slot.
 - A replaced shell is simply gone; the spec drops it behind the skater to be taken back.
-- Curved Recall is not offered at doors.
+- Doors offer only shells, after a Warden too; the spec has Wardens offer a frame mod. The
+  three mods are still in the content and the practice room, but a run cannot get one.
 
 Chosen with the new rooms, open to change:
 

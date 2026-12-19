@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use sim::content::{Inlay, ShapeDefinition};
 use sim::game::{Event, Game, Input, STEP_HZ};
 use sim::registry::Catalog;
-use sim::worldgen::{self, ArchReward, Archway, ClearingPlan, Loadout};
+use sim::worldgen::{self, Archway, ClearingPlan, Loadout};
 use sim::{practice, progression, script};
 
 use crate::GameContent;
@@ -174,7 +174,6 @@ impl Session {
         Loadout {
             equipped: self.run.equipped.clone(),
             held,
-            mods: self.game.mods.iter().map(|k| k.id.to_string()).collect(),
         }
     }
 
@@ -192,7 +191,6 @@ impl Session {
         let loadout = Loadout {
             equipped: equipped.clone(),
             held: held.iter().map(|&id| id.to_string()).collect(),
-            mods: save.mods.iter().cloned().collect(),
         };
         let plan = worldgen::generate(catalog, save.seed, region, save.depth, save.risky, &loadout);
         let mut game = Game::from_shape(&plan.room);
@@ -297,16 +295,9 @@ impl Session {
     /// Takes an archway's reward on the way to `next_depth`, growing the clip if that depth
     /// earns a shell. A new shell reward fills the new slot; with no new slot it replaces the
     /// oldest, which is gone for good.
-    fn equip_reward(&mut self, reward: &ArchReward, next_depth: u32, catalog: &Catalog) {
+    fn equip_reward(&mut self, id: &str, next_depth: u32, catalog: &Catalog) {
         let held = self.game.shells.len();
         self.set_clip_size(progression::clip_size(next_depth), catalog);
-        let id = match reward {
-            ArchReward::Shell(id) => id,
-            ArchReward::Mod(id) => {
-                self.game.add_mod(catalog, id);
-                return;
-            }
-        };
         let clip = self.game.shells.len();
         if clip > held {
             self.game.load_shell(held, catalog, id);
@@ -443,7 +434,7 @@ impl Session {
         let Some(arch) = self.run.archways.get(index).cloned() else {
             return;
         };
-        self.equip_reward(&arch.reward, arch.next_depth, catalog);
+        self.equip_reward(&arch.shell, arch.next_depth, catalog);
         self.run.streak += 1;
         self.run.best_streak = self.run.best_streak.max(self.run.streak);
         let loadout = self.loadout();
@@ -722,13 +713,10 @@ mod tests {
     fn a_shell_reward_fills_a_new_slot_and_otherwise_replaces_the_oldest() {
         let catalog = catalog();
         let mut session = fresh(&catalog);
-        let heavy = ArchReward::Shell("heavy_slug".into());
-        let prism = ArchReward::Shell("prism_shell".into());
-
-        session.equip_reward(&heavy, 1, &catalog);
+        session.equip_reward("heavy_slug", 1, &catalog);
         assert_eq!(clip(&session), ["heavy_slug"]);
 
-        session.equip_reward(&prism, 2, &catalog);
+        session.equip_reward("prism_shell", 2, &catalog);
         assert_eq!(clip(&session), ["heavy_slug", "prism_shell"]);
     }
 
@@ -737,11 +725,22 @@ mod tests {
             .run
             .archways
             .iter()
-            .filter_map(|a| match &a.reward {
-                ArchReward::Shell(id) => Some(id.clone()),
-                ArchReward::Mod(_) => None,
-            })
+            .map(|a| a.shell.clone())
             .collect()
+    }
+
+    #[test]
+    fn the_door_out_of_a_warden_gives_the_shell_it_shows() {
+        let catalog = catalog();
+        let mut session = fresh(&catalog);
+        while !session.run.is_warden {
+            session.transition_via(0, &catalog);
+        }
+        let shown = session.run.archways[0].shell.clone();
+        assert_ne!(shown, STARTING_SHELL);
+        // The clip grows on this very step, so the new slot is the one to fill.
+        session.transition_via(0, &catalog);
+        assert_eq!(clip(&session).last(), Some(&shown));
     }
 
     #[test]
@@ -749,7 +748,7 @@ mod tests {
         let catalog = catalog();
         let shells = catalog.content.shells.len();
         let mut session = fresh(&catalog);
-        // The chambers before the first Warden, whose doors all offer shells.
+        // The chambers before the first Warden.
         for _ in 0..4 {
             let doors = offered(&session);
             let unique: BTreeSet<&String> = doors.iter().collect();

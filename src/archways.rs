@@ -4,7 +4,6 @@
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use sim::worldgen::ArchReward;
 
 use crate::GameContent;
 use crate::session::Session;
@@ -50,20 +49,13 @@ fn hex_to_color(rgb: [u8; 3]) -> Color {
     Color::srgb_u8(rgb[0], rgb[1], rgb[2])
 }
 
-pub fn reward_color(content: &GameContent, reward: &ArchReward, fallback: Color) -> Color {
-    let hex = match reward {
-        ArchReward::Shell(id) => content
-            .0
-            .shell_def(id)
-            .and_then(|d| d.color.as_deref())
-            .and_then(sim::content::parse_hex),
-        ArchReward::Mod(id) => content
-            .0
-            .mod_def(id)
-            .and_then(|d| d.color.as_deref())
-            .and_then(sim::content::parse_hex),
-    };
-    hex.map(hex_to_color).unwrap_or(fallback)
+pub fn reward_color(content: &GameContent, shell: &str, fallback: Color) -> Color {
+    content
+        .0
+        .shell_def(shell)
+        .and_then(|d| d.color.as_deref())
+        .and_then(sim::content::parse_hex)
+        .map_or(fallback, hex_to_color)
 }
 
 /// Turquoise for a chill way on, amber for a risky one.
@@ -75,19 +67,16 @@ pub fn theme_color(risky: bool) -> Color {
     }
 }
 
-fn reward_edition(content: &GameContent, reward: &ArchReward) -> EditionKind {
-    match reward {
-        ArchReward::Mod(_) => EditionKind::Polychrome,
-        ArchReward::Shell(id) => match content
-            .0
-            .shell_def(id)
-            .map_or("", |d| d.behavior_id.as_str())
-        {
-            "prism" | "arc" => EditionKind::Polychrome,
-            "tether" => EditionKind::Holographic,
-            "vortex" => EditionKind::Negative,
-            _ => EditionKind::Foil,
-        },
+fn reward_edition(content: &GameContent, shell: &str) -> EditionKind {
+    match content
+        .0
+        .shell_def(shell)
+        .map_or("", |d| d.behavior_id.as_str())
+    {
+        "prism" | "arc" => EditionKind::Polychrome,
+        "tether" => EditionKind::Holographic,
+        "vortex" => EditionKind::Negative,
+        _ => EditionKind::Foil,
     }
 }
 
@@ -218,8 +207,8 @@ fn rebuild(
             }
 
             // Orb uses matching Balatro edition shader: dimmed preview while locked, blazing when open.
-            let orb_col = reward_color(&content, &arch.reward, style.shell_color);
-            let orb_kind = reward_edition(&content, &arch.reward);
+            let orb_col = reward_color(&content, &arch.shell, style.shell_color);
+            let orb_kind = reward_edition(&content, &arch.shell);
             let orb_intensity = if open { 1.45 } else { 0.45 };
             let orb_emissive = if open { 1.65 } else { 0.25 };
             let orb_mat = editions.add(make_edition_mat(
