@@ -1,4 +1,4 @@
-//! The six shells.
+//! The seven shells.
 
 use glam::Vec2;
 
@@ -62,7 +62,7 @@ impl Hooks for Heavy {
     }
 }
 
-/// A wire runs to the shell fired after this one. Recalling either end sweeps it.
+/// A wire runs to another shell. Recalling either end sweeps it.
 #[derive(Debug)]
 pub struct Tether {
     beam_damage: f32,
@@ -71,16 +71,40 @@ pub struct Tether {
     cut: Vec<u32>,
 }
 
-/// The shell fired soonest after the one that is `age` old, if both are out.
-fn partner(shell: &Shell, peers: &[Peer]) -> Option<Peer> {
+/// The other end of a wire.
+struct End {
+    pos: Vec2,
+    recalling: bool,
+}
+
+/// Where the wire from `shell` ends: at the next shell fired after it, failing that at the
+/// one fired just before, so the slot it sits in does not matter. With no other shell in the
+/// clip it runs back to the skater.
+fn far_end(shell: &Shell, peers: &[Peer], skater: Vec2) -> Option<End> {
     if !shell.is_out() {
         return None;
     }
-    peers
-        .iter()
-        .filter(|p| p.age < shell.age && p.is_out())
-        .max_by(|a, b| a.age.total_cmp(&b.age))
-        .copied()
+    if peers.len() == 1 {
+        return Some(End {
+            pos: skater,
+            recalling: false,
+        });
+    }
+    let out = peers.iter().filter(|p| p.is_out());
+    let after = out
+        .clone()
+        .filter(|p| p.age < shell.age)
+        .max_by(|a, b| a.age.total_cmp(&b.age));
+    let before = || {
+        out.filter(|p| p.age > shell.age)
+            .min_by(|a, b| a.age.total_cmp(&b.age))
+            // A wired shell's own wire already runs here.
+            .filter(|p| !p.wired)
+    };
+    after.or_else(before).map(|p| End {
+        pos: p.pos,
+        recalling: p.state == ShellState::Recalling,
+    })
 }
 
 impl Tether {
@@ -103,15 +127,13 @@ impl Hooks for Tether {
     }
 
     fn on_tick(&mut self, cast: &mut Cast, _dt: f32) {
-        let Some(other) = partner(cast.shell, cast.peers) else {
+        let Some(end) = far_end(cast.shell, cast.peers, cast.player.pos) else {
             return;
         };
-        let hauled =
-            cast.shell.state == ShellState::Recalling || other.state == ShellState::Recalling;
-        if !hauled {
+        if cast.shell.state != ShellState::Recalling && !end.recalling {
             return;
         }
-        let (a, b) = (cast.shell.pos, other.pos);
+        let (a, b) = (cast.shell.pos, end.pos);
         cast.world.slice_shots(a, b, 0.1, cast.events);
         let crossed: Vec<(u32, Vec2)> = cast
             .world
@@ -138,11 +160,15 @@ impl Hooks for Tether {
         }
     }
 
-    fn marks(&self, shell: &Shell, peers: &[Peer], out: &mut Vec<Mark>) {
-        if let Some(other) = partner(shell, peers) {
+    fn strings_wire(&self) -> bool {
+        true
+    }
+
+    fn marks(&self, shell: &Shell, peers: &[Peer], skater: Vec2, out: &mut Vec<Mark>) {
+        if let Some(end) = far_end(shell, peers, skater) {
             out.push(Mark::Line {
                 a: shell.pos,
-                b: other.pos,
+                b: end.pos,
                 ink: Ink::Wire,
             });
         }
@@ -247,7 +273,7 @@ impl Hooks for Vortex {
         }
     }
 
-    fn marks(&self, shell: &Shell, _peers: &[Peer], out: &mut Vec<Mark>) {
+    fn marks(&self, shell: &Shell, _peers: &[Peer], _skater: Vec2, out: &mut Vec<Mark>) {
         if shell.state == ShellState::Sitting {
             out.push(Mark::Ring {
                 center: shell.pos,
@@ -312,5 +338,46 @@ impl Hooks for Arc {
             stage.game.player.vel = Vec2::new(10.0, 0.0);
         }
         stage.script(&[(0.3, Vec2::NEG_Y)], &[2.3])
+    }
+}
+
+/// Swings out the way the skater is moving as it is recalled.
+#[derive(Debug)]
+pub struct CurvedRecall {
+    curve: f32,
+}
+
+impl CurvedRecall {
+    pub fn make(params: &mut Reader) -> Box<dyn Hooks> {
+        Box::new(Self {
+            curve: params.positive("curve"),
+        })
+    }
+}
+
+impl Hooks for CurvedRecall {
+    fn on_recall_tick(&mut self, cast: &mut Cast, _dt: f32) {
+        cast.shell.drift += self.recall_drift(cast.shell.pos, cast.player.pos, cast.player.vel);
+    }
+
+    fn recall_drift(&self, shell: Vec2, player: Vec2, player_vel: Vec2) -> Vec2 {
+        let towards = player - shell;
+        let along = towards.normalize_or_zero();
+        let sideways = player_vel - along * player_vel.dot(along);
+        // The swing fades out close in, so the shell still arrives.
+        sideways * self.curve * (towards.length() / 6.0).min(1.0)
+    }
+
+    fn demo_behavior(&self, stage: &mut Stage) -> Input {
+        stage.loop_every(3.4);
+        if stage.at(0.0) {
+            stage.set(STAND);
+            stage.post(Vec2::new(1.4, -0.5));
+        }
+        let mut input = stage.script(&[(0.3, Vec2::NEG_Y)], &[1.8]);
+        if stage.between(1.7, 2.3) {
+            input.move_dir = Vec2::X;
+        }
+        input
     }
 }

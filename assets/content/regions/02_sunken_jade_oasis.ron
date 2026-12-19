@@ -68,9 +68,9 @@
             (id: "prism_shell", weight: 1.2),
             (id: "vortex_shell", weight: 1.1),
             (id: "arc_shell", weight: 1.1),
+            (id: "curved_shell", weight: 1.2),
         ],
         mods: [
-            (id: "curved_recall", weight: 1.2),
             (id: "superheated_bounce", weight: 0.9),
             (id: "wide_catch", weight: 1.1),
             (id: "catch_shockwave", weight: 1.0),

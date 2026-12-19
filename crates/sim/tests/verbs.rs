@@ -425,6 +425,59 @@ fn the_wire_cuts_what_neither_shell_touches() {
 }
 
 #[test]
+fn the_wire_works_whichever_shell_is_fired_first() {
+    let c = catalog();
+    for slot in [0, 1] {
+        let mut game = room();
+        game.load_shell(slot, &c, "tether_shell");
+        fire(&mut game, -1.0, -1.0);
+        run(&mut game, 0.2);
+        fire(&mut game, 1.0, -1.0);
+        run(&mut game, 3.0);
+        let between = (game.shells[0].pos + game.shells[1].pos) / 2.0;
+        let post = game.add_target(between, Vec2::ZERO);
+        recall(&mut game);
+        run(&mut game, 1.0);
+        let health = body(&game, post).map_or(0.0, |b| b.health);
+        assert!(health < 2.0, "tether in slot {slot}");
+    }
+}
+
+#[test]
+fn a_lone_tether_wires_back_to_the_skater() {
+    let c = catalog();
+    let mut game = room();
+    game.set_clip_size(1);
+    game.load_shell(0, &c, "tether_shell");
+    rest(&mut game, 0, 0.0, -8.0);
+    assert_eq!(wires(&game), 1);
+    let post = game.add_target(Vec2::ZERO, Vec2::ZERO);
+    recall(&mut game);
+    run(&mut game, 1.0);
+    // The shell's own blow is one of its two health; the wire is the other.
+    assert!(body(&game, post).is_none());
+}
+
+#[test]
+fn two_tethers_string_one_wire_between_them() {
+    let c = catalog();
+    let mut game = room();
+    for slot in [0, 1] {
+        game.load_shell(slot, &c, "tether_shell");
+        rest(&mut game, slot, slot as f32 * 6.0, -8.0);
+    }
+    game.shells[0].age = 2.0;
+    assert_eq!(wires(&game), 1);
+}
+
+fn wires(game: &Game) -> usize {
+    game.marks()
+        .iter()
+        .filter(|m| matches!(m, Mark::Line { ink: Ink::Wire, .. }))
+        .count()
+}
+
+#[test]
 fn a_prism_shell_splits_once() {
     let c = catalog();
     let mut game = room();
@@ -479,12 +532,13 @@ fn an_arc_shell_bends_the_way_you_were_skating() {
 #[test]
 fn curved_recall_swings_towards_the_skaters_movement() {
     let c = catalog();
-    let halfway = |modded: bool| {
+    let halfway = |curved: bool| {
         let mut game = room();
-        if modded {
-            game.add_mod(&c, "curved_recall");
+        if curved {
+            game.load_shell(0, &c, "curved_shell");
         }
         rest(&mut game, 0, 0.0, -10.0);
+        rest(&mut game, 1, -6.0, -10.0);
         let drift = Input {
             move_dir: Vec2::X,
             ..Input::default()
@@ -499,10 +553,11 @@ fn curved_recall_swings_towards_the_skaters_movement() {
         for _ in 0..25 {
             step(&mut game, drift);
         }
-        game.shells[0].pos.x
+        (game.shells[0].pos.x, game.shells[1].pos.x)
     };
     let (plain, curved) = (halfway(false), halfway(true));
-    assert!(curved > plain + 0.5, "{plain} vs {curved}");
+    assert!(curved.0 > plain.0 + 0.5, "{plain:?} vs {curved:?}");
+    assert_eq!(curved.1, plain.1, "the other shell comes straight back");
 }
 
 #[test]
@@ -636,7 +691,7 @@ fn every_pedestal_demonstrates_its_item() {
         let s = &g.shells[0];
         s.state == ShellState::Flying && s.bounces == 0 && s.pos.x > -1.2
     });
-    shows(&c, "curved_recall", |g, _| {
+    shows(&c, "curved_shell", |g, _| {
         g.shells.iter().any(|s| s.drift.length() > 1.0)
     });
     shows(&c, "superheated_bounce", |g, _| {
@@ -707,6 +762,8 @@ fn the_practice_clearing_has_everything_and_keeps_foes_off_the_entrance() {
 #[test]
 fn new_files_need_no_code() {
     let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("extra-content");
+    // A file dropped from the game since the last run must not linger in the copy.
+    let _ = std::fs::remove_dir_all(&root);
     for folder in [
         "regions", "shapes", "stamps", "shells", "mods", "hazards", "enemies", "wardens",
     ] {
@@ -807,12 +864,15 @@ fn the_preview_lights_over_a_vent_and_bends_with_curved_recall() {
         "recalling through a vent charges the shell"
     );
 
-    game.add_mod(&c, "curved_recall");
+    game.load_shell(0, &c, "curved_shell");
+    rest(&mut game, 1, -6.0, -8.0);
     game.player.vel = Vec2::X * 10.0;
     let path = line(&game).path;
     let widest = path.iter().fold(0.0f32, |w, p| w.max(p.x));
     assert!(widest > 0.5, "the preview should swing out: {widest}");
     assert_eq!(path.last(), Some(&game.player.pos));
+    let other = game.recall_preview().nth(1).unwrap().path;
+    assert_eq!(other.len(), 2, "only the curved shell bends");
 }
 
 #[test]

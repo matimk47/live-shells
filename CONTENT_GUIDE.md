@@ -80,7 +80,7 @@ All colors must be `#RRGGBB`. `player`, `shell`, `recall`, `telegraph`, `foliage
         enemies: [(id: "bell_drone", weight: 1.0)],
         wardens: [(id: "prism_weaver", weight: 1.0)],
         shells: [(id: "kinetic_standard", weight: 1.0)],
-        mods: [(id: "curved_recall", weight: 1.0)],
+        mods: [(id: "wide_catch", weight: 1.0)],
     ),
 )
 ```
@@ -165,6 +165,7 @@ Registered shell `behavior_id`s and exact params:
 | `prism` | `spread_deg` (1..=90), `shard_speed` (> 0), `shard_secs` (> 0) |
 | `vortex` | `pull_radius` (> 0), `pull_accel` (> 0) |
 | `arc` | `turn_per_speed` (> 0) |
+| `curved_recall` | `curve` (> 0) |
 
 ---
 
@@ -172,11 +173,11 @@ Registered shell `behavior_id`s and exact params:
 
 ```ron
 (
-    id: "curved_recall",
-    name: "Curved Recall",
-    behavior_id: "curved_recall",
-    color: Some("#B36BFF"),
-    params: {"curve": 0.9},
+    id: "wide_catch",
+    name: "Wide Catch",
+    behavior_id: "wide_catch",
+    color: Some("#FFD166"),
+    params: {"window_scale": 1.6, "pulse_secs": 0.8},
 )
 ```
 
@@ -184,7 +185,6 @@ Registered mod `behavior_id`s and exact params:
 
 | `behavior_id` | Params |
 |---|---|
-| `curved_recall` | `curve` (> 0) |
 | `superheated_bounce` | `speed_boost` (> 0), `damage_bonus` (> 0) |
 | `wide_catch` | `window_scale` (1..=3), `pulse_secs` (> 0) |
 | `catch_shockwave` | `radius` (> 0), `force` (> 0) |

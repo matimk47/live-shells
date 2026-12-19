@@ -39,6 +39,15 @@ Done (2026-12-19):
 - Full gate passed (**158 tests**). About 137 fps at 2560×1440 on the RTX 4070 SUPER (headless,
   dev profile). Checked in still screenshots only, not playtested in motion.
 
+Owner bug reports after the overhaul, both fixed (2026-12-19):
+
+- **Tether did nothing from some slots:** its wire only ran to a shell fired after it. It now
+  falls back to the one fired before, and runs to the skater when it is the only shell in the
+  clip, which a first-door pickup could leave it as. Two Tethers still share one wire.
+- **Curved Recall bent every recall:** it was a frame mod behind a door orb that looked like any
+  shell. It is now a shell (`curved_shell`, white), offered at ordinary doors, and only its own
+  recall bends. A saved run that had the mod loses it.
+
 ## Phase 6 handoff
 
 Branch `phase-6` (branched from `phase-5` commit `8a6bd97`).
@@ -274,7 +283,7 @@ Open to verify during playtest:
 - Swept collision against outlines (concave too), angled walls, pillars and bodies.
 - Tags and verbs: every hazard and enemy is a body that reacts only to its tags, so any shell
   works on any of them.
-- Six shells, four frame mods, six hazards and four enemies, all defined in `.ron` files and
+- Seven shells, three frame mods, six hazards and four enemies, all defined in `.ron` files and
   checked on startup. A new file that reuses a behaviour needs no code.
 - Generated clearings joined by exit doors, each door demonstrating what it gives; shield
   petals, three Wardens, a difficulty ramp, score and combo, auto-save and resume.
@@ -346,6 +355,7 @@ Agreed with the owner:
 - Shapes for new things are modelled from image references.
 - The clip starts at 1 shell, gains 1 every 2 clearings and caps at 7 (replaces the spec's
   "start with 3, cap at 4"). Difficulty starts gentler and climbs with it.
+- Curved Recall is a shell, not the spec's frame mod, and the Tether works from any slot.
 
 Chosen during the visual overhaul, open to change:
 

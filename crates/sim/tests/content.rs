@@ -105,7 +105,7 @@ fn dummy_fourth_region_loads_and_runs_without_code_changes() {
             (id: "prism_shell", weight: 1.0),
         ],
         mods: [
-            (id: "curved_recall", weight: 1.0),
+            (id: "wide_catch", weight: 1.0),
         ],
     ),
 )"##;

@@ -1,4 +1,4 @@
-//! The four frame mods. Each changes how shells behave, never how hard they hit outright.
+//! The three frame mods. Each changes how shells behave, never how hard they hit outright.
 
 use glam::Vec2;
 
@@ -10,49 +10,6 @@ use crate::pedestal::Stage;
 use crate::registry::Reader;
 use crate::shell::ShellState;
 use crate::world::Flash;
-
-const STAND: Vec2 = Vec2::new(0.0, 3.0);
-
-/// Recalled shells swing out the way the skater is moving.
-#[derive(Debug)]
-pub struct CurvedRecall {
-    curve: f32,
-}
-
-impl CurvedRecall {
-    pub fn make(params: &mut Reader) -> Box<dyn Hooks> {
-        Box::new(Self {
-            curve: params.positive("curve"),
-        })
-    }
-}
-
-impl Hooks for CurvedRecall {
-    fn on_recall_tick(&mut self, cast: &mut Cast, _dt: f32) {
-        cast.shell.drift = self.recall_drift(cast.shell.pos, cast.player.pos, cast.player.vel);
-    }
-
-    fn recall_drift(&self, shell: Vec2, player: Vec2, player_vel: Vec2) -> Vec2 {
-        let towards = player - shell;
-        let along = towards.normalize_or_zero();
-        let sideways = player_vel - along * player_vel.dot(along);
-        // The swing fades out close in, so the shell still arrives.
-        sideways * self.curve * (towards.length() / 6.0).min(1.0)
-    }
-
-    fn demo_behavior(&self, stage: &mut Stage) -> Input {
-        stage.loop_every(3.4);
-        if stage.at(0.0) {
-            stage.set(STAND);
-            stage.post(Vec2::new(1.4, -0.5));
-        }
-        let mut input = stage.script(&[(0.3, Vec2::NEG_Y)], &[1.8]);
-        if stage.between(1.7, 2.3) {
-            input.move_dir = Vec2::X;
-        }
-        input
-    }
-}
 
 /// The first bounce of a flight speeds a shell up and makes it hit a little harder.
 #[derive(Debug)]

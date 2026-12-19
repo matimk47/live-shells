@@ -186,7 +186,7 @@ mod tests {
                 "heavy_slug".into(),
                 "tether_shell".into(),
             ],
-            mods: vec!["curved_recall".into()],
+            mods: vec!["wide_catch".into()],
             equipped: vec!["heavy_slug".into(), "arc_shell".into()],
             risky: true,
             next_replace: 2,

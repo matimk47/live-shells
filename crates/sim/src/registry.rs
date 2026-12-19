@@ -104,16 +104,16 @@ impl Default for Registry {
             ("twin_pendulum", wardens::TwinPendulum::make),
             ("prism_weaver", wardens::PrismWeaver::make),
         ];
-        let shells: [(&str, MakeHooks); 6] = [
+        let shells: [(&str, MakeHooks); 7] = [
             ("kinetic_standard", shells::Kinetic::make),
             ("heavy_slug", shells::Heavy::make),
             ("tether", shells::Tether::make),
+            ("curved_recall", shells::CurvedRecall::make),
             ("prism", shells::Prism::make),
             ("vortex", shells::Vortex::make),
             ("arc", shells::Arc::make),
         ];
-        let mods: [(&str, MakeHooks); 4] = [
-            ("curved_recall", mods::CurvedRecall::make),
+        let mods: [(&str, MakeHooks); 3] = [
             ("superheated_bounce", mods::Superheated::make),
             ("wide_catch", mods::WideCatch::make),
             ("catch_shockwave", mods::Shockwave::make),

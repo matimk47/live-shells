@@ -153,6 +153,7 @@ impl Shell {
             pos: self.pos,
             prev_pos: self.prev_pos,
             age: self.age,
+            wired: false,
         }
     }
 

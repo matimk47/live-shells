@@ -46,7 +46,12 @@ pub trait Hooks: Debug + Send + Sync {
         1.0
     }
 
-    fn marks(&self, _shell: &Shell, _peers: &[Peer], _out: &mut Vec<Mark>) {}
+    /// Whether a shell of this kind holds one end of a wire of its own.
+    fn strings_wire(&self) -> bool {
+        false
+    }
+
+    fn marks(&self, _shell: &Shell, _peers: &[Peer], _skater: Vec2, _out: &mut Vec<Mark>) {}
 
     /// Drives a pedestal's small stage so the item shows what it does. Called once a step;
     /// returns what the stand-in skater does.

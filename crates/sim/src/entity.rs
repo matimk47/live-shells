@@ -216,6 +216,8 @@ pub struct Peer {
     pub prev_pos: Vec2,
     /// Seconds since it was fired.
     pub age: f32,
+    /// It holds one end of a wire of its own.
+    pub wired: bool,
 }
 
 impl Peer {

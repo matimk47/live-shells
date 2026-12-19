@@ -1,0 +1,13 @@
+// Swings out on the way back, towards wherever you are skating.
+(
+    id: "curved_shell",
+    name: "Curved Recall",
+    behavior_id: "curved_recall",
+    tags: [bouncy],
+    speed_scale: 1.0,
+    damage: 1.0,
+    mass: 1.0,
+    max_bounces: 4,
+    color: Some("#F4F4FF"),
+    params: {"curve": 0.9},
+)

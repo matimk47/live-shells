@@ -348,8 +348,9 @@ impl Game {
     }
 
     pub fn recall_preview(&self) -> impl Iterator<Item = PreviewLine> + '_ {
-        self.shells.iter().filter(|s| s.can_recall()).map(|s| {
-            let path = self.recall_path(s.pos);
+        let out = self.shells.iter().zip(&self.kits);
+        out.filter(|(s, _)| s.can_recall()).map(|(s, kit)| {
+            let path = self.recall_path(s.pos, kit);
             let hot = self.world.entities.iter().any(|e| {
                 let body = &e.body;
                 // Recall passes over panels as it does over walls.
@@ -366,14 +367,15 @@ impl Game {
 
     /// Where a shell resting at `from` would travel if recalled now, supposing the skater
     /// kept this heading without moving on.
-    fn recall_path(&self, from: Vec2) -> Vec<Vec2> {
+    fn recall_path(&self, from: Vec2, kit: &Kit) -> Vec<Vec2> {
         const DT: f32 = 1.0 / 60.0;
         const STEPS: u32 = 150;
         let to = self.player.pos;
         let drift = |at: Vec2| -> Vec2 {
             self.mods
                 .iter()
-                .map(|m| m.hooks.recall_drift(at, to, self.player.vel))
+                .chain([kit])
+                .map(|k| k.hooks.recall_drift(at, to, self.player.vel))
                 .sum()
         };
         if drift(from) == Vec2::ZERO {
@@ -400,11 +402,11 @@ impl Game {
         self.world.marks(&mut marks);
         let peers = self.peers();
         for (shell, kit) in self.shells.iter().zip(&self.kits) {
-            kit.hooks.marks(shell, &peers, &mut marks);
+            kit.hooks.marks(shell, &peers, self.player.pos, &mut marks);
         }
         for kit in &self.mods {
             for shell in &self.shells {
-                kit.hooks.marks(shell, &peers, &mut marks);
+                kit.hooks.marks(shell, &peers, self.player.pos, &mut marks);
             }
         }
         marks
@@ -577,7 +579,14 @@ impl Game {
     }
 
     fn peers(&self) -> Vec<Peer> {
-        self.shells.iter().map(Shell::peer).collect()
+        self.shells
+            .iter()
+            .zip(&self.kits)
+            .map(|(shell, kit)| Peer {
+                wired: kit.hooks.strings_wire(),
+                ..shell.peer()
+            })
+            .collect()
     }
 
     /// Runs one hook for a shell: every mod's first, then its own behaviour, so that sees
