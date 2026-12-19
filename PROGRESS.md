@@ -20,8 +20,13 @@ Asked for by the owner (2026-12-19):
   packed game with the source `assets/` hidden. Windows and macOS runs also take a screenshot.
 - Saves and settings now go to `%APPDATA%` on Windows (they were lost before, as `HOME` is
   unset) and `~/Library/Application Support` on macOS.
+- The Windows runner draws on its CPU: its screenshot takes about five minutes and is not
+  required for the draft.
 - Builds are not code-signed or notarised, and the repo is private, so only people with access
   to it can see the releases.
+- **v0.1.0 is published** (from `524ca64`). Full gate passed (**187 tests**); each build passed
+  the smoke test on its own system, and the Windows and macOS screenshots drew correctly. Not
+  yet played on real Windows or Mac hardware.
 
 ## The view on groups, doors that light up
 
