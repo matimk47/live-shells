@@ -8,7 +8,13 @@
 | 3: Art, shaders and juice | Done (2026-12-18); owner approved ("Its fine so lets continue") |
 | 4: Procedural audio | Done (2026-12-18); owner approved ("These are good") |
 | 5: Seamless world stitching, wardens and persistence | Done (2026-12-19); owner approved ("Continue to the next phase") |
-| 6: Pause menu, polish and verification | Built, ready for owner playtest |
+| 6: Pause menu, polish and verification | Done (2026-12-19); owner approved ("Yeah it feels fine") |
+
+## Now: visual overhaul
+
+All spec phases are done and merged into `main`, which is where work continues. The owner finds
+the game plays fine but the look "wouldn't make one want to play this game", and has given
+permission to change anything needed.
 
 ## Phase 6 handoff
 
