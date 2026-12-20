@@ -247,7 +247,7 @@ All three share the `EntityDefinition` schema. The folder determines whether an 
         blast: Some((radius: 3.5, force: 14.0, damage: 2.0)), // required iff `explosive` tag set
     ),
     role: Any,     // optional, enemies only: the kind of post it takes
-    look: Crystal, // Sphere | Crystal | Boulder | Turret | Crab | Bell | Pebble | Mirror | Pit | Vent | Knot | Charger | Lancer
+    look: Crystal, // Sphere | Crystal | Boulder | Turret | Crab | Bell | Pebble | Mirror | Pit | Vent | Knot | Charger | Lancer | Bastion | Pendulum | Weaver
     color: Some("#FFB347"), // optional
     cluster: 2,    // optional, 1..=16; early clearings send only part of an enemy herd
     min_depth: 4,  // optional, enemies only: first clearing depth (0 = first room) it appears at

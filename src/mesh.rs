@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 
 #[derive(Default)]
-struct Faces {
+pub(crate) struct Faces {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     indices: Vec<u32>,
@@ -15,7 +15,7 @@ struct Faces {
 
 impl Faces {
     /// A flat convex face, wound counter-clockwise seen from its front.
-    fn face(&mut self, corners: &[Vec3]) {
+    pub(crate) fn face(&mut self, corners: &[Vec3]) {
         let [a, b, .., last] = *corners else {
             return;
         };
@@ -30,7 +30,7 @@ impl Faces {
         }
     }
 
-    fn mesh(self) -> Mesh {
+    pub(crate) fn mesh(self) -> Mesh {
         Mesh::new(
             PrimitiveTopology::TriangleList,
             RenderAssetUsages::default(),
@@ -38,6 +38,132 @@ impl Faces {
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, self.normals)
         .with_inserted_indices(Indices::U32(self.indices))
+    }
+}
+
+/// Meshes gathered by the material they wear.
+pub type Welds<M> = Vec<(Handle<M>, Mesh)>;
+
+/// Adds `mesh`, moved to `at`, to whatever already wears `material`. These materials are
+/// flat colour, so positions and normals are all a mesh needs.
+pub fn weld<M: Asset>(welds: &mut Welds<M>, mesh: Mesh, material: &Handle<M>, at: Transform) {
+    let mut mesh = mesh.with_duplicated_vertices();
+    mesh.remove_attribute(Mesh::ATTRIBUTE_UV_0);
+    let mesh = mesh.transformed_by(at);
+    match welds.iter_mut().find(|(other, _)| other == material) {
+        Some((_, whole)) => whole
+            .merge(&mesh)
+            .expect("every part has positions and normals only"),
+        None => welds.push((material.clone(), mesh)),
+    }
+}
+
+/// Turn a (height, radius) profile around Y, with a flat face between each pair
+/// of rings. Trace from the bottom up. A zero radius makes a single pointed tip.
+pub fn profile(sides: usize, rings: &[(f32, f32)]) -> Mesh {
+    let mut faces = Faces::default();
+    let circle = |(y, r): (f32, f32)| -> Vec<_> {
+        (0..sides)
+            .map(|i| {
+                let angle = std::f32::consts::TAU * i as f32 / sides as f32;
+                Vec3::new(r * angle.sin(), y, -r * angle.cos())
+            })
+            .collect()
+    };
+    let mut lower = circle(rings[0]);
+    if rings[0].1 > 0.0 {
+        faces.face(&lower);
+    }
+    for pair in rings.windows(2) {
+        let upper = circle(pair[1]);
+        for i in 0..sides {
+            let j = (i + 1) % sides;
+            if pair[0].1 == 0.0 {
+                faces.face(&[lower[i], upper[i], upper[j]]);
+            } else if pair[1].1 == 0.0 {
+                faces.face(&[lower[i], upper[i], lower[j]]);
+            } else {
+                faces.face(&[lower[i], upper[i], upper[j], lower[j]]);
+            }
+        }
+        lower = upper;
+    }
+    if rings.last().unwrap().1 > 0.0 {
+        lower.reverse();
+        faces.face(&lower);
+    }
+    faces.mesh()
+}
+
+/// A section of a hollow polygonal drum centred on -Z. The two end cuts
+/// are radial, so armour can end exactly at the simulated blocking angle.
+pub fn arc(sides: usize, half_angle: f32, inner: f32, outer: f32, height: f32) -> Mesh {
+    let mut faces = Faces::default();
+    let section = |i: usize| {
+        let a = half_angle * (2.0 * i as f32 / sides as f32 - 1.0);
+        let dir = Vec3::new(a.sin(), 0.0, -a.cos());
+        let h = Vec3::Y * (height * 0.5);
+        [
+            dir * inner - h,
+            dir * outer - h,
+            dir * outer + h,
+            dir * inner + h,
+        ]
+    };
+    let mut start = section(0);
+    if half_angle < std::f32::consts::PI {
+        let mut end = start;
+        end.reverse();
+        faces.face(&end);
+    }
+    for i in 1..=sides {
+        let end = section(i);
+        for k in 0..4 {
+            let j = (k + 1) % 4;
+            faces.face(&[start[k], start[j], end[j], end[k]]);
+        }
+        start = end;
+    }
+    if half_angle < std::f32::consts::PI {
+        faces.face(&start);
+    }
+    faces.mesh()
+}
+
+/// Rigid pieces share one mesh per material. Coordinates are in local units
+/// (typically one collision radius), with -Z facing forward.
+#[derive(Default)]
+pub struct Model(pub Welds<StandardMaterial>);
+
+impl Model {
+    pub fn put(&mut self, paint: &Handle<StandardMaterial>, mesh: Mesh, at: Transform) {
+        weld(&mut self.0, mesh, paint, at);
+    }
+
+    pub fn add(&mut self, paint: &Handle<StandardMaterial>, mesh: Mesh, at: Vec3) {
+        self.put(paint, mesh, Transform::from_translation(at));
+    }
+
+    pub fn stack(&mut self, paint: &Handle<StandardMaterial>, sides: usize, rings: &[(f32, f32)]) {
+        self.add(paint, profile(sides, rings), Vec3::ZERO);
+    }
+
+    /// A tapered strut, horn or cord, specified by the centres of its ends.
+    pub fn strut(
+        &mut self,
+        paint: &Handle<StandardMaterial>,
+        from: Vec3,
+        to: Vec3,
+        base: f32,
+        tip: f32,
+    ) {
+        let delta = to - from;
+        self.put(
+            paint,
+            profile(6, &[(0.0, base), (delta.length(), tip)]),
+            Transform::from_translation(from)
+                .with_rotation(Quat::from_rotation_arc(Vec3::Y, delta.normalize())),
+        );
     }
 }
 
@@ -270,6 +396,40 @@ mod tests {
             panic!("no normals");
         };
         n.iter().map(|&n| Vec3::from_array(n)).collect()
+    }
+
+    #[test]
+    fn turned_solids_face_out_and_have_no_degenerate_tips() {
+        for mesh in [
+            profile(5, &[(-1.0, 0.0), (0.0, 0.7), (1.0, 0.0)]),
+            profile(8, &[(-1.0, 0.6), (0.3, 0.9), (1.0, 0.5)]),
+        ] {
+            let triangles = mesh.with_duplicated_vertices();
+            let vertices = points(&triangles);
+            let normals = normals(&triangles);
+            let (faces, extra) = vertices.as_chunks::<3>();
+            assert!(extra.is_empty());
+            for (face, n) in faces.iter().zip(normals.iter().step_by(3)) {
+                let edge_normal = (face[1] - face[0]).cross(face[2] - face[0]);
+                assert!(edge_normal.dot(*n) > 0.0);
+                assert!(face[0].dot(*n) > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn shield_edges_stop_on_both_blocking_rays() {
+        for half in [75.0_f32.to_radians(), std::f32::consts::TAU / 3.0 * 0.17] {
+            let mesh = arc(5, half, 0.84, 1.0, 0.7);
+            let mut limits = [0.0_f32; 2];
+            for v in points(&mesh) {
+                let angle = v.x.atan2(-v.z);
+                limits[0] = limits[0].min(angle);
+                limits[1] = limits[1].max(angle);
+            }
+            assert!((limits[0] + half).abs() < 1e-6);
+            assert!((limits[1] - half).abs() < 1e-6);
+        }
     }
 
     const SQUARE: [Vec2; 4] = [

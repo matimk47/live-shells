@@ -1,5 +1,6 @@
-//! The skater's view: tall sculptural cloaked traveler on a slate-and-brass hover-disc,
-//! spring scarf, aim pointer and dash ring. Shield petals arrive in Phase 5.
+//! Cloaked skater, spring scarf, shield petals, aim pointer and dash ring.
+
+mod hands;
 
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
@@ -8,7 +9,7 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use sim::tuning::player as tune;
 
-use crate::mesh::Brush;
+use crate::mesh::{Brush, Faces, Model, profile};
 use crate::session::Session;
 use crate::shading::Surface;
 use crate::style::{Style, Tints};
@@ -41,12 +42,128 @@ struct Scarf {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, spawn)
-        .add_systems(Update, (follow, scarf, ground_marks, studs, petals));
+    app.add_systems(Startup, spawn).add_systems(
+        Update,
+        (
+            follow,
+            scarf.after(follow).after(hands::animate),
+            hands::animate,
+            ground_marks,
+            studs,
+            petals,
+        ),
+    );
 }
 
-fn faceted(mesh: Mesh) -> Mesh {
-    mesh.with_duplicated_vertices().with_computed_flat_normals()
+/// An ivory travelling coat on twin runners.
+fn runners(s: &Style) -> Model {
+    let mut p = Model::default();
+    for side in [-1.0_f32, 1.0] {
+        let v = |x: f32, y, z| vec3(x * side, y, z);
+        let runner = Transform::from_translation(v(0.245, 0.085, 0.015))
+            .with_rotation(Quat::from_rotation_y(-side * 0.14))
+            .with_scale(vec3(0.18, 1.0, 0.61));
+        p.put(
+            &s.ink,
+            profile(6, &[(0.0, 0.79), (0.07, 1.0), (0.19, 0.81)]),
+            runner,
+        );
+        p.put(&s.trim, profile(6, &[(0.04, 0.99), (0.09, 1.02)]), runner);
+        p.strut(
+            &s.slate,
+            v(0.24, 0.22, 0.0),
+            v(0.18, 0.57, 0.06),
+            0.14,
+            0.17,
+        );
+    }
+    p
+}
+
+fn coat(s: &Style) -> Model {
+    let mut p = Model::default();
+    // A flared, swept-back hem and a broad shoulder mantle.
+    let coat = Transform::from_xyz(0.0, 0.26, 0.14)
+        .with_rotation(Quat::from_rotation_x(-0.24))
+        .with_scale(vec3(0.91, 1.0, 1.05));
+    p.put(&s.ink, profile(10, &[(0.0, 0.56), (0.07, 0.55)]), coat);
+    p.put(
+        &s.brass,
+        profile(10, &[(0.055, 0.575), (0.115, 0.56)]),
+        coat,
+    );
+    p.put(
+        &s.player,
+        profile(10, &[(0.115, 0.56), (0.42, 0.4), (0.68, 0.27)]),
+        coat,
+    );
+    p.stack(&s.slate, 8, &[(0.79, 0.367), (0.94, 0.398), (1.095, 0.26)]);
+    p.stack(&s.recall, 8, &[(0.99, 0.32), (1.09, 0.365), (1.16, 0.295)]);
+    hood(&mut p, s);
+    p
+}
+
+/// The cowl is folded over a ridge, with a projecting brow and a recessed mask.
+/// Each section runs from the peak down the right cheek and back along the left.
+fn hood(p: &mut Model, s: &Style) {
+    let section = |peak: Vec3, temple: Vec3, jaw: Vec3| {
+        let mirror = |v: Vec3| vec3(-v.x, v.y, v.z);
+        [peak, temple, jaw, mirror(jaw), mirror(temple)]
+    };
+    let brow = section(
+        vec3(0.0, 1.61, -0.49),
+        vec3(0.32, 1.44, -0.32),
+        vec3(0.235, 1.12, -0.205),
+    );
+    let crown = section(
+        vec3(0.0, 1.86, 0.13),
+        vec3(0.346, 1.47, 0.085),
+        vec3(0.286, 1.12, 0.15),
+    );
+    let back = section(
+        vec3(0.0, 1.47, 0.444),
+        vec3(0.196, 1.32, 0.37),
+        vec3(0.164, 1.12, 0.296),
+    );
+    let opening = section(
+        vec3(0.0, 1.54, -0.473),
+        vec3(0.262, 1.415, -0.324),
+        vec3(0.175, 1.135, -0.231),
+    );
+    let mask = section(
+        vec3(0.0, 1.5, -0.35),
+        vec3(0.244, 1.395, -0.268),
+        vec3(0.165, 1.13, -0.19),
+    );
+    let mut cloth = Faces::default();
+    let mut edge = Faces::default();
+    let mut lining = Faces::default();
+    for i in 0..5 {
+        let j = (i + 1) % 5;
+        for (a, b) in [(&brow, &crown), (&crown, &back)] {
+            cloth.face(&[a[i], b[i], b[j]]);
+            cloth.face(&[a[i], b[j], a[j]]);
+        }
+        edge.face(&[brow[i], brow[j], opening[j], opening[i]]);
+        lining.face(&[opening[i], opening[j], mask[j], mask[i]]);
+    }
+    let mut end = back;
+    end.reverse();
+    cloth.face(&end);
+    lining.face(&mask);
+    p.add(&s.player, cloth.mesh(), Vec3::ZERO);
+    p.add(&s.brass, edge.mesh(), Vec3::ZERO);
+    p.add(&s.ink, lining.mesh(), Vec3::ZERO);
+    for side in [-1.0_f32, 1.0] {
+        p.strut(
+            &s.shell_next,
+            vec3(0.0, 1.32, -0.335),
+            vec3(side * 0.148, 1.364, -0.312),
+            0.03,
+            0.024,
+        );
+    }
+    p.strut(&s.brass, brow[0], crown[0], 0.032, 0.017);
 }
 
 fn spawn(mut commands: Commands, style: Res<Style>, mut meshes: ResMut<Assets<Mesh>>) {
@@ -55,7 +172,7 @@ fn spawn(mut commands: Commands, style: Res<Style>, mut meshes: ResMut<Assets<Me
         .id();
 
     // Three translucent orbiting shield petals (diegetic health, no UI bar).
-    let petal_mesh = meshes.add(faceted(Sphere::new(0.18).mesh().ico(0).unwrap()));
+    let petal_mesh = meshes.add(profile(5, &[(-0.2, 0.0), (0.035, 0.225), (0.2, 0.0)]));
     for i in 0..3 {
         let angle = i as f32 * std::f32::consts::TAU / 3.0;
         let p = commands
@@ -80,123 +197,20 @@ fn spawn(mut commands: Commands, style: Res<Style>, mut meshes: ResMut<Assets<Me
         NotShadowCaster,
     ));
 
-    let mut add_part = |mesh: Mesh, material: &Handle<Surface>, at: Transform| {
-        let part = commands
-            .spawn((
+    // Pivot the coat and casting arms together while the runners stay planted.
+    let torso = commands
+        .spawn((ChildOf(root), Transform::default(), Visibility::default()))
+        .id();
+    for (parent, model) in [(root, runners(&style)), (torso, coat(&style))] {
+        for (paint, mesh) in model.0 {
+            commands.spawn((
+                ChildOf(parent),
                 Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(material.clone()),
-                at,
-                Visibility::default(),
-            ))
-            .id();
-        commands.entity(root).add_child(part);
-    };
-
-    // Dark slate octagonal hover-disc with subtle brushed-brass trim rim and glowing edge.
-    add_part(
-        faceted(
-            ConicalFrustum {
-                radius_top: tune::RADIUS * 0.90,
-                radius_bottom: tune::RADIUS * 1.12,
-                height: 0.14,
-            }
-            .mesh()
-            .resolution(8)
-            .build(),
-        ),
-        &style.ink,
-        Transform::from_xyz(0.0, 0.12, 0.0),
-    );
-    add_part(
-        Mesh::from(Torus::new(tune::RADIUS * 0.92, tune::RADIUS * 1.03)),
-        &style.brass,
-        Transform::from_xyz(0.0, 0.18, 0.0),
-    );
-    add_part(
-        Mesh::from(Torus::new(tune::RADIUS * 0.72, tune::RADIUS * 0.80)),
-        &style.trim,
-        Transform::from_xyz(0.0, 0.21, 0.0),
-    );
-
-    // Tall elongated faceted cloak (Journey / Hades inspired verticality).
-    add_part(
-        faceted(
-            ConicalFrustum {
-                radius_top: 0.24,
-                radius_bottom: 0.52,
-                height: 0.84,
-            }
-            .mesh()
-            .resolution(8)
-            .build(),
-        ),
-        &style.player,
-        Transform::from_xyz(0.0, 0.62, 0.0),
-    );
-
-    // Cool slate shoulder mantle & brushed-brass gorget collar.
-    add_part(
-        faceted(
-            ConicalFrustum {
-                radius_top: 0.28,
-                radius_bottom: 0.40,
-                height: 0.22,
-            }
-            .mesh()
-            .resolution(8)
-            .build(),
-        ),
-        &style.slate,
-        Transform::from_xyz(0.0, 0.96, 0.0),
-    );
-    add_part(
-        Mesh::from(Torus::new(0.24, 0.30)),
-        &style.brass,
-        Transform::from_xyz(0.0, 1.08, 0.0),
-    );
-
-    // Sculpted angular hood/helm with dark visor and luminous turquoise aperture slit.
-    add_part(
-        faceted(
-            ConicalFrustum {
-                radius_top: 0.18,
-                radius_bottom: 0.26,
-                height: 0.34,
-            }
-            .mesh()
-            .resolution(6)
-            .build(),
-        ),
-        &style.player,
-        Transform::from_xyz(0.0, 1.26, -0.02),
-    );
-    add_part(
-        Mesh::from(Cuboid::new(0.28, 0.10, 0.14)),
-        &style.ink,
-        Transform::from_xyz(0.0, 1.24, -0.20),
-    );
-    add_part(
-        Mesh::from(Cuboid::new(0.20, 0.035, 0.05)),
-        &style.shell_next,
-        Transform::from_xyz(0.0, 1.24, -0.26),
-    );
-
-    // Sleek brass-and-slate rail launcher along the right flank pointing toward -Z.
-    add_part(
-        faceted(Cuboid::new(0.13, 0.13, 0.78).into()),
-        &style.ink,
-        Transform::from_xyz(0.36, 0.78, -0.36),
-    );
-    add_part(
-        faceted(Cuboid::new(0.06, 0.04, 0.80).into()),
-        &style.brass,
-        Transform::from_xyz(0.36, 0.85, -0.36),
-    );
-    add_part(
-        Mesh::from(Torus::new(0.075, 0.125)),
-        &style.shell_next,
-        Transform::from_xyz(0.36, 0.78, -0.74).with_rotation(Quat::from_rotation_x(FRAC_PI_2)),
-    );
+                MeshMaterial3d(paint),
+            ));
+        }
+    }
+    hands::spawn(&mut commands, torso, &style, &mut meshes);
 
     // Flowing spring-physics scarf mesh in world space.
     let scarf_mesh = meshes.add(Brush::default().mesh());
@@ -250,20 +264,18 @@ fn follow(
 
 fn scarf(
     time: Res<Time>,
-    fixed: Res<Time<Fixed>>,
+    skater: Single<&Transform, With<PlayerView>>,
+    torso: Single<&Transform, With<hands::Rig>>,
     session: Res<Session>,
     style: Res<Style>,
     mut scarf: ResMut<Scarf>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut brush: Local<Brush>,
 ) {
-    let player = &session.game.player;
-    let pos = player.prev_pos.lerp(player.pos, fixed.overstep_fraction());
-    let anchor = Vec3::new(
-        pos.x - player.aim.x * 0.22,
-        1.04,
-        pos.y - player.aim.y * 0.22,
-    );
+    // Attach the first fold to the moving collar, including lean and bob.
+    let skater = skater.mul_transform(**torso);
+    let anchor = skater.transform_point(vec3(0.0, 1.09, 0.27));
+    let back = skater.back().with_y(0.0).normalize_or(Vec3::Z);
     let elapsed = time.elapsed_secs();
     let dt = time.delta_secs().min(0.033);
 
@@ -271,22 +283,21 @@ fn scarf(
         scarf.ready = true;
         scarf.last_layout = Some(session.layout);
         for i in 0..SCARF_NODES {
-            scarf.nodes[i] =
-                anchor + Vec3::new(-player.aim.x, 0.0, -player.aim.y) * (i as f32 * SCARF_STEP);
+            scarf.nodes[i] = anchor + back * (i as f32 * SCARF_STEP);
             scarf.vel[i] = Vec3::ZERO;
         }
     }
 
     scarf.nodes[0] = anchor;
-    scarf.vel[0] = Vec3::ZERO;
+    scarf.nodes[1] = anchor + back * SCARF_STEP;
 
     let wind_dir = Vec3::new(0.65, 0.0, 0.76);
-    for i in 1..SCARF_NODES {
+    for i in 2..SCARF_NODES {
         let wave = (elapsed * 7.2 - i as f32 * 0.8).sin() * 1.3;
         let gust = Vec3::new(
-            wind_dir.x * 2.4 - player.aim.x * 1.8,
+            wind_dir.x * 1.6 + back.x * 2.3,
             wave * 0.50 - 0.60,
-            wind_dir.z * 2.4 - player.aim.y * 1.8,
+            wind_dir.z * 1.6 + back.z * 2.3,
         );
         let flutter = Vec3::new(-wind_dir.z, 0.0, wind_dir.x) * (wave * 0.75);
         scarf.vel[i] += (gust + flutter) * dt;
@@ -297,13 +308,17 @@ fn scarf(
     }
 
     for _ in 0..3 {
-        scarf.nodes[0] = anchor;
-        for i in 1..SCARF_NODES {
+        for i in 2..SCARF_NODES {
             let prev = scarf.nodes[i - 1];
             let delta = scarf.nodes[i] - prev;
             let len = delta.length();
             if len > 1e-4 {
-                let target = prev + delta * (SCARF_STEP / len);
+                let mut target = prev + delta * (SCARF_STEP / len);
+                // Keep the loose end outside the shoulders on a sharp turn.
+                let offset = (target - skater.translation).with_y(0.0);
+                if offset.length_squared() < 0.72 * 0.72 {
+                    target += offset.normalize_or(back) * 0.72 - offset;
+                }
                 let correction = target - scarf.nodes[i];
                 scarf.nodes[i] = target;
                 scarf.vel[i] += correction * 6.0;
@@ -357,7 +372,7 @@ fn studs(
         let stud = commands
             .spawn((
                 ModStud,
-                Mesh3d(meshes.add(Sphere::new(0.10))),
+                Mesh3d(meshes.add(profile(6, &[(-0.11, 0.0), (0.0, 0.105), (0.11, 0.0)]))),
                 MeshMaterial3d(material),
                 Transform::from_translation(at + Vec3::Y * 0.72),
             ))

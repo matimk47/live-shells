@@ -6,7 +6,7 @@
     radius: 1.5,
     health: 13.0,
     body: (mass: 5.0, drag: 3.0, airborne: true, contact: true),
-    look: Bell,
+    look: Pendulum,
     color: Some("#3E9B9D"),
     cluster: 2,
     params: {"revive_secs": 4.0, "orbit_speed": 1.25},

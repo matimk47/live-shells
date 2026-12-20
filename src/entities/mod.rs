@@ -16,6 +16,7 @@ use sim::game::Event;
 use sim::world::ShotKind;
 
 use crate::GameContent;
+use crate::mesh::{arc, profile};
 use crate::session::{Session, SimEvent};
 use crate::shading::{
     EditionKind, EditionMat, FxMat, FxMode, LaserMat, Surface, make_edition_mat, make_fx_mat,
@@ -29,8 +30,9 @@ const FLASH_SECS: f32 = 0.1;
 const HOVER: f32 = 1.0;
 /// How high a geyser lifts what it catches.
 const LIFT: f32 = 0.9;
-/// Height that lines across the air are drawn at: where shells fly.
+/// Height of shots and aim lines.
 const LINE_HEIGHT: f32 = 0.6;
+const BEAM_HEIGHT: f32 = LINE_HEIGHT + 0.35;
 
 #[derive(Component)]
 struct BodyView {
@@ -191,7 +193,7 @@ fn sync(
             radius: body.radius,
             half_length: body.half_length,
             seed: body.uid,
-            main,
+            main: main.clone(),
             style: &style,
             shield_arc: param("armor_half_deg", 65.0).to_radians(),
             reach: param("reach", 4.0),
@@ -201,40 +203,20 @@ fn sync(
             .id();
         let parts: Vec<_> = parts
             .into_iter()
-            .enumerate()
-            .map(|(i, part)| {
-                let use_crystal_ed = i == 0 && body.look == Look::Crystal && !body.foe;
-                let use_boulder_ed = i == 0 && body.look == Look::Boulder;
-                let id = if use_crystal_ed {
-                    commands
-                        .spawn((
-                            Mesh3d(meshes.add(part.mesh)),
-                            MeshMaterial3d(style.crystal_ed.clone()),
-                            part.transform,
-                            Visibility::default(),
-                        ))
-                        .id()
-                } else if use_boulder_ed {
-                    commands
-                        .spawn((
-                            Mesh3d(meshes.add(part.mesh)),
-                            MeshMaterial3d(style.boulder_ed.clone()),
-                            part.transform,
-                            Visibility::default(),
-                        ))
-                        .id()
-                } else {
-                    commands
-                        .spawn((
-                            Mesh3d(meshes.add(part.mesh)),
-                            MeshMaterial3d(part.material.clone()),
-                            part.transform,
-                            Visibility::default(),
-                        ))
-                        .id()
-                };
-                commands.entity(model).add_child(id);
-                (id, part.material)
+            .map(|(paint, mesh)| {
+                let mut part = commands.spawn((ChildOf(model), Mesh3d(meshes.add(mesh))));
+                match body.look {
+                    Look::Crystal if paint == main => {
+                        part.insert(MeshMaterial3d(style.crystal_ed.clone()));
+                    }
+                    Look::Boulder if paint == main => {
+                        part.insert(MeshMaterial3d(style.boulder_ed.clone()));
+                    }
+                    _ => {
+                        part.insert(MeshMaterial3d(paint.clone()));
+                    }
+                }
+                (part.id(), paint)
             })
             .collect();
         let root = commands
@@ -295,7 +277,7 @@ fn sync(
             commands.entity(root).add_child(ring);
 
             // Sanctum Wardens also get an outer Balatro Polychrome ground aura ring!
-            if body.radius >= 1.6 {
+            if matches!(body.look, Look::Bastion | Look::Pendulum | Look::Weaver) {
                 let outer_r = body.radius * 1.56;
                 let aura_mat = editions.add(make_edition_mat(
                     Color::srgb(0.95, 0.35, 0.55),
@@ -347,7 +329,7 @@ fn sync(
                 }
                 Look::Mirror => {
                     // Holographic Balatro edition pane on reflective mirrors screams "BOUNCE HERE!".
-                    let pane_w = body.half_length * 1.88;
+                    let pane_w = body.half_length * 2.0;
                     let holo = editions.add(make_edition_mat(
                         Color::srgb(0.62, 0.94, 1.0),
                         LinearRgba::new(0.18, 0.55, 0.72, 1.0),
@@ -359,7 +341,7 @@ fn sync(
                     ));
                     let pane = commands
                         .spawn((
-                            Mesh3d(meshes.add(Cuboid::new(pane_w.max(0.8), 1.05, 0.12))),
+                            Mesh3d(meshes.add(Cuboid::new(pane_w, 1.05, 0.12))),
                             MeshMaterial3d(holo),
                             Transform::from_xyz(0.0, 0.72, 0.0),
                             NotShadowCaster,
@@ -376,7 +358,7 @@ fn sync(
                     });
                     let bar = commands
                         .spawn((
-                            Mesh3d(meshes.add(Cuboid::new(pane_w.max(0.9), 0.03, 0.16))),
+                            Mesh3d(meshes.add(Cuboid::new(pane_w, 0.03, 0.16))),
                             MeshMaterial3d(bar_mat),
                             Transform::from_xyz(0.0, 0.025, 0.0),
                             NotShadowCaster,
@@ -517,7 +499,7 @@ fn pose(body: &Body, time: f32, model: &mut Transform, travelled: Vec2) {
     match body.look {
         // Rolls rather than turns.
         Look::Boulder => {
-            height += body.radius * 0.92;
+            height += body.radius * 0.99;
             let distance = travelled.length();
             if distance > 1e-4 {
                 let along = Vec3::new(travelled.x, 0.0, travelled.y) / distance;
@@ -525,7 +507,7 @@ fn pose(body: &Body, time: f32, model: &mut Transform, travelled: Vec2) {
                 model.rotate(Quat::from_axis_angle(*axis, distance / body.radius));
             }
         }
-        Look::Bell => height += body.radius * 0.8,
+        Look::Bell | Look::Pendulum => height += body.radius * 0.8,
         Look::Pebble if body.vel.length_squared() > 0.2 => {
             height += (time * 9.0 + phase * 1.7).sin().abs() * 0.12;
         }
@@ -538,11 +520,17 @@ fn pose(body: &Body, time: f32, model: &mut Transform, travelled: Vec2) {
         } else {
             0.0
         };
-        model.rotation = Quat::from_rotation_z(wobble);
+        let swing = match body.look {
+            Look::Bell | Look::Pendulum => (time * 2.8 + phase).sin() * 0.13,
+            _ => 0.0,
+        };
+        model.rotation = Quat::from_rotation_z(wobble + swing);
     }
     // A wounded thing sags.
-    let sag = if body.health < body.max_health {
-        0.75
+    // Keep gun barrels and laser optics lined up with their projectiles.
+    let sag = if body.health < body.max_health && !matches!(body.look, Look::Turret | Look::Lancer)
+    {
+        0.85
     } else {
         1.0
     };
@@ -590,53 +578,33 @@ fn animate(
                 1.35,
                 body.uid as f32 * 0.17,
             ));
-            let segs = 3u32;
-            let seg_angle = (half_plate * 2.0) / segs as f32;
-            let seg_w = (2.0 * ring_r * (seg_angle * 0.5).sin()).max(0.22);
-            let slab_mesh = meshes.add(Cuboid::new(seg_w, 1.55, 0.28));
-            let rail_mesh = meshes.add(Cuboid::new(seg_w * 1.04, 0.16, 0.36));
-            let glow_mesh = meshes.add(Cuboid::new(seg_w * 0.96, 0.24, 0.34));
-            let step = std::f32::consts::TAU / count.max(1) as f32;
+            // The root faces the centre of plate zero. Radial cuts leave the
+            // gaps open all the way from the inside rail to the outside edge.
+            let slab = meshes.add(arc(5, half_plate, ring_r - 0.17, ring_r + 0.14, 1.52));
+            let rail = meshes.add(arc(5, half_plate, ring_r - 0.22, ring_r + 0.2, 0.16));
+            let band = meshes.add(arc(5, half_plate, ring_r - 0.19, ring_r + 0.17, 0.24));
             for i in 0..count {
-                let plate_center = i as f32 * step;
-                for s in 0..segs {
-                    let rel =
-                        plate_center + ((s as f32 + 0.5) / segs as f32 * 2.0 - 1.0) * half_plate;
-                    let at = Vec3::new(rel.sin(), 0.0, -rel.cos()) * ring_r;
-                    let turn = Quat::from_rotation_y(-rel);
-                    let slab = commands
-                        .spawn((
-                            Mesh3d(slab_mesh.clone()),
-                            MeshMaterial3d(style.ink.clone()),
-                            Transform::from_translation(at + Vec3::Y * 0.88).with_rotation(turn),
-                        ))
-                        .id();
-                    let top_rail = commands
-                        .spawn((
-                            Mesh3d(rail_mesh.clone()),
-                            MeshMaterial3d(style.brass.clone()),
-                            Transform::from_translation(at + Vec3::Y * 1.66).with_rotation(turn),
-                        ))
-                        .id();
-                    let bot_rail = commands
-                        .spawn((
-                            Mesh3d(rail_mesh.clone()),
-                            MeshMaterial3d(style.brass.clone()),
-                            Transform::from_translation(at + Vec3::Y * 0.14).with_rotation(turn),
-                        ))
-                        .id();
-                    let glow_band = commands
-                        .spawn((
-                            Mesh3d(glow_mesh.clone()),
-                            MeshMaterial3d(barrier_mat.clone()),
-                            Transform::from_translation(at + Vec3::Y * 0.92).with_rotation(turn),
-                            NotShadowCaster,
-                        ))
-                        .id();
-                    commands
-                        .entity(root)
-                        .add_children(&[slab, top_rail, bot_rail, glow_band]);
+                let turn = Quat::from_rotation_y(std::f32::consts::TAU * i as f32 / count as f32);
+                let at = |y| Transform::from_xyz(0.0, y, 0.0).with_rotation(turn);
+                for (mesh, paint, y) in [
+                    (&slab, &style.ink, 0.9),
+                    (&rail, &style.brass, 1.66),
+                    (&rail, &style.brass, 0.14),
+                ] {
+                    commands.spawn((
+                        ChildOf(root),
+                        Mesh3d(mesh.clone()),
+                        MeshMaterial3d(paint.clone()),
+                        at(y),
+                    ));
                 }
+                commands.spawn((
+                    ChildOf(root),
+                    Mesh3d(band.clone()),
+                    MeshMaterial3d(barrier_mat.clone()),
+                    at(0.92),
+                    NotShadowCaster,
+                ));
             }
         }
         let pos = body.prev_pos.lerp(body.pos, alpha);
@@ -832,40 +800,28 @@ fn flyer_meshes(
             Visibility::Hidden,
         ));
     }
-    let dart_mesh = meshes.add(
-        Cone {
-            radius: 0.16,
-            height: 0.78,
-        }
-        .mesh()
-        .resolution(6)
-        .build(),
-    );
-    let chime_mesh = meshes.add(
-        Sphere::new(0.28)
-            .mesh()
-            .ico(0)
-            .expect("no subdivision is always valid"),
-    );
+    let dart_mesh = meshes.add(profile(
+        6,
+        &[(-0.39, 0.13), (-0.22, 0.09), (-0.12, 0.18), (0.39, 0.0)],
+    ));
+    let chime_mesh = meshes.add(profile(
+        8,
+        &[(-0.26, 0.0), (-0.1, 0.28), (0.09, 0.25), (0.26, 0.0)],
+    ));
     let bastion_mesh = meshes.add(models::rock(0.28, 13));
-    let prism_mesh = meshes.add(
-        Cone {
-            radius: 0.20,
-            height: 0.62,
-        }
-        .mesh()
-        .resolution(4)
-        .build(),
-    );
+    let prism_mesh = meshes.add(profile(4, &[(-0.32, 0.0), (-0.07, 0.23), (0.4, 0.0)]));
     commands.insert_resource(FlyerMeshes {
-        shot: meshes.add(Sphere::new(0.24)),
+        shot: meshes.add(profile(8, &[(-0.22, 0.0), (0.0, 0.26), (0.22, 0.0)])),
         dart: dart_mesh,
         chime: chime_mesh,
         bastion: bastion_mesh,
         prism: prism_mesh,
-        shard: meshes.add(models::rock(0.2, 3)),
-        pickup: meshes.add(Torus::new(0.22, 0.4)),
-        slab: meshes.add(Cuboid::new(1.5, 0.35, 1.5)),
+        shard: meshes.add(
+            profile(4, &[(-0.2, 0.0), (0.0, 0.21), (0.2, 0.0)])
+                .rotated_by(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
+        ),
+        pickup: meshes.add(arc(8, std::f32::consts::PI, 0.22, 0.4, 0.12)),
+        slab: meshes.add(models::slab()),
     });
     commands.insert_resource(ShotMaterials {
         dart: editions.add(make_edition_mat(
@@ -990,14 +946,14 @@ fn flyers(
                     Color::srgb(1.0, 0.48, 0.16),
                 ),
                 ShotKind::Prism => {
-                    let rot = Quat::from_rotation_arc(Vec3::Z, dir)
-                        * Quat::from_rotation_z(elapsed * 7.0);
+                    let rot = Quat::from_rotation_arc(Vec3::Y, dir)
+                        * Quat::from_rotation_y(elapsed * 7.0);
                     (
                         &meshes.prism,
                         &shot_mats.prism,
                         at(pos, LINE_HEIGHT)
                             .with_rotation(rot)
-                            .with_scale(Vec3::new(0.85, 0.85, 1.65)),
+                            .with_scale(Vec3::new(0.85, 1.45, 0.85)),
                         Color::srgb(0.95, 0.36, 1.0),
                     )
                 }
@@ -1312,7 +1268,7 @@ fn lasers(
     let pulse = 0.88 + 0.14 * (t * 28.0).sin();
     let slow_pulse = 0.82 + 0.18 * (t * 10.0).sin();
     let night_boost = 1.0 + (1.0 - day_cycle.daylight) * 0.85;
-    let beam_y = LINE_HEIGHT + 0.35;
+    let beam_y = BEAM_HEIGHT;
 
     let mut idx = 0usize;
     let mut wanted = session.game.world.lasers.iter();

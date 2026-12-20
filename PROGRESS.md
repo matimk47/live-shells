@@ -10,7 +10,38 @@
 | 5: Seamless world stitching, wardens and persistence | Done (2026-12-19); owner approved ("Continue to the next phase") |
 | 6: Pause menu, polish and verification | Done (2026-12-19); owner approved ("Yeah it feels fine") |
 
-## Now: releases for Linux, Windows and macOS
+## Entity models (2026-12-20)
+
+- Redrew the skater, six enemies, six hazards, practice target and three Wardens in the
+  matte, faceted style. The Wardens have their own looks in the content files. The Bastion
+  has only its rotating armour, the Pendulums are jade bells and the Weaver is a suspended
+  diamond. Guard and Bastion plates end at the simulated angles.
+- After the close-up review, the skater wears a peaked hood and casts with open hands.
+  Both wrists follow the primed shell's idle motion and spread farther apart for the Heavy
+  Slug. The elbow solve keeps each sleeve at a fixed length. The scarf follows the collar.
+- Shots alternate hands. The leading wrist flicks up as the fingers fan out, curl and
+  reopen. The other hand sweeps out and tucks in by the ribs. With an empty clip the lead
+  palm stays raised for recall. The torso twists and rocks back over the runners, with
+  stronger recoil for heavy or supercharged shots. Rapid shots start from the current pose.
+- When the player holds recall, the skater extends an open palm once a shell can return.
+  On release the fingers hook and the shoulder pulls back, guiding the return with the
+  other hand. A tap includes a short reach. Both hands cushion a catch, then sweep high
+  and open with the gold burst on Perfect Catch. A late upgrade blends from the catch
+  already in progress. These gestures follow the simulation without changing catch timing.
+- All seven shells share their cuts and frames with the rewards above the gates. Reworked
+  projectiles, shards, pickups, shield petals and the trap rigging. The Prism shot points
+  along its velocity and the slab keeps its shape when it falls. Updated planters, statues
+  and amphorae. Collision, damage and pacing are unchanged.
+- The model builder uses the arena's mesh welding to draw rigid parts together by material.
+  Added tests for tip geometry, face winding, shield edges, arm reach, finger motion and
+  firing again during recovery, plus held and tapped recall, late Perfect Catch and
+  overlapping catches. The full gate passed with 195 tests.
+- Checked the roster in staged headless screenshots by day and night, in Pixel Mode and
+  8-Bit Mode. Recorded both hands firing with Kinetic and Heavy Slug, plus a normal
+  recall and Perfect Catch with Kinetic. Checked fights, gates and props from the normal
+  demo camera. No manual playtest or frame-time benchmark.
+
+## Releases for Linux, Windows and macOS
 
 Asked for by the owner (2026-12-19):
 

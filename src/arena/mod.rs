@@ -17,7 +17,7 @@ use sim::content::{PatchKind, WallKind};
 
 use crate::GameContent;
 use crate::entities::rock;
-use crate::mesh::{Brush, block, scatter};
+use crate::mesh::{Brush, Welds, block, scatter, weld};
 use crate::session::Session;
 use crate::shading::{
     EditionKind, EditionMat, Floor, PONDS, POSTS, PatchMat, PatchUniform, StoneMat, Surface,
@@ -173,23 +173,6 @@ fn floor_mesh(arena: &Arena) -> Mesh {
 
 fn faceted(mesh: Mesh) -> Mesh {
     mesh.with_duplicated_vertices().with_computed_flat_normals()
-}
-
-/// Meshes gathered by the material they wear.
-type Welds<M> = Vec<(Handle<M>, Mesh)>;
-
-/// Adds `mesh`, moved to `at`, to whatever already wears `material`. Arena materials are
-/// flat colour, so positions and normals are all a mesh needs.
-fn weld<M: Asset>(welds: &mut Welds<M>, mesh: Mesh, material: &Handle<M>, at: Transform) {
-    let mut mesh = mesh.with_duplicated_vertices();
-    mesh.remove_attribute(Mesh::ATTRIBUTE_UV_0);
-    let mesh = mesh.transformed_by(at);
-    match welds.iter_mut().find(|(other, _)| other == material) {
-        Some((_, whole)) => whole
-            .merge(&mesh)
-            .expect("every part has positions and normals only"),
-        None => welds.push((material.clone(), mesh)),
-    }
 }
 
 /// Spawns the arena. What never moves is welded into one mesh for each material, since the

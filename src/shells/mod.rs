@@ -9,10 +9,10 @@ use sim::shell::ShellState;
 use sim::tuning::shell as tune;
 
 use crate::GameContent;
-use crate::entities::rock;
+use crate::mesh::{arc, profile};
 use crate::session::Session;
-use crate::shading::{EditionKind, EditionMat, Surface, make_edition_mat};
-use crate::style::{Style, Tints};
+use crate::shading::{EditionKind, EditionMat, make_edition_mat};
+use crate::style::Style;
 use crate::vfx::Glows;
 
 /// Visual size is a little generous for reading from a couch.
@@ -57,7 +57,68 @@ fn configure_lines(mut store: ResMut<GizmoConfigStore>) {
     store.config_mut::<DefaultGizmoConfigGroup>().0.line.width = 3.0;
 }
 
-fn edition_for_behavior(behavior: &str) -> (EditionKind, f32) {
+/// The same cuts and frames are used in hand, in flight and above a door.
+/// Keep a generous coloured centre even when the frame is seen edge-on.
+pub(crate) fn model(behavior: &str, radius: f32) -> (Mesh, Mesh) {
+    use std::f32::consts::PI;
+    let ball = || {
+        profile(
+            10,
+            &[
+                (-0.94, 0.28),
+                (-0.62, 0.76),
+                (0.0, 1.0),
+                (0.62, 0.76),
+                (0.94, 0.28),
+            ],
+        )
+    };
+    let (core, rim) = match behavior {
+        "heavy_slug" => (
+            profile(8, &[(-0.81, 0.69), (-0.53, 1.0), (0.53, 1.0), (0.81, 0.69)]),
+            arc(8, PI, 0.81, 1.08, 0.44),
+        ),
+        "prism" => (
+            profile(3, &[(-0.92, 0.0), (-0.28, 1.27), (0.29, 1.27), (0.96, 0.0)]),
+            arc(3, PI, 1.14, 1.43, 0.19),
+        ),
+        "arc" => (
+            profile(12, &[(-0.51, 0.45), (0.0, 1.24), (0.51, 0.45)]),
+            arc(12, PI, 0.91, 1.28, 0.15),
+        ),
+        "tether" => {
+            let mut cuffs = arc(8, PI, 0.78, 1.13, 0.19).translated_by(Vec3::Y * 0.39);
+            cuffs
+                .merge(&arc(8, PI, 0.78, 1.13, 0.19).translated_by(Vec3::NEG_Y * 0.39))
+                .unwrap();
+            (
+                profile(
+                    8,
+                    &[(-0.96, 0.28), (-0.51, 0.98), (0.51, 0.98), (0.96, 0.28)],
+                ),
+                cuffs.rotated_by(Quat::from_rotation_z(1.05)),
+            )
+        }
+        "vortex" => (
+            profile(8, &[(-0.86, 0.0), (0.0, 0.86), (0.86, 0.0)]),
+            arc(12, PI, 1.08, 1.48, 0.21).rotated_by(Quat::from_rotation_z(0.55)),
+        ),
+        "curved_recall" => (
+            ball().scaled_by(Vec3::splat(0.82)),
+            arc(10, PI * 0.71, 0.96, 1.36, 0.29),
+        ),
+        _ => (
+            ball(),
+            arc(10, PI, 0.91, 1.06, 0.165).rotated_by(Quat::from_rotation_z(-0.62)),
+        ),
+    };
+    (
+        core.scaled_by(Vec3::splat(radius)),
+        rim.scaled_by(Vec3::splat(radius)),
+    )
+}
+
+pub(crate) fn edition_for_behavior(behavior: &str) -> (EditionKind, f32) {
     match behavior {
         "prism" => (EditionKind::Polychrome, 1.05),
         "arc" => (EditionKind::Polychrome, 0.85),
@@ -74,9 +135,7 @@ fn match_clip(
     session: Res<Session>,
     content: Res<GameContent>,
     style: Res<Style>,
-    mut tints: ResMut<Tints>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<Surface>>,
     mut editions: ResMut<Assets<EditionMat>>,
     views: Query<Entity, Or<(With<ShellView>, With<ContactShadow>)>>,
     mut built: Local<Vec<Arc<str>>>,
@@ -91,10 +150,6 @@ fn match_clip(
     }
     let disc = meshes.add(Circle::new(VISUAL_RADIUS * 0.9));
     for (index, (kit, shell)) in kits.iter().zip(&session.game.shells).enumerate() {
-        let normal = kit.color.map_or_else(
-            || style.shell.clone(),
-            |rgb| tints.get(&mut materials, rgb, 7),
-        );
         let behavior = content
             .0
             .shell_def(&kit.id)
@@ -113,30 +168,8 @@ fn match_clip(
             base_intensity,
             index as f32 * 0.28,
         ));
-        // Few enough faces that each one reads as a cut.
-        let ball = Sphere::new(VISUAL_RADIUS)
-            .mesh()
-            .ico(1)
-            .expect("one subdivision is well within limits");
-        let core = match behavior {
-            "heavy_slug" => rock(VISUAL_RADIUS, 7),
-            // A cut gem.
-            "prism" => Sphere::new(VISUAL_RADIUS * 1.15)
-                .mesh()
-                .ico(0)
-                .expect("no subdivision is always valid")
-                .with_duplicated_vertices()
-                .with_computed_flat_normals(),
-            "arc" => ball.scaled_by(Vec3::new(1.2, 0.55, 1.2)),
-            _ => ball,
-        };
-        // A band marks the shells that act on things around them.
-        let band = match behavior {
-            "tether" => Some((0.0, VISUAL_RADIUS * 1.25)),
-            "vortex" => Some((FRAC_PI_2 * 0.35, VISUAL_RADIUS * 1.55)),
-            _ => None,
-        };
-        let size = shell.stats.mass.clamp(0.5, 4.0).powf(0.22);
+        let (core, rim) = model(behavior, VISUAL_RADIUS);
+        let size = visual_scale(shell.stats.mass);
         let light = commands
             .spawn((
                 PointLight {
@@ -168,26 +201,9 @@ fn match_clip(
             ))
             .add_child(light)
             .id();
-        // Sleek fine brass collar around every precision shell.
-        if behavior != "tether" && behavior != "vortex" {
-            let collar = commands
-                .spawn((
-                    Mesh3d(meshes.add(Torus::new(VISUAL_RADIUS * 0.96, VISUAL_RADIUS * 1.07))),
-                    MeshMaterial3d(style.brass.clone()),
-                ))
-                .id();
-            commands.entity(view).add_child(collar);
-        }
-        if let Some((tilt, radius)) = band {
-            let ring = commands
-                .spawn((
-                    Mesh3d(meshes.add(Torus::new(radius - 0.05, radius + 0.03))),
-                    MeshMaterial3d(normal.clone()),
-                    Transform::from_rotation(Quat::from_rotation_z(tilt)),
-                ))
-                .id();
-            commands.entity(view).add_child(ring);
-        }
+        commands
+            .entity(view)
+            .with_child((Mesh3d(meshes.add(rim)), MeshMaterial3d(style.brass.clone())));
         commands.spawn((
             ContactShadow { index },
             Mesh3d(disc.clone()),
@@ -195,6 +211,15 @@ fn match_clip(
             Transform::from_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
         ));
     }
+}
+
+pub(crate) fn visual_scale(mass: f32) -> f32 {
+    mass.clamp(0.5, 4.0).powf(0.22)
+}
+
+/// The primed shell and the skater's open palms rise together.
+pub(crate) fn suspension(time: f32) -> f32 {
+    0.115 + (time * 2.7).sin() * 0.09
 }
 
 fn animate(
@@ -250,11 +275,14 @@ fn animate(
             }
         };
         let height = match shell.state {
+            ShellState::Idle if is_next => HOVER + suspension(elapsed),
             ShellState::Sitting => HOVER + (elapsed * 3.0 + view.index as f32).sin() * 0.08,
             _ => HOVER,
         };
         transform.translation = Vec3::new(position.x, height, position.y);
         transform.scale = Vec3::splat(scale * view.size);
+        transform.rotation =
+            Quat::from_rotation_y(elapsed * 1.65 + view.index as f32) * Quat::from_rotation_x(0.35);
         placed[view.index] = position;
 
         let (tint, strength) = if shell.supercharged || shell.overdrive || shell.heat > 0.0 {

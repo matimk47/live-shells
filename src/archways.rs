@@ -9,9 +9,7 @@ use bevy::prelude::*;
 
 use crate::GameContent;
 use crate::session::Session;
-use crate::shading::{
-    EditionKind, EditionMat, FxMat, FxMode, Surface, make_edition_mat, make_fx_mat,
-};
+use crate::shading::{EditionMat, FxMat, FxMode, Surface, make_edition_mat, make_fx_mat};
 use crate::style::Style;
 use crate::vfx::ParticleStore;
 
@@ -118,19 +116,6 @@ pub fn theme_color(risky: bool) -> Color {
     }
 }
 
-fn reward_edition(content: &GameContent, shell: &str) -> EditionKind {
-    match content
-        .0
-        .shell_def(shell)
-        .map_or("", |d| d.behavior_id.as_str())
-    {
-        "prism" | "arc" => EditionKind::Polychrome,
-        "tether" => EditionKind::Holographic,
-        "vortex" => EditionKind::Negative,
-        _ => EditionKind::Foil,
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn rebuild(
     mut commands: Commands,
@@ -162,7 +147,6 @@ fn rebuild(
         let portal_mesh = meshes.add(Rectangle::new(3.18, 1.72));
         let runner_mesh = meshes.add(Cuboid::new(3.1, 0.04, 2.35));
         let chevron_mesh = meshes.add(Cuboid::new(1.55, 0.05, 0.24));
-        let orb_mesh = meshes.add(Sphere::new(0.46).mesh().ico(0).unwrap());
         let halo_mesh = meshes.add(
             Torus::new(0.56, 0.62)
                 .mesh()
@@ -279,6 +263,11 @@ fn rebuild(
 
                 // Orb uses matching Balatro edition shader: dimmed preview while locked,
                 // blazing when open.
+                let behavior = content
+                    .0
+                    .shell_def(&arch.shell)
+                    .map_or("", |d| d.behavior_id.as_str());
+                let (core, rim) = crate::shells::model(behavior, 0.42);
                 let orb_col = reward_color(&content, &arch.shell, style.shell_color);
                 let orb_mat = editions.add(make_edition_mat(
                     if lit {
@@ -289,7 +278,7 @@ fn rebuild(
                     LinearRgba::from(orb_col) * if lit { 1.65 } else { 0.25 },
                     0.15,
                     0.60,
-                    reward_edition(&content, &arch.shell),
+                    crate::shells::edition_for_behavior(behavior).0,
                     if lit { 1.45 } else { 0.45 },
                     phase * 0.4,
                 ));
@@ -297,12 +286,15 @@ fn rebuild(
                     .spawn((
                         ChildOf(root),
                         RewardOrb(phase),
-                        Mesh3d(orb_mesh.clone()),
+                        Mesh3d(meshes.add(core)),
                         MeshMaterial3d(orb_mat),
                         Transform::from_xyz(0.0, ORB_BASE_Y, 1.05),
                     ))
                     .id();
 
+                commands
+                    .entity(orb)
+                    .with_child((Mesh3d(meshes.add(rim)), MeshMaterial3d(style.brass.clone())));
                 let spawned = [inlay, runner, left, right, orb];
                 if lit {
                     lit_parts = spawned.to_vec();

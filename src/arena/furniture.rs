@@ -15,7 +15,7 @@ use sim::props::Prop;
 
 use super::{ArenaLight, faceted};
 use crate::entities::rock;
-use crate::mesh::scatter;
+use crate::mesh::{profile, scatter, weld};
 use crate::session::{Session, SimEvent};
 use crate::style::Style;
 
@@ -183,6 +183,7 @@ fn whole(kind: DecorKind, variant: usize, style: &Style) -> Kit {
             k.taper(0.30, 0.11, 0.18, 8, clay, v(0.0, 0.70, 0.0));
             k.drum(0.11, 0.22, 8, clay, v(0.0, 0.88, 0.0));
             k.taper(0.12, 0.18, 0.08, 8, clay, v(0.0, 1.10, 0.0));
+            k.drum(0.125, 0.012, 8, ink, v(0.0, 1.18, 0.0));
             k.drum(0.372, 0.07, 8, band, v(0.0, 0.47, 0.0));
             for side in SIDES_OF_CENTRE {
                 k.strut(
@@ -356,10 +357,24 @@ fn whole(kind: DecorKind, variant: usize, style: &Style) -> Kit {
             k.slab(v(0.80, 0.42, 0.80), clay, v(0.0, 0.21, 0.0));
             k.slab(v(0.90, 0.09, 0.90), clay, v(0.0, 0.46, 0.0));
             k.slab(v(0.74, 0.03, 0.74), wood, v(0.0, 0.51, 0.0));
-            let seed = variant as u32 * 9 + 2;
-            k.lump(0.34, seed, grass, v(0.0, 0.76, 0.0), v(1.0, 0.85, 1.0));
-            k.lump(0.24, seed + 1, leaf, v(0.20, 0.92, -0.10), Vec3::ONE);
-            k.lump(0.22, seed + 2, leaf, v(-0.21, 0.74, 0.16), Vec3::ONE);
+            // Two staggered whorls of folded, pointed leaves.
+            for i in 0..10 {
+                let yaw = i as f32 * TAU / 10.0 + variant as f32;
+                let curl = scatter(variant as u32 * 10 + i) * 0.28;
+                let (tilt, paint) = if i % 2 == 0 {
+                    (0.83, grass)
+                } else {
+                    (0.23, leaf)
+                };
+                let turn = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(tilt + curl);
+                k.put(
+                    profile(4, &[(0.0, 0.06), (0.31, 0.18), (0.68, 0.0)]),
+                    paint,
+                    Transform::from_xyz(0.0, 0.5, 0.0)
+                        .with_rotation(turn)
+                        .with_scale(v(1.0, 1.0, 0.42)),
+                );
+            }
         }
         DecorKind::Rack => {
             for side in SIDES_OF_CENTRE {
@@ -429,10 +444,19 @@ fn whole(kind: DecorKind, variant: usize, style: &Style) -> Kit {
         DecorKind::Statue => {
             k.drum(0.54, 0.16, 8, &style.wall_alt, Vec3::ZERO);
             k.drum(0.42, 0.24, 8, &style.wall_top, v(0.0, 0.16, 0.0));
-            k.taper(0.30, 0.18, 0.72, 6, pale, v(0.0, 0.40, 0.0));
-            k.slab(v(0.54, 0.17, 0.28), pale, v(0.0, 1.16, 0.0));
-            k.gem(0.19, pale, v(0.0, 1.42, 0.02), Vec3::ONE);
-            k.taper(0.22, 0.02, 0.30, 6, &style.wall, v(0.0, 1.46, -0.03));
+            // A stone echo of the skater, with the same hood and dark face opening.
+            k.put(
+                profile(8, &[(0.4, 0.33), (0.96, 0.19), (1.17, 0.27)]),
+                pale,
+                Transform::default(),
+            );
+            k.taper(0.34, 0.21, 0.18, 8, &style.wall_top, v(0.0, 1.1, 0.0));
+            k.put(
+                profile(8, &[(1.25, 0.19), (1.45, 0.24), (1.63, 0.12)]),
+                pale,
+                Transform::default(),
+            );
+            k.gem(0.15, &style.wall_alt, v(0.0, 1.4, 0.17), v(1.0, 0.93, 0.62));
             for side in SIDES_OF_CENTRE {
                 k.strut(
                     v(side * 0.24, 1.17, 0.0),
@@ -567,15 +591,7 @@ fn remains(kind: DecorKind, variant: usize, style: &Style) -> Kit {
 fn merged(kit: Kit) -> Vec<(Paint, Mesh)> {
     let mut welded: Vec<(Paint, Mesh)> = Vec::new();
     for (mesh, paint, at) in kit.0 {
-        let mut mesh = mesh.with_duplicated_vertices();
-        mesh.remove_attribute(Mesh::ATTRIBUTE_UV_0);
-        let mesh = mesh.transformed_by(at);
-        match welded.iter_mut().find(|(other, _)| *other == paint) {
-            Some((_, whole)) => whole
-                .merge(&mesh)
-                .expect("every part has positions and normals only"),
-            None => welded.push((paint, mesh)),
-        }
+        weld(&mut welded, mesh, &paint, at);
     }
     welded
 }

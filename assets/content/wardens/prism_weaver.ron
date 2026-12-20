@@ -6,7 +6,7 @@
     radius: 1.8,
     health: 19.0,
     body: (mass: 6.0, drag: 2.5, airborne: true, contact: true),
-    look: Crystal,
+    look: Weaver,
     color: Some("#C9A45C"),
     params: {"telegraph_secs": 0.85, "shot_speed": 12.6, "cooldown_secs": 1.05},
 )

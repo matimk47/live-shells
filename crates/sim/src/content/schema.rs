@@ -605,7 +605,7 @@ pub struct Blast {
     pub damage: f32,
 }
 
-/// Graybox shape the view draws.
+/// Model the view draws. Independent of behaviour.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 pub enum Look {
     #[default]
@@ -622,4 +622,7 @@ pub enum Look {
     Knot,
     Charger,
     Lancer,
+    Bastion,
+    Pendulum,
+    Weaver,
 }

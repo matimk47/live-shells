@@ -446,7 +446,7 @@ fn create(
         0.85,
         0.0,
         EditionKind::Polychrome,
-        1.15,
+        0.48,
         0.08,
     ));
     let boulder_ed = editions.add(make_edition_mat(
