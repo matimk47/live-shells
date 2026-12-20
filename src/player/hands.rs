@@ -86,11 +86,17 @@ pub(super) fn spawn(commands: &mut Commands, root: Entity, s: &Style, meshes: &m
                 .spawn((ChildOf(root), Transform::default(), Visibility::default()))
                 .id();
             for (material, mesh) in piece.0 {
-                commands.spawn((
-                    ChildOf(joint),
-                    Mesh3d(meshes.add(mesh)),
-                    MeshMaterial3d(material),
-                ));
+                let is_cloak = material == s.player;
+                let e = commands
+                    .spawn((
+                        ChildOf(joint),
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(material),
+                    ))
+                    .id();
+                if is_cloak {
+                    commands.entity(e).insert(crate::profiles::CloakPart);
+                }
             }
             joint
         });

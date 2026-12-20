@@ -11,7 +11,7 @@ use sim::registry::Catalog;
 use sim::tuning::shell::MAX_CLIP;
 
 use crate::GameContent;
-use crate::input::{AimSource, Pointer};
+use crate::input::{AimSource, InputDevice, Pointer};
 use crate::session::{DEFAULT_SHAPE, SANDBOX_SHAPE, Session, SimEvent};
 use crate::ui::Paused;
 
@@ -267,6 +267,7 @@ fn readout(
     session: Res<Session>,
     content: Res<GameContent>,
     source: Res<AimSource>,
+    device: Res<InputDevice>,
     pointer: Res<Pointer>,
     pads: Query<(&Name, &Gamepad)>,
     mut text: Query<(Entity, &mut Text), With<Readout>>,
@@ -284,9 +285,13 @@ fn readout(
         .get(session.region)
         .map_or("?", |r| r.name.as_str());
     let ids = spawnables(&content);
+    let controls = match *device {
+        InputDevice::Gamepad => "D-pad pick  LB act  X clear  Y clip  R3 reset  View leave",
+        InputDevice::Kbm => "Arrows pick  T act  C clear  K clip  R reset  F1 leave",
+    };
     let mut lines = vec![
         format!("SANDBOX  |  {region}  |  aim: {:?}", *source),
-        "D-pad/arrows pick  LB/T act  X/C clear  Y/K clip  R3/R reset  View/F1 leave".into(),
+        controls.into(),
     ];
     for (i, row) in ROWS.into_iter().enumerate() {
         let value = match row {

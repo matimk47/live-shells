@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use sim::tuning::player as tune;
 
 use crate::mesh::{Brush, Faces, Model, profile};
-use crate::session::Session;
+use crate::session::{Session, gate_sink};
 use crate::shading::Surface;
 use crate::style::{Style, Tints};
 use crate::vfx::Glows;
@@ -203,11 +203,17 @@ fn spawn(mut commands: Commands, style: Res<Style>, mut meshes: ResMut<Assets<Me
         .id();
     for (parent, model) in [(root, runners(&style)), (torso, coat(&style))] {
         for (paint, mesh) in model.0 {
-            commands.spawn((
-                ChildOf(parent),
-                Mesh3d(meshes.add(mesh)),
-                MeshMaterial3d(paint),
-            ));
+            let is_cloak = paint == style.player;
+            let e = commands
+                .spawn((
+                    ChildOf(parent),
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(paint),
+                ))
+                .id();
+            if is_cloak {
+                commands.entity(e).insert(crate::profiles::CloakPart);
+            }
         }
     }
     hands::spawn(&mut commands, torso, &style, &mut meshes);
@@ -240,11 +246,43 @@ fn follow(
     let player = &session.game.player;
     let pos = player.prev_pos.lerp(player.pos, fixed.overstep_fraction());
     let bob = (time.elapsed_secs() * 4.2).sin() * 0.035;
-    transform.translation = Vec3::new(pos.x, bob, pos.y);
+    let drop_total = crate::session::DROP_IN_SECS;
+    let (drop_y, squash) = if session.run.drop_in > 0.0 {
+        let p = 1.0 - (session.run.drop_in / drop_total).clamp(0.0, 1.0);
+        if p < 0.62 {
+            // Fast gravity drop from above onto the sunlit flagstones.
+            let t = p / 0.62;
+            let height = 5.4 * (1.0 - t * t);
+            (
+                height,
+                Vec3::new(0.92 + 0.08 * t, 1.12 - 0.12 * t, 0.92 + 0.08 * t),
+            )
+        } else {
+            // Crisp elastic landing squash and settle.
+            let t = (p - 0.62) / 0.38;
+            let pulse = (t * std::f32::consts::PI).sin() * (1.0 - t * 0.35);
+            let sy = 1.0 - 0.22 * pulse;
+            let sxz = 1.0 + 0.14 * pulse;
+            (0.0, Vec3::new(sxz, sy, sxz))
+        }
+    } else {
+        (0.0, Vec3::ONE)
+    };
+    // Stepping into a courtyard door: up off the floor, turning, and gone into the veil.
+    let sink = gate_sink(session.run.transition);
+    let gone = sink * sink;
+    transform.translation = Vec3::new(pos.x, bob + drop_y + gone * 1.15, pos.y);
+    transform.scale = squash * (1.0 - 0.9 * gone);
     // A ring of pale light, so the player is never lost in a crowd.
     let tint = LinearRgba::from(style.shell_color).mix(&LinearRgba::WHITE, 0.45);
-    glows.floor(pos, 2.1, tint, 0.2);
+    let glow_scale = if drop_y > 0.0 {
+        (1.0 + drop_y * 0.16).min(1.8)
+    } else {
+        1.0
+    };
+    glows.floor(pos, 2.1 * glow_scale * (1.0 - sink), tint, 0.2);
     transform.look_to(Vec3::new(player.aim.x, 0.0, player.aim.y), Vec3::Y);
+    transform.rotate_y(gone * std::f32::consts::TAU * 1.5);
     let forward = Vec2::new(player.aim.x, player.aim.y);
     let side = Vec2::new(-forward.y, forward.x);
     let pitch_lean = -(player.vel.dot(forward) / tune::MAX_SPEED).clamp(-1.0, 1.0) * 0.13;
@@ -279,7 +317,8 @@ fn scarf(
     let elapsed = time.elapsed_secs();
     let dt = time.delta_secs().min(0.033);
 
-    if !scarf.ready || scarf.last_layout != Some(session.layout) {
+    // A skater shrunk into a door takes the scarf along.
+    if !scarf.ready || scarf.last_layout != Some(session.layout) || skater.scale.x < 0.7 {
         scarf.ready = true;
         scarf.last_layout = Some(session.layout);
         for i in 0..SCARF_NODES {
@@ -389,6 +428,9 @@ fn ground_marks(
 ) {
     const HEIGHT: f32 = 0.04;
     let game = &session.game;
+    if gate_sink(session.run.transition) > 0.0 {
+        return;
+    }
     let pos = game
         .player
         .prev_pos
@@ -479,8 +521,9 @@ fn petals(
     let count = alive.max(1) as f32;
     let orbit_r = 1.05 + pop_t * 0.42;
     let base_scale = Vec3::new(0.7, 1.65, 0.35);
+    let gone = gate_sink(session.run.transition) > 0.3;
     for (petal, mut at, mut vis) in &mut query {
-        if petal.0 < alive {
+        if petal.0 < alive && !gone {
             *vis = Visibility::Visible;
             let angle = t * (1.35 + pop_t * 3.0) + petal.0 as f32 * std::f32::consts::TAU / count;
             let bob = (t * 2.4 + petal.0 as f32 * 1.9).sin() * 0.08 + pop_t * 0.25;

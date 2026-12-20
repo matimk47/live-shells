@@ -72,6 +72,8 @@ pub struct Shell {
     /// Seconds since this shell was last fired.
     pub age: f32,
     pub bounces: u32,
+    /// True once this flight has bounced off a wall, mirror, or reflector body.
+    pub ricocheted: bool,
     /// The next launch is boosted (earned by a Perfect Catch).
     pub supercharged: bool,
     /// The current flight is boosted.
@@ -95,6 +97,7 @@ impl Default for Shell {
             state_secs: 0.0,
             age: 0.0,
             bounces: 0,
+            ricocheted: false,
             supercharged: false,
             overdrive: false,
             stats: ShellStats::default(),
@@ -120,6 +123,10 @@ pub struct Flight<'a> {
     pub recall_end_speed: f32,
     /// Slows every shell speed, for pedestal stages.
     pub speed_scale: f32,
+    /// Challenge Seal: only banked shells damage enemies.
+    pub ricochet_only: bool,
+    /// Challenge Seal: every shell delivers shock on impact.
+    pub force_conductive: bool,
     pub events: &'a mut Vec<Event>,
 }
 
@@ -200,6 +207,7 @@ impl Shell {
         self.vel = dir * speed;
         self.age = 0.0;
         self.bounces = 0;
+        self.ricocheted = false;
         self.touched.clear();
         events.push(Event::Fired {
             shell: index,
@@ -320,6 +328,7 @@ impl Shell {
                     left *= 1.0 - hit.t;
                     if mirror {
                         // A mirror shot costs no bounce.
+                        self.ricocheted = true;
                         self.touched.clear();
                         flight.events.push(Event::Bounced {
                             shell: index,
@@ -354,6 +363,7 @@ impl Shell {
                 if !is_mirror {
                     self.bounces += 1;
                 }
+                self.ricocheted = true;
                 self.touched.clear();
                 flight.events.push(Event::Bounced {
                     shell: index,
@@ -383,6 +393,14 @@ impl Shell {
         flight: &mut Flight,
     ) -> Outcome {
         flight.world.apply_force(uid, push);
+        let foe = flight.world.get(uid).is_some_and(|e| e.body.foe);
+        if flight.ricochet_only && foe && !self.ricocheted {
+            flight.events.push(Event::Deflected {
+                pos: flight.world.get(uid).map_or(self.pos, |e| e.body.pos),
+            });
+            flight.events.push(Event::ShellHit { shell: index, uid });
+            return Outcome::Deflected;
+        }
         let damage = Damage {
             amount: self.power(),
             side,
@@ -390,7 +408,7 @@ impl Shell {
             cause: Cause::Shell,
         };
         let mut outcome = flight.world.apply_damage(uid, damage, flight.events);
-        if self.stats.tags.has(Tag::Conductive) {
+        if self.stats.tags.has(Tag::Conductive) || flight.force_conductive {
             flight.world.apply_shock(uid, 1.0, flight.events);
             // What the shock shattered is flown through, like what the blow did.
             if flight.world.get(uid).is_none_or(|e| !e.body.alive()) {

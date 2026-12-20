@@ -11,6 +11,7 @@ use crate::content::{
 };
 use crate::game::Game;
 use crate::layout::compose;
+use crate::modes::RunRules;
 use crate::progression;
 use crate::registry::Catalog;
 use crate::world::Tempo;
@@ -22,13 +23,17 @@ const SQUAD_GAP: f32 = 1.6;
 /// How many clearings between Sanctum Warden encounters.
 pub const WARDEN_INTERVAL: u32 = 5;
 
-/// What the run has already had, so the exits can offer something else.
+/// What the run has already had, so the exits can offer something else and Wardens don't repeat.
 #[derive(Debug, Clone, Default)]
 pub struct Loadout {
     /// Every shell equipped at any point in this run.
     pub equipped: BTreeSet<String>,
     /// The shells in the clip now.
     pub held: BTreeSet<String>,
+    /// Wardens already faced in the current rotation bag (cleared once all have appeared).
+    pub seen_wardens: Vec<String>,
+    /// Most recently fought Warden, avoided on the first draw after a bag reshuffle.
+    pub last_warden: Option<String>,
 }
 
 impl Loadout {
@@ -46,8 +51,10 @@ impl Loadout {
 #[derive(Debug, Clone)]
 pub struct Archway {
     pub pos: Vec2,
-    /// The shell its pedestal offers.
+    /// The shell or Frame Mod ID its pedestal offers.
     pub shell: String,
+    /// True when this doorway offers a Frame Mod instead of a shell.
+    pub is_mod: bool,
     pub risky: bool,
     pub next_region: usize,
     pub next_depth: u32,
@@ -62,6 +69,8 @@ pub struct ClearingPlan {
     /// The room as built for this visit: plots filled and perhaps flipped.
     pub room: ShapeDefinition,
     pub is_warden: bool,
+    /// The Warden ID placed in this clearing, if any.
+    pub warden: Option<String>,
     pub risky: bool,
     pub spawns: Vec<(String, Vec2, Vec2)>,
     pub archways: Vec<Archway>,
@@ -144,6 +153,38 @@ impl Rng {
 
 pub fn is_warden_depth(depth: u32) -> bool {
     depth > 0 && depth.is_multiple_of(WARDEN_INTERVAL)
+}
+
+/// Draws a Warden from `pool` without repeating any seen in `loadout.seen_wardens`. When the
+/// whole pool has been seen, restarts the bag while avoiding `loadout.last_warden`.
+fn pick_warden<'a>(pool: &'a [Weighted], loadout: &Loadout, rng: &mut Rng) -> Option<&'a str> {
+    let unseen: Vec<Weighted> = pool
+        .iter()
+        .filter(|w| !loadout.seen_wardens.iter().any(|s| s == &w.id))
+        .filter(|w| {
+            // On the first draw of a fresh bag, avoid repeating the last Warden fought.
+            !loadout.seen_wardens.is_empty()
+                || pool.len() <= 1
+                || loadout.last_warden.as_deref() != Some(w.id.as_str())
+        })
+        .cloned()
+        .collect();
+    if !unseen.is_empty() {
+        let chosen = rng.pick_weighted(&unseen)?;
+        return pool.iter().find(|w| w.id == chosen).map(|w| w.id.as_str());
+    }
+    let fresh: Vec<Weighted> = pool
+        .iter()
+        .filter(|w| loadout.last_warden.as_deref() != Some(w.id.as_str()))
+        .cloned()
+        .collect();
+    let fallback = if fresh.is_empty() {
+        pool.to_vec()
+    } else {
+        fresh
+    };
+    let chosen = rng.pick_weighted(&fallback)?;
+    pool.iter().find(|w| w.id == chosen).map(|w| w.id.as_str())
 }
 
 /// The rooms the run steps through in one region, in an order its seed decides. Stepping two
@@ -465,6 +506,31 @@ pub fn generate_in(
     loadout: &Loadout,
     room_id: Option<&str>,
 ) -> ClearingPlan {
+    generate_with_rules(
+        catalog,
+        seed,
+        region_index,
+        depth,
+        risky,
+        loadout,
+        room_id,
+        &RunRules::default(),
+    )
+}
+
+/// Generates one deterministic clearing plan honoring the active [`RunRules`].
+#[allow(clippy::too_many_arguments)]
+pub fn generate_with_rules(
+    catalog: &Catalog,
+    seed: u64,
+    region_index: usize,
+    depth: u32,
+    risky: bool,
+    loadout: &Loadout,
+    room_id: Option<&str>,
+    rules: &RunRules,
+) -> ClearingPlan {
+    let risky = risky || rules.force_risk;
     let regions = &catalog.content.regions;
     let region_idx = region_index % regions.len();
     let region = &regions[region_idx];
@@ -476,19 +542,24 @@ pub fn generate_in(
     );
 
     let asked = room_id.and_then(|id| catalog.content.shapes.iter().find(|s| s.id == id));
-    let warden = if is_warden_depth(depth) {
-        let drawn = rng.pick_weighted(&region.pools.wardens);
+    let warden = if rules.is_warden_depth(depth) {
+        let drawn = pick_warden(&region.pools.wardens, loadout, &mut rng);
         // A hall asked for by name brings its own.
         asked
             .and_then(|room| room.wardens.first())
             .map(String::as_str)
             .or(drawn)
+            .map(str::to_owned)
     } else {
         None
     };
     let order = seed ^ region_salt ^ 0x2545_F491_4F6C_DD1D;
     let chosen = asked
-        .or_else(|| warden.and_then(|w| sanctum(catalog, w, &mut rng)))
+        .or_else(|| {
+            warden
+                .as_deref()
+                .and_then(|w| sanctum(catalog, w, &mut rng))
+        })
         .unwrap_or_else(|| chamber(catalog, region, order, depth, risky));
     let flip = chosen.mirror && rng.f32() < 0.5;
     let mut used = BTreeSet::new();
@@ -497,7 +568,7 @@ pub fn generate_in(
     });
 
     let mut spawns = Vec::new();
-    if let Some(warden) = warden {
+    if let Some(warden) = warden.as_deref() {
         place_warden(catalog, &room, warden, &mut spawns);
         place_hazards(catalog, region, &room, risky, &mut rng, &mut spawns);
     } else {
@@ -505,34 +576,102 @@ pub fn generate_in(
         place_squads(catalog, region, &room, depth, risky, &mut rng, &mut spawns);
     }
 
-    // Build 2–3 exit archways: at least one Chill and one Risk fork!
+    // Bowling Alley seal: add extra heavy movable hazards via universal tags (no hardcoded IDs).
+    if rules.extra_boulders {
+        let heavy_pool: Vec<Weighted> = catalog
+            .content
+            .hazards
+            .iter()
+            .filter(|h| h.tags.contains(&Tag::Heavy) && h.tags.contains(&Tag::Movable))
+            .map(|h| Weighted {
+                id: h.id.clone(),
+                weight: 1.0,
+            })
+            .collect();
+        let arena = Arena::from_shape(&room);
+        let mut taken: Vec<Vec2> = spawns.iter().map(|(_, p, _)| *p).collect();
+        for _ in 0..2 {
+            if let Some(id) = rng.pick_weighted(&heavy_pool)
+                && let Some(pos) = open_spot(&arena, &room, &taken, 1.35, &mut rng)
+            {
+                taken.push(pos);
+                spawns.push((id.to_string(), pos, Vec2::Y));
+            }
+        }
+    }
+
+    // Build 2–3 exit archways; Finale chambers close with Victory instead of exit doors.
     let next_depth = depth + 1;
     let next_region = if warden.is_some() {
         (region_idx + 1) % regions.len()
     } else {
         region_idx
     };
-    let doors = room.exits.len();
-    let shells = rng.draw(&region.pools.shells, doors, |id| loadout.shell_rank(id));
-    let archways = room
-        .exits
-        .iter()
-        .zip(shells)
-        .enumerate()
-        .map(|(i, (&exit, shell))| Archway {
-            pos: Vec2::from(exit),
-            shell,
-            risky: i == doors - 1 && doors >= 2,
-            next_region,
-            next_depth,
-        })
-        .collect();
+    let archways = if rules.is_finale_depth(depth) {
+        Vec::new()
+    } else {
+        let doors = room.exits.len();
+        let offer_mods = warden.is_some() && rules.allow_mods && !catalog.content.mods.is_empty();
+        if offer_mods {
+            let mod_pool: Vec<Weighted> = catalog
+                .content
+                .mods
+                .iter()
+                .map(|m| Weighted {
+                    id: m.id.clone(),
+                    weight: 1.0,
+                })
+                .collect();
+            let mods = rng.draw(&mod_pool, doors, |id| {
+                u8::from(loadout.equipped.contains(id))
+            });
+            room.exits
+                .iter()
+                .zip(mods)
+                .enumerate()
+                .map(|(i, (&exit, id))| Archway {
+                    pos: Vec2::from(exit),
+                    shell: id,
+                    is_mod: true,
+                    risky: rules.force_risk || (i == doors - 1 && doors >= 2),
+                    next_region,
+                    next_depth,
+                })
+                .collect()
+        } else {
+            let shells = if rules.pure_kinetic {
+                vec!["kinetic_standard".to_string(); doors]
+            } else {
+                rng.draw(&region.pools.shells, doors, |id| {
+                    if rules.unique_shells {
+                        loadout.shell_rank(id)
+                    } else {
+                        0
+                    }
+                })
+            };
+            room.exits
+                .iter()
+                .zip(shells)
+                .enumerate()
+                .map(|(i, (&exit, shell))| Archway {
+                    pos: Vec2::from(exit),
+                    shell,
+                    is_mod: false,
+                    risky: rules.force_risk || (i == doors - 1 && doors >= 2),
+                    next_region,
+                    next_depth,
+                })
+                .collect()
+        }
+    };
 
     ClearingPlan {
         region: region_idx,
         depth,
         shape_id: room.id.clone(),
         is_warden: warden.is_some(),
+        warden,
         room,
         risky,
         spawns,

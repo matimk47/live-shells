@@ -21,10 +21,8 @@ use crate::world::World;
 
 /// Fixed simulation rate.
 pub const STEP_HZ: f64 = 120.0;
-/// Seconds a combo stays active before resetting to zero.
-pub const COMBO_WINDOW_SECS: f32 = 4.0;
-/// Maximum combo multiplier applied to points.
-pub const MAX_COMBO: u32 = 12;
+/// Default combo decay window for timed modes (Endless defaults to `None`: resets only on hit).
+pub const COMBO_WINDOW_SECS: f32 = 6.0;
 
 /// Speed taken from the skater by each shot.
 const RECOIL_SPEED: f32 = 2.5;
@@ -42,6 +40,12 @@ pub struct Tunables {
     pub assist_strength: f32,
     /// Scales every shell speed.
     pub speed_scale: f32,
+    /// Optional active-combat combo decay window. `None` keeps combo until the skater is hit.
+    pub combo_decay_secs: Option<f32>,
+    /// Challenge Seal (`Ricochet Only`): shells only damage foes after bouncing off a wall/mirror.
+    pub ricochet_only: bool,
+    /// Challenge Seal (`Conductive`): every shell delivers shock on impact.
+    pub force_conductive: bool,
 }
 
 impl Default for Tunables {
@@ -51,11 +55,14 @@ impl Default for Tunables {
             recall_end_speed: shell::RECALL_END_SPEED,
             assist_strength: 0.5,
             speed_scale: 1.0,
+            combo_decay_secs: None,
+            ricochet_only: false,
+            force_conductive: false,
         }
     }
 }
 
-/// One step's worth of player intent. `fire`, `recall_released` and `dash` are edges.
+/// One step's worth of player intent. `fire`, `recall_released`, `dash` and `cycle` are edges.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Input {
     pub move_dir: Vec2,
@@ -65,6 +72,8 @@ pub struct Input {
     pub recall_held: bool,
     pub recall_released: bool,
     pub dash: bool,
+    /// `+1` steps the primed shell right (`RB`/`E`), `-1` steps left (`LB`/`Q`).
+    pub cycle: i8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -148,6 +157,14 @@ pub enum Event {
         kind: DecorKind,
         push: Vec2,
     },
+    /// Player dashed cleanly past an active hostile shot or laser.
+    NearMiss {
+        pos: Vec2,
+    },
+    /// Player manually switched the primed shell slot (`RB`/`LB`).
+    ShellSelected {
+        slot: usize,
+    },
 }
 
 /// The path a recall would cut right now.
@@ -185,12 +202,18 @@ pub struct Game {
     pub shells: Vec<Shell>,
     /// What is loaded in each slot of `shells`.
     pub kits: Vec<Kit>,
+    /// Currently primed clip slot cursor (`RB`/`LB` moves it).
+    pub primed: usize,
+    /// Last manually chosen opener slot; recalling resets the cursor here.
+    pub opener: usize,
     pub mods: Vec<Kit>,
     pub world: World,
     pub tunables: Tunables,
     pub time: f32,
     /// Recall is held, so preview lines should show.
     pub recall_held: bool,
+    /// Pauses combo decay (used during room transitions or calm states).
+    pub combo_frozen: bool,
     spawn: Vec2,
     fire_buffer: f32,
     dash_buffer: f32,
@@ -198,6 +221,8 @@ pub struct Game {
     pub took_hit_this_room: bool,
     recall_kills: u8,
     recall_rewarded: bool,
+    /// Respawning bodies (dummies, Twin Pendulums) that have already paid out once.
+    scored_respawners: Vec<u32>,
     pub score: u64,
     pub combo: u32,
     pub best_combo: u32,
@@ -215,11 +240,14 @@ impl Game {
             nav: NavField::default(),
             shells: Vec::new(),
             kits: Vec::new(),
+            primed: 0,
+            opener: 0,
             mods: Vec::new(),
             world: World::default(),
             tunables: Tunables::default(),
             time: 0.0,
             recall_held: false,
+            combo_frozen: false,
             spawn,
             fire_buffer: 0.0,
             dash_buffer: 0.0,
@@ -227,6 +255,7 @@ impl Game {
             took_hit_this_room: false,
             recall_kills: 0,
             recall_rewarded: false,
+            scored_respawners: Vec::new(),
             score: 0,
             combo: 0,
             best_combo: 0,
@@ -252,12 +281,62 @@ impl Game {
         self.spawn
     }
 
+    pub fn recall_kills(&self) -> u8 {
+        self.recall_kills
+    }
+
     /// Changes the clip, keeping it within the allowed slots.
     pub fn set_clip_size(&mut self, size: usize) {
-        let size = size.clamp(shell::START_CLIP, shell::MAX_CLIP);
+        let size = size.clamp(1, shell::MAX_CLIP);
         let pos = self.player.pos;
         self.shells.resize_with(size, || Shell::idle_at(pos));
         self.kits.resize_with(size, Kit::default);
+        let last = size - 1;
+        self.primed = self.primed.min(last);
+        self.opener = self.opener.min(last);
+    }
+
+    /// Swaps the shells loaded in slots `a` and `b` (used by the `Y` loadout UI).
+    pub fn swap_shells(&mut self, a: usize, b: usize) -> bool {
+        let len = self.shells.len();
+        if a >= len || b >= len {
+            return false;
+        }
+        if a != b {
+            self.shells.swap(a, b);
+            self.kits.swap(a, b);
+            if self.primed == a {
+                self.primed = b;
+            } else if self.primed == b {
+                self.primed = a;
+            }
+            if self.opener == a {
+                self.opener = b;
+            } else if self.opener == b {
+                self.opener = a;
+            }
+        }
+        true
+    }
+
+    /// Moves the primed cursor forward (`dir > 0`) or backward (`dir < 0`) across `Idle`
+    /// shells, remembering the chosen slot as the recall opener.
+    pub fn cycle_shell(&mut self, dir: i8, events: &mut Vec<Event>) {
+        let len = self.shells.len();
+        if dir == 0 || len <= 1 {
+            return;
+        }
+        let step = if dir > 0 { 1 } else { len - 1 };
+        let start = self.primed.min(len - 1);
+        for offset in 1..len {
+            let slot = (start + offset * step) % len;
+            if self.shells[slot].state == ShellState::Idle {
+                self.primed = slot;
+                self.opener = slot;
+                events.push(Event::ShellSelected { slot });
+                return;
+            }
+        }
     }
 
     /// Puts a shell from the catalog into a slot.
@@ -373,26 +452,40 @@ impl Game {
         self.took_hit_this_room = false;
         self.recall_kills = 0;
         self.recall_rewarded = false;
+        self.scored_respawners.clear();
         self.combo = 0;
         self.combo_timer = 0.0;
         self.last_score_gain = 0;
         self.last_score_age = 10.0;
+        self.primed = self.opener.min(self.shells.len().saturating_sub(1));
     }
 
-    /// The slot a shot fires now: the leftmost shell in hand, so each recall starts the clip
-    /// over from the left.
+    /// The slot a shot fires now: `primed` if idle, otherwise the next idle shell circularly
+    /// to its right.
     pub fn next_shell(&self) -> Option<usize> {
-        self.shells.iter().position(|s| s.state == ShellState::Idle)
+        let len = self.shells.len();
+        if len == 0 {
+            return None;
+        }
+        let start = self.primed.min(len - 1);
+        (0..len)
+            .map(|offset| (start + offset) % len)
+            .find(|&slot| self.shells[slot].state == ShellState::Idle)
     }
 
     /// The slot to show as next: what a shot would fire now. With nothing in hand it is the
-    /// leftmost shell on its way back.
+    /// returning shell nearest the opener cursor.
     pub fn up_next(&self) -> Option<usize> {
         use ShellState::{Caught, Recalling};
+        let len = self.shells.len();
+        if len == 0 {
+            return None;
+        }
         self.next_shell().or_else(|| {
-            self.shells
-                .iter()
-                .position(|s| matches!(s.state, Caught | Recalling))
+            let start = self.opener.min(len - 1);
+            (0..len)
+                .map(|offset| (start + offset) % len)
+                .find(|&slot| matches!(self.shells[slot].state, Caught | Recalling))
         })
     }
 
@@ -479,11 +572,18 @@ impl Game {
         let step_start = events.len();
         self.time += dt;
         self.last_score_age += dt;
-        if self.combo_timer > 0.0 {
+        if self.tunables.combo_decay_secs.is_some()
+            && !self.combo_frozen
+            && !self.world.cleared
+            && self.combo_timer > 0.0
+        {
             self.combo_timer = (self.combo_timer - dt).max(0.0);
             if self.combo_timer == 0.0 {
                 self.combo = 0;
             }
+        }
+        if input.cycle != 0 {
+            self.cycle_shell(input.cycle, events);
         }
         self.catch.scale = self
             .mods
@@ -508,6 +608,8 @@ impl Game {
             self.player.aim = aim;
         }
         self.recall_held = input.recall_held;
+        // A recall that ends on this step still owns whatever it cut down on the way.
+        let was_recalling = self.shells.iter().any(|s| s.state == ShellState::Recalling);
 
         if self.dash_buffer > 0.0 && self.player.try_dash(input.move_dir) {
             self.dash_buffer = 0.0;
@@ -529,6 +631,7 @@ impl Game {
         }
         self.step_shells(dt, events);
         self.shells_break_props(dt, events);
+        self.count_recall_kills(was_recalling, step_start, events);
 
         // A press made just before a shell lands waits out the catch flash.
         if !self.shells.iter().any(|s| s.state == ShellState::Caught) {
@@ -540,11 +643,15 @@ impl Game {
 
     fn award_points(&mut self, base: u64, bump_combo: bool) {
         if bump_combo {
-            self.combo = self.combo.saturating_add(1).min(MAX_COMBO);
+            self.combo = self.combo.saturating_add(1);
             self.best_combo = self.best_combo.max(self.combo);
-            self.combo_timer = COMBO_WINDOW_SECS;
-        } else if self.combo > 0 {
-            self.combo_timer = self.combo_timer.max(COMBO_WINDOW_SECS * 0.65);
+            if let Some(window) = self.tunables.combo_decay_secs {
+                self.combo_timer = window;
+            }
+        } else if self.combo > 0
+            && let Some(window) = self.tunables.combo_decay_secs
+        {
+            self.combo_timer = self.combo_timer.max(window * 0.65);
         }
         let mult = u64::from(self.combo.max(1));
         let gained = base * mult;
@@ -554,16 +661,26 @@ impl Game {
     }
 
     fn update_score(&mut self, step_events: &[Event]) {
+        let room_was_open = !self.world.cleared || step_events.contains(&Event::RoomCleared);
         let any_recalling = self.shells.iter().any(|s| s.state == ShellState::Recalling);
         for event in step_events {
             match *event {
                 Event::Destroyed { uid, .. } => {
-                    let is_foe = self
+                    let body = self
                         .world
                         .entities
                         .iter()
                         .find(|e| e.body.uid == uid)
-                        .is_some_and(|e| e.body.foe);
+                        .map(|e| &e.body);
+                    let is_foe = body.is_some_and(|b| b.foe);
+                    if let Some(b) = body
+                        && b.respawn_secs > 0.0
+                    {
+                        if self.scored_respawners.contains(&uid) {
+                            continue;
+                        }
+                        self.scored_respawners.push(uid);
+                    }
                     if is_foe {
                         let base = if any_recalling && self.recall_kills >= 2 {
                             150
@@ -575,12 +692,25 @@ impl Game {
                         self.award_points(40, false);
                     }
                 }
-                Event::Smash { .. } => self.award_points(30, true),
-                Event::ShotBroken { .. } => self.award_points(25, true),
-                Event::PerfectCatch { .. } => self.award_points(50, true),
+                Event::Smash { pos } if room_was_open => {
+                    // Only score crushes that actually damaged a breakable body, not
+                    // boulders repeatedly bumping into each other or into mirrors.
+                    let hit_breakable = step_events.iter().any(|e| match *e {
+                        Event::Struck { pos: at, .. } | Event::Destroyed { pos: at, .. } => {
+                            at.distance_squared(pos) < 1e-4
+                        }
+                        _ => false,
+                    });
+                    if hit_breakable {
+                        self.award_points(30, true);
+                    }
+                }
+                Event::ShotBroken { .. } if room_was_open => self.award_points(25, true),
+                Event::PerfectCatch { .. } if room_was_open => self.award_points(50, true),
+                Event::NearMiss { .. } if room_was_open => self.award_points(40, true),
                 Event::RoomCleared => {
                     let clear_bonus = if self.took_hit_this_room { 300 } else { 500 };
-                    let mult = u64::from(self.combo.clamp(1, 10));
+                    let mult = u64::from(self.combo.max(1));
                     let gained = clear_bonus * mult;
                     self.score = self.score.saturating_add(gained);
                     self.last_score_gain = gained;
@@ -613,23 +743,6 @@ impl Game {
         {
             self.took_hit_this_room = true;
         }
-        let any_recalling = self.shells.iter().any(|s| s.state == ShellState::Recalling);
-        if any_recalling {
-            let kills = events[start..]
-                .iter()
-                .filter(|e| matches!(e, Event::Destroyed { .. }))
-                .count() as u8;
-            self.recall_kills = self.recall_kills.saturating_add(kills);
-            if self.recall_kills >= 3 && !self.recall_rewarded && self.player.regrow_petal() {
-                self.recall_rewarded = true;
-                events.push(Event::PetalRegrown {
-                    count: self.player.petals,
-                });
-            }
-        } else {
-            self.recall_kills = 0;
-            self.recall_rewarded = false;
-        }
         if events[start..].contains(&Event::RoomCleared) {
             if !self.took_hit_this_room && self.player.regrow_petal() {
                 events.push(Event::PetalRegrown {
@@ -639,6 +752,39 @@ impl Game {
             for kit in &mut self.mods {
                 kit.hooks.on_room_clear(&mut self.player, &mut self.world);
             }
+        }
+    }
+
+    /// Tallies the foes brought down while shells fly home; three in one recall regrow a petal.
+    /// Shells strike after the world has moved, so this runs once both have had their turn.
+    fn count_recall_kills(&mut self, was_recalling: bool, start: usize, events: &mut Vec<Event>) {
+        let recalling = self.shells.iter().any(|s| s.state == ShellState::Recalling);
+        if !recalling && !was_recalling {
+            self.recall_kills = 0;
+            self.recall_rewarded = false;
+            return;
+        }
+        let kills = events[start..]
+            .iter()
+            .filter_map(|e| match *e {
+                Event::Destroyed { uid, .. } => Some(uid),
+                _ => None,
+            })
+            .filter(|uid| {
+                !self.scored_respawners.contains(uid)
+                    && self
+                        .world
+                        .entities
+                        .iter()
+                        .any(|e| e.body.uid == *uid && e.body.foe)
+            })
+            .count() as u8;
+        self.recall_kills = self.recall_kills.saturating_add(kills);
+        if self.recall_kills >= 3 && !self.recall_rewarded && self.player.regrow_petal() {
+            self.recall_rewarded = true;
+            events.push(Event::PetalRegrown {
+                count: self.player.petals,
+            });
         }
     }
 
@@ -707,6 +853,7 @@ impl Game {
             }
         }
         if count > 0 {
+            self.primed = self.opener.min(self.shells.len().saturating_sub(1));
             events.push(Event::RecallStarted { count });
         }
     }
@@ -726,12 +873,21 @@ impl Game {
             flight_drag: self.tunables.flight_drag,
             recall_end_speed: self.tunables.recall_end_speed,
             speed_scale,
+            ricochet_only: self.tunables.ricochet_only,
+            force_conductive: self.tunables.force_conductive,
             events,
         };
         self.shells[index].leave_muzzle(index, &mut flight);
         self.dispatch(index, start, events);
         self.player.vel -= dir * RECOIL_SPEED;
         self.fire_buffer = 0.0;
+        let len = self.shells.len();
+        if len > 0 {
+            let next = (1..len)
+                .map(|offset| (index + offset) % len)
+                .find(|&slot| self.shells[slot].state == ShellState::Idle);
+            self.primed = next.unwrap_or(self.opener.min(len - 1));
+        }
     }
 
     fn step_shells(&mut self, dt: f32, events: &mut Vec<Event>) {
@@ -745,6 +901,8 @@ impl Game {
                 flight_drag: self.tunables.flight_drag,
                 recall_end_speed: self.tunables.recall_end_speed,
                 speed_scale: self.tunables.speed_scale,
+                ricochet_only: self.tunables.ricochet_only,
+                force_conductive: self.tunables.force_conductive,
                 events,
             };
             self.shells[index].step(index, dt, &mut flight);

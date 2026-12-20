@@ -17,7 +17,9 @@ use bevy::window::PrimaryWindow;
 use sim::framing::{interest, lean_towards};
 use sim::tuning::camera::{FOV_Y_DEG, MAX_ZOOM_OUT, PITCH_DEG};
 
-use crate::session::{LAUNCH_SECS, RESET_FADE_SECS, RunPhase, Session};
+use crate::session::{
+    GATE_IN_SECS, LAUNCH_SECS, RESET_FADE_SECS, RunPhase, Session, TransitionPhase,
+};
 use crate::shading::Film;
 use crate::style::Style;
 use crate::vfx::Shake;
@@ -36,6 +38,10 @@ const FOCUS_EASE: f32 = 7.5;
 const INTEREST_EASE: f32 = 2.6;
 /// The farthest the view leans off the skater, as a share of half the screen.
 const LEAN_LIMIT: f32 = 0.5;
+/// How much farther back the camera stands in the courtyard, so that more doors are in view.
+const HUB_PULL_BACK: f32 = 0.2;
+/// How much closer it comes as a courtyard door is walked through.
+const GATE_PUSH_IN: f32 = 0.22;
 /// Shells beyond this distance from the player gently nudge zoom out during recall.
 const RECALL_ZOOM_OUT: f32 = 1.16;
 
@@ -140,6 +146,8 @@ struct Rig {
     seek: Vec2,
     /// The layout `seek` belongs to; a new room starts level.
     layout: u32,
+    /// How far into the courtyard's wider view the camera is, from 0 to 1.
+    hub_pull: f32,
 }
 
 /// Demo only: frame the whole room from above, to review how it is laid out.
@@ -224,14 +232,19 @@ fn sync_pixel_mode(
     mut images: ResMut<Assets<Image>>,
     mut gizmos: ResMut<GizmoConfigStore>,
     window: Query<&Window, With<PrimaryWindow>>,
-    camera3d: Single<(Entity, &mut Film), With<Camera3d>>,
+    camera3d: Single<(Entity, &mut Camera, &mut Projection, &mut Film), With<Camera3d>>,
     display_cam: Query<Entity, With<PixelCamera>>,
     mut display_sprite: Query<(Entity, &mut Transform), With<PixelDisplay>>,
 ) {
-    let (camera3d, mut film) = camera3d.into_inner();
+    let (camera3d, mut camera, mut projection, mut film) = camera3d.into_inner();
     let wanted = mode.target();
     if wanted != mode.applied {
         mode.applied = wanted;
+        // `bevy_render::camera_system` does not watch `RenderTarget` changes on its own, so
+        // switching back to the window would leave `target_info` stuck at the low-res image size
+        // (making UI layout 2x–4x too large until a window resize).
+        camera.computed.target_info = None;
+        projection.set_changed();
         for entity in &display_cam {
             commands.entity(entity).despawn();
         }
@@ -333,8 +346,33 @@ fn follow(
             let ease = t * t * (3.0 - 2.0 * t);
             FOLLOW_DISTANCE * rig.zoom * (1.0 - 0.18 * ease)
         }
+        RunPhase::Victory { timer } => {
+            let t = (timer / 0.9).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - t) * (1.0 - t);
+            FOLLOW_DISTANCE * rig.zoom * (1.0 + 0.14 * ease)
+        }
         RunPhase::Playing => FOLLOW_DISTANCE * rig.zoom,
     };
+    // Ease out on arriving in the courtyard; a run starts at its usual distance.
+    let pull_goal = if session.run.phase == RunPhase::Playing {
+        1.0
+    } else {
+        0.0
+    };
+    if session.in_hub() {
+        rig.hub_pull += (pull_goal - rig.hub_pull) * (1.0 - (-2.2 * dt).exp());
+    } else {
+        rig.hub_pull = 0.0;
+    }
+    let entering = match session.run.transition {
+        TransitionPhase::GateIn { timer } => {
+            let t = (timer / GATE_IN_SECS).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        }
+        _ => 0.0,
+    };
+    let distance =
+        distance * (1.0 + HUB_PULL_BACK * rig.hub_pull) * (1.0 - GATE_PUSH_IN * entering);
     let pull = (game.player.aim * LOOK_AHEAD - rig.lean) * SPRING - rig.lean_velocity * DAMPING;
     rig.lean_velocity += pull * dt;
     let step = rig.lean_velocity * dt;
@@ -353,7 +391,14 @@ fn follow(
         rig.layout = session.layout;
         rig.seek = Vec2::ZERO;
     }
-    let seeking = if session.run.phase == RunPhase::Playing {
+    let door = session
+        .gate
+        .as_ref()
+        .filter(|_| entering > 0.0)
+        .map(|gate| gate.mouth);
+    let seeking = if door.is_some() {
+        door
+    } else if session.run.phase == RunPhase::Playing {
         let exits: Vec<Vec2> = session.run.archways.iter().map(|a| a.pos).collect();
         interest(&game.world, player_pos, session.run.is_warden, &exits)
     } else {

@@ -1,6 +1,7 @@
 // A release build on Windows opens no console behind the game.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod achievements;
 mod archways;
 mod arena;
 mod audio;
@@ -8,17 +9,21 @@ mod camera;
 mod diagnostics;
 mod entities;
 mod frame_cap;
+mod hub;
 mod input;
 mod mesh;
+mod online_boards;
 mod pedestals;
 mod persistence;
 mod player;
+mod profiles;
 mod sandbox;
 mod session;
 mod settings;
 mod shading;
 mod shells;
 mod style;
+mod tricks;
 mod ui;
 mod vfx;
 
@@ -54,6 +59,8 @@ struct Args {
     demo: bool,
     /// Start in the F1 practice room.
     sandbox: bool,
+    /// Start inside the Sanctum Courtyard Hub (for demo screenshots).
+    hub: bool,
     /// Validate content and run the simulation headlessly, without opening a window.
     smoke_test: bool,
     /// Close the window after this many seconds; used to check startup unattended.
@@ -81,6 +88,8 @@ struct Args {
     retro: bool,
     /// Open the pause menu at this page.
     menu: Option<ui::MenuPage>,
+    /// Open one of the full-screen panels.
+    panel: Option<ui::Panel>,
     /// Stand still just short of the first door or foe, or at `x,y`.
     near: Option<String>,
     /// Frame the whole room from above.
@@ -97,6 +106,7 @@ impl Args {
                 "--windowed" => parsed.windowed = true,
                 "--demo" => parsed.demo = true,
                 "--sandbox" => parsed.sandbox = true,
+                "--hub" => parsed.hub = true,
                 "--exit-after" => parsed.exit_after = Some(number(&arg, args.next())?),
                 "--at" => parsed.screenshot_at = Some(number(&arg, args.next())?),
                 "--bench" => parsed.bench = Some(number(&arg, args.next())?),
@@ -113,6 +123,14 @@ impl Args {
                         Some("main") => ui::MenuPage::Main,
                         Some("video") => ui::MenuPage::Video,
                         _ => return Err("--menu needs main or video".into()),
+                    });
+                }
+                "--panel" => {
+                    parsed.panel = Some(match args.next().as_deref() {
+                        Some("achievements") => ui::Panel::Achievements,
+                        Some("leaderboard") => ui::Panel::Board,
+                        Some("seals") => ui::Panel::Seals,
+                        _ => return Err("--panel needs achievements, leaderboard or seals".into()),
                     });
                 }
                 "--overview" => parsed.overview = true,
@@ -209,20 +227,14 @@ fn main() -> AppExit {
         eprintln!("content error: no shape called {DEFAULT_SHAPE:?}");
         return AppExit::error();
     };
-    let mut session = if !args.demo
-        && !args.sandbox
-        && let Some(save) = persistence::load()
-        && let Some(resumed) = Session::resume(save, &catalog)
-    {
-        resumed
-    } else {
+    let mut session = if args.hub || (!args.demo && !args.sandbox) {
+        Session::new_hub(&catalog)
+            .unwrap_or_else(|| Session::new(shape, &catalog, session::random_seed()))
+    } else if args.demo {
         // A demo always plays the same rooms, so its screenshots can be compared.
-        let seed = if args.demo {
-            session::FIXED_SEED
-        } else {
-            session::random_seed()
-        };
-        Session::new(shape, &catalog, seed)
+        Session::new(shape, &catalog, session::FIXED_SEED)
+    } else {
+        Session::new(shape, &catalog, session::random_seed())
     };
     if args.demo && (args.region > 0 || args.depth > 0 || args.room.is_some()) {
         session.jump(&catalog, args.region, args.depth, args.room.as_deref());
@@ -265,6 +277,7 @@ fn main() -> AppExit {
 
     if args.demo {
         session.run.save_enabled = false;
+        session.throwaway = true;
     }
 
     let mut app = App::new();
@@ -278,6 +291,11 @@ fn main() -> AppExit {
         && let Some(page) = args.menu
     {
         app.insert_resource(ui::StagedMenu(page));
+    }
+    if args.demo
+        && let Some(panel) = args.panel
+    {
+        app.insert_resource(panel);
     }
     if let Some(phase) = args.hour {
         // An endless cycle never moves on from where it starts.
@@ -307,6 +325,7 @@ fn main() -> AppExit {
     }))
     .insert_resource(GameContent(catalog))
     .insert_resource(session)
+    .add_plugins(profiles::plugin)
     .add_plugins((
         session::plugin,
         shading::plugin,
@@ -324,11 +343,17 @@ fn main() -> AppExit {
         sandbox::plugin,
         diagnostics::plugin,
     ))
-    .add_plugins((pedestals::plugin, frame_cap::plugin));
+    .add_plugins((
+        pedestals::plugin,
+        frame_cap::plugin,
+        hub::plugin,
+        tricks::plugin,
+        online_boards::plugin,
+    ));
     if !args.demo {
         settings::remember(&mut app);
     }
-    if args.demo && args.near.is_none() {
+    if args.demo && !args.hub && args.near.is_none() {
         app.init_resource::<Demo>();
     }
     if args.demo && args.overview {

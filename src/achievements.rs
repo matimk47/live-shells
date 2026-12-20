@@ -1,0 +1,900 @@
+//! Every achievement: what it asks for, what it unseals, and the stats it is measured against.
+//! Nothing here watches the game; `tricks.rs` counts and `backfill` / `grant` decide.
+
+use sim::modes::{ChallengeSeal, GameMode, SealSet};
+
+use crate::persistence::ProfileData;
+
+/// A number kept for each profile across sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stat {
+    /// Chambers cleared, all runs together.
+    Chambers,
+    /// The furthest chamber reached in one run, counting from 1.
+    Reach,
+    RiskChambers,
+    Wardens,
+    Bastion,
+    Pendulums,
+    Weaver,
+    FlawlessWardens,
+    Perfects,
+    Skewer2,
+    Skewer3,
+    Skewer4,
+    CloseCalls,
+    ShellsCarried,
+    Boulders,
+    Punts,
+    Chains,
+    Props,
+    Walls,
+    Bounces,
+    Combo,
+    Score,
+    Unscathed,
+    Kills,
+    Win(GameMode),
+    SealChambers(ChallengeSeal),
+    /// The most seals active on a chamber that was cleared.
+    SealStack,
+}
+
+impl Stat {
+    pub fn key(self) -> String {
+        let fixed = match self {
+            Self::Chambers => "chambers",
+            Self::Reach => "reach",
+            Self::RiskChambers => "risk_chambers",
+            Self::Wardens => "wardens",
+            Self::Bastion => "bastion",
+            Self::Pendulums => "pendulums",
+            Self::Weaver => "weaver",
+            Self::FlawlessWardens => "flawless_wardens",
+            Self::Perfects => "perfects",
+            Self::Skewer2 => "skewer2",
+            Self::Skewer3 => "skewer3",
+            Self::Skewer4 => "skewer4",
+            Self::CloseCalls => "close_calls",
+            Self::ShellsCarried => "shells_carried",
+            Self::Boulders => "boulders",
+            Self::Punts => "punts",
+            Self::Chains => "chains",
+            Self::Props => "props",
+            Self::Walls => "walls",
+            Self::Bounces => "bounces",
+            Self::Combo => "combo",
+            Self::Score => "score",
+            Self::Unscathed => "unscathed",
+            Self::Kills => "kills",
+            Self::Win(mode) => return format!("win_{}", mode.id()),
+            Self::SealChambers(seal) => return format!("seal_{}", seal.code()),
+            Self::SealStack => "seal_stack",
+        };
+        fixed.to_owned()
+    }
+}
+
+impl ProfileData {
+    pub fn stat(&self, stat: Stat) -> u64 {
+        match stat {
+            // Kept since before the others, under its own name.
+            Stat::Wardens => u64::from(self.wardens_defeated),
+            Stat::ShellsCarried => self.shells_seen.len() as u64,
+            _ => self.stats.get(&stat.key()).copied().unwrap_or(0),
+        }
+    }
+
+    pub fn add_stat(&mut self, stat: Stat, amount: u64) {
+        match stat {
+            Stat::Wardens => {
+                self.wardens_defeated = self.wardens_defeated.saturating_add(amount as u32);
+            }
+            Stat::ShellsCarried => {}
+            _ => {
+                let value = self.stats.entry(stat.key()).or_default();
+                *value = value.saturating_add(amount);
+            }
+        }
+    }
+
+    /// Keeps the higher of what is stored and `value`.
+    pub fn raise_stat(&mut self, stat: Stat, value: u64) {
+        if value > self.stat(stat) {
+            self.add_stat(stat, value - self.stat(stat));
+        }
+    }
+}
+
+/// The tab an achievement is listed under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Category {
+    Journey,
+    Wardens,
+    Shellcraft,
+    Arena,
+    Mastery,
+    Challenges,
+}
+
+impl Category {
+    pub const ALL: [Self; 6] = [
+        Self::Journey,
+        Self::Wardens,
+        Self::Shellcraft,
+        Self::Arena,
+        Self::Mastery,
+        Self::Challenges,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Journey => "JOURNEY",
+            Self::Wardens => "WARDENS",
+            Self::Shellcraft => "SHELLS",
+            Self::Arena => "ARENA",
+            Self::Mastery => "MASTERY",
+            Self::Challenges => "CHALLENGES",
+        }
+    }
+}
+
+/// Something in the courtyard that an achievement unseals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reward {
+    PracticeHall,
+    Gate(GameMode),
+    Seal(ChallengeSeal),
+}
+
+impl Reward {
+    pub fn label(self) -> String {
+        match self {
+            Self::PracticeHall => "PRACTICE HALL OPENED".into(),
+            Self::Gate(mode) => format!("{} GATE UNSEALED", mode.short_label()),
+            Self::Seal(seal) => format!("SEAL UNSEALED · {}", seal.label().to_uppercase()),
+        }
+    }
+}
+
+pub struct Achievement {
+    pub id: &'static str,
+    pub title: &'static str,
+    /// What to do, in a few words.
+    pub how: &'static str,
+    pub category: Category,
+    pub stat: Stat,
+    pub goal: u64,
+    pub reward: Option<Reward>,
+    /// The courtyard repair it pays for, and what to call it.
+    pub repair: Option<(&'static str, &'static str)>,
+}
+
+impl Achievement {
+    /// How far along a profile is, never past the goal.
+    pub fn progress(&self, profile: &ProfileData) -> u64 {
+        if profile.achievements.contains(self.id) {
+            self.goal
+        } else {
+            profile.stat(self.stat).min(self.goal)
+        }
+    }
+
+    /// What to do, with how far along the profile is when there is more than one step.
+    pub fn hint(&self, profile: &ProfileData) -> String {
+        if self.goal > 1 {
+            format!("{} · {}/{}", self.how, self.progress(profile), self.goal)
+        } else {
+            self.how.to_owned()
+        }
+    }
+
+    const fn unseals(mut self, reward: Reward) -> Self {
+        self.reward = Some(reward);
+        self
+    }
+
+    const fn repairs(mut self, key: &'static str, label: &'static str) -> Self {
+        self.repair = Some((key, label));
+        self
+    }
+}
+
+const fn entry(
+    category: Category,
+    id: &'static str,
+    title: &'static str,
+    how: &'static str,
+    stat: Stat,
+    goal: u64,
+) -> Achievement {
+    Achievement {
+        id,
+        title,
+        how,
+        category,
+        stat,
+        goal,
+        reward: None,
+        repair: None,
+    }
+}
+
+use Category::{Arena, Challenges, Journey, Mastery, Shellcraft, Wardens};
+
+pub const ACHIEVEMENTS: &[Achievement] = &[
+    entry(
+        Journey,
+        "first_clear",
+        "First Light",
+        "Clear a chamber",
+        Stat::Chambers,
+        1,
+    )
+    .unseals(Reward::PracticeHall)
+    .repairs("lanterns", "OUTER LANTERNS RESTORED"),
+    entry(
+        Journey,
+        "chamber_3",
+        "Brass & Stone",
+        "Reach chamber 3",
+        Stat::Reach,
+        3,
+    )
+    .unseals(Reward::Gate(GameMode::Daily))
+    .repairs("flagstones", "COMPASS INLAYS RESTORED"),
+    entry(
+        Journey,
+        "region_2_clear",
+        "Sunken Oasis",
+        "Reach chamber 7",
+        Stat::Reach,
+        7,
+    )
+    .repairs("fountain", "COURTYARD FOUNTAINS RESTORED"),
+    entry(
+        Journey,
+        "depth_10",
+        "Sanctum Ascendant",
+        "Reach chamber 10",
+        Stat::Reach,
+        10,
+    )
+    .unseals(Reward::Gate(GameMode::Ascent))
+    .repairs("ascent_gate", "ASCENT GATE RECONSTRUCTED"),
+    entry(
+        Journey,
+        "reach_15",
+        "Salt Walker",
+        "Reach chamber 15",
+        Stat::Reach,
+        15,
+    ),
+    entry(
+        Journey,
+        "reach_25",
+        "Long Road",
+        "Reach chamber 25",
+        Stat::Reach,
+        25,
+    ),
+    entry(
+        Journey,
+        "reach_40",
+        "Beyond the Map",
+        "Reach chamber 40",
+        Stat::Reach,
+        40,
+    ),
+    entry(
+        Journey,
+        "chambers_25",
+        "Well Travelled",
+        "Clear 25 chambers in all",
+        Stat::Chambers,
+        25,
+    )
+    .unseals(Reward::Seal(ChallengeSeal::PureKinetic)),
+    entry(
+        Journey,
+        "chambers_100",
+        "Pilgrim",
+        "Clear 100 chambers in all",
+        Stat::Chambers,
+        100,
+    ),
+    entry(
+        Journey,
+        "risk_5",
+        "Dare",
+        "Clear 5 Risk chambers",
+        Stat::RiskChambers,
+        5,
+    )
+    .unseals(Reward::Seal(ChallengeSeal::AllRisk)),
+    entry(
+        Wardens,
+        "first_warden",
+        "Warden Breaker",
+        "Defeat a Warden",
+        Stat::Wardens,
+        1,
+    )
+    .unseals(Reward::Gate(GameMode::Gauntlet))
+    .repairs("mode_gates", "EAST COURT RESTORED"),
+    entry(
+        Wardens,
+        "wardens_10",
+        "Warden's Bane",
+        "Defeat 10 Wardens",
+        Stat::Wardens,
+        10,
+    ),
+    entry(
+        Wardens,
+        "wardens_30",
+        "Sanctum Sovereign",
+        "Defeat 30 Wardens",
+        Stat::Wardens,
+        30,
+    ),
+    entry(
+        Wardens,
+        "bastion",
+        "Cracked Shell",
+        "Defeat the Bastion Crab",
+        Stat::Bastion,
+        1,
+    ),
+    entry(
+        Wardens,
+        "pendulums",
+        "Stopped Clock",
+        "Defeat the Twin Pendulums",
+        Stat::Pendulums,
+        1,
+    ),
+    entry(
+        Wardens,
+        "weaver",
+        "Cut Thread",
+        "Defeat the Prism Weaver",
+        Stat::Weaver,
+        1,
+    ),
+    entry(
+        Wardens,
+        "flawless_warden",
+        "Not a Scratch",
+        "Defeat a Warden without being hit",
+        Stat::FlawlessWardens,
+        1,
+    ),
+    entry(
+        Shellcraft,
+        "first_perfect",
+        "Gold Spark",
+        "Make a Perfect Catch",
+        Stat::Perfects,
+        1,
+    ),
+    entry(
+        Shellcraft,
+        "perfect_catches_5",
+        "Golden Catch",
+        "Make 5 Perfect Catches",
+        Stat::Perfects,
+        5,
+    )
+    .repairs("trophies", "TROPHY GALLERY RESTORED"),
+    entry(
+        Shellcraft,
+        "perfect_25",
+        "Clockwork Hands",
+        "Make 25 Perfect Catches",
+        Stat::Perfects,
+        25,
+    )
+    .unseals(Reward::Seal(ChallengeSeal::OneShell)),
+    entry(
+        Shellcraft,
+        "perfect_100",
+        "Second Nature",
+        "Make 100 Perfect Catches",
+        Stat::Perfects,
+        100,
+    ),
+    entry(
+        Shellcraft,
+        "skewer_2",
+        "Two Birds",
+        "Drop 2 foes with one recall",
+        Stat::Skewer2,
+        1,
+    ),
+    entry(
+        Shellcraft,
+        "grand_skewer",
+        "Triple Skewer",
+        "Drop 3 foes with one recall",
+        Stat::Skewer3,
+        1,
+    ),
+    entry(
+        Shellcraft,
+        "skewer_4",
+        "Grand Skewer",
+        "Drop 4 foes with one recall",
+        Stat::Skewer4,
+        1,
+    ),
+    entry(
+        Shellcraft,
+        "close_calls_5",
+        "Slipstream",
+        "Dash past danger 5 times",
+        Stat::CloseCalls,
+        5,
+    ),
+    entry(
+        Shellcraft,
+        "close_calls_50",
+        "Untouchable",
+        "Dash past danger 50 times",
+        Stat::CloseCalls,
+        50,
+    ),
+    entry(
+        Shellcraft,
+        "carry_5",
+        "Sampler",
+        "Carry 5 different shells",
+        Stat::ShellsCarried,
+        5,
+    )
+    .unseals(Reward::Seal(ChallengeSeal::LockedLoadout)),
+    entry(
+        Shellcraft,
+        "carry_all",
+        "Full Rack",
+        "Carry all 7 shells",
+        Stat::ShellsCarried,
+        7,
+    ),
+    entry(
+        Arena,
+        "boulder_1",
+        "Rolling Stone",
+        "Crush a foe with a boulder",
+        Stat::Boulders,
+        1,
+    ),
+    entry(
+        Arena,
+        "boulder_10",
+        "Quarryman",
+        "Crush 10 foes with boulders",
+        Stat::Boulders,
+        10,
+    )
+    .unseals(Reward::Seal(ChallengeSeal::BowlingAlley)),
+    entry(
+        Arena,
+        "punt_1",
+        "Mind the Gap",
+        "Knock something into a chasm",
+        Stat::Punts,
+        1,
+    ),
+    entry(
+        Arena,
+        "punt_15",
+        "Cliffhanger",
+        "Knock 15 things into chasms",
+        Stat::Punts,
+        15,
+    ),
+    entry(
+        Arena,
+        "chain_master",
+        "Chain Reaction",
+        "Set off 2 blasts in a row",
+        Stat::Chains,
+        1,
+    ),
+    entry(
+        Arena,
+        "chain_10",
+        "Powder Trail",
+        "Set off 10 chain blasts",
+        Stat::Chains,
+        10,
+    )
+    .unseals(Reward::Seal(ChallengeSeal::Conductive)),
+    entry(
+        Arena,
+        "props_100",
+        "Housekeeping",
+        "Smash 100 pieces of clutter",
+        Stat::Props,
+        100,
+    ),
+    entry(
+        Arena,
+        "props_1000",
+        "Demolition",
+        "Smash 1,000 pieces of clutter",
+        Stat::Props,
+        1_000,
+    ),
+    entry(
+        Arena,
+        "walls_10",
+        "Open Plan",
+        "Break 10 walls",
+        Stat::Walls,
+        10,
+    ),
+    entry(
+        Arena,
+        "bounces_500",
+        "Bank Shot",
+        "Bounce shells 500 times",
+        Stat::Bounces,
+        500,
+    )
+    .unseals(Reward::Seal(ChallengeSeal::RicochetOnly)),
+    entry(
+        Mastery,
+        "combo_10",
+        "Momentum",
+        "Reach a x10 combo",
+        Stat::Combo,
+        10,
+    )
+    .unseals(Reward::Gate(GameMode::Blitz)),
+    entry(
+        Mastery,
+        "combo_25",
+        "Flow State",
+        "Reach a x25 combo",
+        Stat::Combo,
+        25,
+    ),
+    entry(
+        Mastery,
+        "combo_50",
+        "Unbroken",
+        "Reach a x50 combo",
+        Stat::Combo,
+        50,
+    ),
+    entry(
+        Mastery,
+        "score_25k",
+        "Silver Tally",
+        "Score 25,000 in one run",
+        Stat::Score,
+        25_000,
+    ),
+    entry(
+        Mastery,
+        "score_150k",
+        "Gold Tally",
+        "Score 150,000 in one run",
+        Stat::Score,
+        150_000,
+    ),
+    entry(
+        Mastery,
+        "score_500k",
+        "Prism Tally",
+        "Score 500,000 in one run",
+        Stat::Score,
+        500_000,
+    ),
+    entry(
+        Mastery,
+        "unscathed_3",
+        "Untouched",
+        "Clear 3 chambers without a hit",
+        Stat::Unscathed,
+        3,
+    )
+    .unseals(Reward::Seal(ChallengeSeal::GlassPetal)),
+    entry(
+        Mastery,
+        "unscathed_25",
+        "Ghost",
+        "Clear 25 chambers without a hit",
+        Stat::Unscathed,
+        25,
+    ),
+    entry(
+        Mastery,
+        "kills_100",
+        "Sweeper",
+        "Destroy 100 foes",
+        Stat::Kills,
+        100,
+    ),
+    entry(
+        Mastery,
+        "kills_1000",
+        "Legion's End",
+        "Destroy 1,000 foes",
+        Stat::Kills,
+        1_000,
+    ),
+    entry(
+        Challenges,
+        "win_daily",
+        "Sundial",
+        "Finish a Daily Courtyard",
+        Stat::Win(GameMode::Daily),
+        1,
+    ),
+    entry(
+        Challenges,
+        "win_blitz",
+        "Lightning Round",
+        "Finish a Blitz",
+        Stat::Win(GameMode::Blitz),
+        1,
+    ),
+    entry(
+        Challenges,
+        "win_gauntlet",
+        "Gauntlet Thrown",
+        "Finish the Warden Gauntlet",
+        Stat::Win(GameMode::Gauntlet),
+        1,
+    ),
+    entry(
+        Challenges,
+        "win_ascent",
+        "Summit",
+        "Finish the 20-Chamber Ascent",
+        Stat::Win(GameMode::Ascent),
+        1,
+    ),
+    entry(
+        Challenges,
+        "seal_pure_kinetic",
+        "Back to Basics",
+        "Clear 5 chambers under Pure Kinetic",
+        Stat::SealChambers(ChallengeSeal::PureKinetic),
+        5,
+    ),
+    entry(
+        Challenges,
+        "seal_one_shell",
+        "Single Round",
+        "Clear 5 chambers under One Shell",
+        Stat::SealChambers(ChallengeSeal::OneShell),
+        5,
+    ),
+    entry(
+        Challenges,
+        "seal_glass_petal",
+        "Porcelain",
+        "Clear 5 chambers under Glass Petal",
+        Stat::SealChambers(ChallengeSeal::GlassPetal),
+        5,
+    ),
+    entry(
+        Challenges,
+        "seal_all_risk",
+        "High Stakes",
+        "Clear 5 chambers under All Risk",
+        Stat::SealChambers(ChallengeSeal::AllRisk),
+        5,
+    ),
+    entry(
+        Challenges,
+        "seal_ricochet_only",
+        "Angles",
+        "Clear 5 chambers under Ricochet Only",
+        Stat::SealChambers(ChallengeSeal::RicochetOnly),
+        5,
+    ),
+    entry(
+        Challenges,
+        "seal_locked_loadout",
+        "Loyalty",
+        "Clear 5 chambers under Locked Loadout",
+        Stat::SealChambers(ChallengeSeal::LockedLoadout),
+        5,
+    ),
+    entry(
+        Challenges,
+        "seal_bowling_alley",
+        "Strike",
+        "Clear 5 chambers under Bowling Alley",
+        Stat::SealChambers(ChallengeSeal::BowlingAlley),
+        5,
+    ),
+    entry(
+        Challenges,
+        "seal_conductive",
+        "Live Wire",
+        "Clear 5 chambers under Conductive",
+        Stat::SealChambers(ChallengeSeal::Conductive),
+        5,
+    ),
+    entry(
+        Challenges,
+        "three_seals",
+        "Triple Vow",
+        "Clear a chamber under 3 seals",
+        Stat::SealStack,
+        3,
+    ),
+];
+
+/// Unlocks everything the profile's stats now meet, and returns what is new.
+pub fn grant(profile: &mut ProfileData) -> Vec<&'static Achievement> {
+    let mut new = Vec::new();
+    for def in ACHIEVEMENTS {
+        if profile.achievements.contains(def.id) || profile.stat(def.stat) < def.goal {
+            continue;
+        }
+        profile.achievements.insert(def.id.to_owned());
+        if let Some((key, _)) = def.repair {
+            profile.hub_repairs.insert(key.to_owned());
+        }
+        new.push(def);
+    }
+    new
+}
+
+/// Brings a profile from before stats were kept up to what its records and achievements already
+/// show, without any fanfare. Returns whether anything changed.
+pub fn backfill(profile: &mut ProfileData) -> bool {
+    let before = profile.clone();
+    if profile.best_depth > 0 {
+        profile.raise_stat(Stat::Reach, u64::from(profile.best_depth) + 1);
+    }
+    profile.raise_stat(Stat::Chambers, u64::from(profile.best_streak));
+    profile.raise_stat(Stat::Combo, u64::from(profile.best_combo));
+    profile.raise_stat(Stat::Score, profile.best_score);
+    for def in ACHIEVEMENTS {
+        if profile.achievements.contains(def.id) {
+            profile.raise_stat(def.stat, def.goal);
+        }
+    }
+    grant(profile);
+    *profile != before
+}
+
+fn holder(reward: Reward) -> Option<&'static Achievement> {
+    ACHIEVEMENTS.iter().find(|a| a.reward == Some(reward))
+}
+
+/// The achievement that unseals `reward`.
+pub fn requirement(reward: Reward) -> &'static Achievement {
+    holder(reward).unwrap_or(&ACHIEVEMENTS[0])
+}
+
+fn has(profile: &ProfileData, reward: Reward) -> bool {
+    holder(reward).is_none_or(|a| profile.achievements.contains(a.id))
+}
+
+pub fn practice_open(profile: &ProfileData) -> bool {
+    has(profile, Reward::PracticeHall)
+}
+
+/// Normal runs are always open; every other gate has to be earned.
+pub fn gate_open(profile: &ProfileData, mode: GameMode) -> bool {
+    has(profile, Reward::Gate(mode))
+}
+
+pub fn seal_open(profile: &ProfileData, seal: ChallengeSeal) -> bool {
+    has(profile, Reward::Seal(seal))
+}
+
+pub fn open_seals(profile: &ProfileData) -> SealSet {
+    let mut set = SealSet::NONE;
+    for seal in ChallengeSeal::ALL {
+        if seal_open(profile, seal) {
+            set.toggle(seal);
+        }
+    }
+    set
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    fn newcomer() -> ProfileData {
+        ProfileData::new("p1", "Tester", 0)
+    }
+
+    #[test]
+    fn ids_are_unique_and_every_seal_and_gate_has_its_own_achievement() {
+        let ids: BTreeSet<&str> = ACHIEVEMENTS.iter().map(|a| a.id).collect();
+        assert_eq!(ids.len(), ACHIEVEMENTS.len());
+        assert!(ACHIEVEMENTS.len() >= 60);
+        for seal in ChallengeSeal::ALL {
+            let holders = ACHIEVEMENTS
+                .iter()
+                .filter(|a| a.reward == Some(Reward::Seal(seal)))
+                .count();
+            assert_eq!(holders, 1, "{}", seal.label());
+        }
+        for mode in GameMode::ALL {
+            let holders = ACHIEVEMENTS
+                .iter()
+                .filter(|a| a.reward == Some(Reward::Gate(mode)))
+                .count();
+            assert_eq!(holders, usize::from(mode != GameMode::Endless));
+        }
+        // A seal's own milestone cannot be reached before the seal is unsealed, so it must
+        // not be what unseals it.
+        for a in ACHIEVEMENTS {
+            if let Stat::SealChambers(seal) = a.stat {
+                assert_ne!(a.reward, Some(Reward::Seal(seal)));
+            }
+        }
+        // Each tab fits on screen in two columns.
+        for category in Category::ALL {
+            let count = ACHIEVEMENTS
+                .iter()
+                .filter(|a| a.category == category)
+                .count();
+            assert!((1..=14).contains(&count), "{}: {count}", category.label());
+        }
+    }
+
+    #[test]
+    fn a_new_profile_starts_with_only_the_normal_run() {
+        let p = newcomer();
+        assert!(!practice_open(&p));
+        assert!(gate_open(&p, GameMode::Endless));
+        for mode in GameMode::ALL.into_iter().skip(1) {
+            assert!(!gate_open(&p, mode), "{}", mode.label());
+        }
+        assert!(open_seals(&p).is_empty());
+    }
+
+    #[test]
+    fn a_stat_at_its_goal_unlocks_once() {
+        let mut p = newcomer();
+        p.add_stat(Stat::Chambers, 1);
+        let new: Vec<_> = grant(&mut p).into_iter().map(|a| a.id).collect();
+        assert_eq!(new, ["first_clear"]);
+        assert!(practice_open(&p));
+        assert!(p.hub_repairs.contains("lanterns"));
+        assert!(grant(&mut p).is_empty());
+    }
+
+    #[test]
+    fn older_profiles_keep_what_they_earned_and_gain_what_their_records_show() {
+        let mut p = newcomer();
+        p.achievements.insert("unscathed_3".into());
+        p.achievements.insert("close_calls_5".into());
+        p.best_depth = 37;
+        p.best_streak = 37;
+        p.best_combo = 98;
+        p.best_score = 723_205;
+        p.wardens_defeated = 8;
+        assert!(backfill(&mut p));
+        for mode in GameMode::ALL {
+            assert!(gate_open(&p, mode), "{}", mode.label());
+        }
+        assert!(practice_open(&p));
+        for id in ["reach_25", "score_500k", "combo_50", "chambers_25"] {
+            assert!(p.achievements.contains(id), "{id}");
+        }
+        assert!(!p.achievements.contains("reach_40"));
+        assert!(!p.achievements.contains("wardens_10"));
+        assert_eq!(p.stat(Stat::CloseCalls), 5);
+        assert!(seal_open(&p, ChallengeSeal::GlassPetal));
+        assert!(seal_open(&p, ChallengeSeal::PureKinetic));
+        assert!(!seal_open(&p, ChallengeSeal::Conductive));
+        assert!(!backfill(&mut p), "a second pass changes nothing");
+    }
+}

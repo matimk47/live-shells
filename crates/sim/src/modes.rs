@@ -1,0 +1,420 @@
+//! Gamemodes, combinable Challenge Seals, and derived `RunRules`.
+//! Pure data and deterministic helpers — zero engine dependencies.
+
+use crate::game::COMBO_WINDOW_SECS;
+use crate::progression::{ENDLESS_CLIP_DEPTHS, ENDLESS_MAX_CLIP, ENDLESS_START_CLIP};
+use crate::tuning::player::SHIELD_PETALS;
+use crate::tuning::shell::MAX_CLIP;
+use crate::worldgen::WARDEN_INTERVAL;
+
+/// Clip progression thresholds for 20-Chamber Ascent (`3 -> 4 -> 5 -> 6`).
+pub const ASCENT_CLIP_DEPTHS: [u32; 3] = [4, 9, 14];
+/// Clip progression thresholds for Daily Courtyard (`3 -> 4 -> 5`).
+pub const DAILY_CLIP_DEPTHS: [u32; 2] = [3, 6];
+/// No extra clip unlocks.
+const NO_CLIP_DEPTHS: [u32; 0] = [];
+
+/// Playable run modes launched from the Sanctum Courtyard Hub.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum GameMode {
+    /// Chill 3-region loop, Wardens every 5 chambers, unique `2 -> 4` clip, auto-saved.
+    #[default]
+    Endless,
+    /// Structured 20-chamber roguelike run ending on Chamber 20 Warden Finale + Victory.
+    /// Enables `3 -> 6` clip, duplicates, and Frame Mod reward doors after Wardens.
+    Ascent,
+    /// Back-to-back Sanctum Wardens (6 bosses) scored by clear time and damage taken.
+    Gauntlet,
+    /// 10-chamber timed sprint with `6.0 s` active-combat combo decay.
+    Blitz,
+    /// Deterministic UTC date-seeded 10-chamber run shared across all players.
+    Daily,
+}
+
+impl GameMode {
+    pub const ALL: [Self; 5] = [
+        Self::Endless,
+        Self::Ascent,
+        Self::Gauntlet,
+        Self::Blitz,
+        Self::Daily,
+    ];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Endless => "endless",
+            Self::Ascent => "ascent",
+            Self::Gauntlet => "gauntlet",
+            Self::Blitz => "blitz",
+            Self::Daily => "daily",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Endless => "ENDLESS",
+            Self::Ascent => "20-CHAMBER ASCENT",
+            Self::Gauntlet => "WARDEN GAUNTLET",
+            Self::Blitz => "BLITZ",
+            Self::Daily => "DAILY COURTYARD",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Endless => "ENDLESS",
+            Self::Ascent => "ASCENT",
+            Self::Gauntlet => "GAUNTLET",
+            Self::Blitz => "BLITZ",
+            Self::Daily => "DAILY",
+        }
+    }
+
+    pub fn max_chambers(self) -> Option<u32> {
+        match self {
+            Self::Endless => None,
+            Self::Ascent => Some(20),
+            Self::Gauntlet => Some(6),
+            Self::Blitz | Self::Daily => Some(10),
+        }
+    }
+}
+
+/// Combinable challenge modifiers toggled via the Hub's East Challenge Seal Braziers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum ChallengeSeal {
+    PureKinetic = 1 << 0,
+    OneShell = 1 << 1,
+    GlassPetal = 1 << 2,
+    AllRisk = 1 << 3,
+    RicochetOnly = 1 << 4,
+    LockedLoadout = 1 << 5,
+    BowlingAlley = 1 << 6,
+    Conductive = 1 << 7,
+}
+
+impl ChallengeSeal {
+    pub const ALL: [Self; 8] = [
+        Self::PureKinetic,
+        Self::OneShell,
+        Self::GlassPetal,
+        Self::AllRisk,
+        Self::RicochetOnly,
+        Self::LockedLoadout,
+        Self::BowlingAlley,
+        Self::Conductive,
+    ];
+
+    pub fn bit(self) -> u8 {
+        self as u8
+    }
+
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::PureKinetic => "PK",
+            Self::OneShell => "OS",
+            Self::GlassPetal => "GP",
+            Self::AllRisk => "AR",
+            Self::RicochetOnly => "RO",
+            Self::LockedLoadout => "LL",
+            Self::BowlingAlley => "BA",
+            Self::Conductive => "CD",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PureKinetic => "Pure Kinetic",
+            Self::OneShell => "One Shell",
+            Self::GlassPetal => "Glass Petal",
+            Self::AllRisk => "All Risk",
+            Self::RicochetOnly => "Ricochet Only",
+            Self::LockedLoadout => "Locked Loadout",
+            Self::BowlingAlley => "Bowling Alley",
+            Self::Conductive => "Conductive",
+        }
+    }
+
+    pub fn desc(self) -> &'static str {
+        match self {
+            Self::PureKinetic => "Kinetic shells only",
+            Self::OneShell => "Clip locked to 1 slot",
+            Self::GlassPetal => "Start and cap at 1 petal",
+            Self::AllRisk => "Every chamber is Risk",
+            Self::RicochetOnly => "Only banked shots hurt foes",
+            Self::LockedLoadout => "Doors keep your current clip",
+            Self::BowlingAlley => "Extra heavy movable boulders",
+            Self::Conductive => "All shells carry shock",
+        }
+    }
+}
+
+/// Bitmask of active [`ChallengeSeal`]s.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct SealSet(pub u8);
+
+impl SealSet {
+    pub const NONE: Self = Self(0);
+
+    pub const fn single(seal: ChallengeSeal) -> Self {
+        Self(seal as u8)
+    }
+
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn has(self, seal: ChallengeSeal) -> bool {
+        (self.0 & seal.bit()) != 0
+    }
+
+    pub fn toggle(&mut self, seal: ChallengeSeal) {
+        self.0 ^= seal.bit();
+    }
+
+    pub fn count(self) -> u32 {
+        self.0.count_ones()
+    }
+
+    /// Deterministic compact key for leaderboards (empty when no seals are active).
+    pub fn key(self) -> String {
+        if self.is_empty() {
+            return String::new();
+        }
+        ChallengeSeal::ALL
+            .into_iter()
+            .filter(|&s| self.has(s))
+            .map(ChallengeSeal::code)
+            .collect::<Vec<_>>()
+            .join("+")
+    }
+
+    /// Short human-readable summary for Hub prompts & Victory screens.
+    pub fn label(self) -> String {
+        if self.is_empty() {
+            return "NONE".into();
+        }
+        if self.count() == 1
+            && let Some(seal) = ChallengeSeal::ALL.into_iter().find(|&s| self.has(s))
+        {
+            return seal.label().to_uppercase();
+        }
+        self.key()
+    }
+}
+
+/// Resolved ruleset controlling clip growth, Wardens, combo decay, seals, and completion.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunRules {
+    pub mode: GameMode,
+    pub seals: SealSet,
+    pub start_clip: usize,
+    pub max_clip: usize,
+    pub clip_depths: &'static [u32],
+    /// Total chambers required for Victory (`None` for Endless).
+    pub max_chambers: Option<u32>,
+    /// True when doors prioritize unique shells not yet in the clip.
+    pub unique_shells: bool,
+    /// True when Warden exit doors offer Frame Mod upgrades.
+    pub allow_mods: bool,
+    /// True when every clearing is a Sanctum Warden encounter.
+    pub all_wardens: bool,
+    /// Optional active-combat combo decay window.
+    pub combo_decay_secs: Option<f32>,
+    pub max_petals: u8,
+    pub force_risk: bool,
+    pub ricochet_only: bool,
+    pub locked_loadout: bool,
+    pub extra_boulders: bool,
+    pub all_conductive: bool,
+    pub pure_kinetic: bool,
+    /// Only unmodified Endless saves to the Resume Gate slot.
+    pub saves_progress: bool,
+}
+
+impl Default for RunRules {
+    fn default() -> Self {
+        Self::for_mode(GameMode::Endless, SealSet::NONE)
+    }
+}
+
+impl RunRules {
+    pub fn for_mode(mode: GameMode, seals: SealSet) -> Self {
+        let (start_clip, max_clip, clip_depths, unique_shells, allow_mods, all_wardens, decay) =
+            match mode {
+                GameMode::Endless => (
+                    ENDLESS_START_CLIP,
+                    ENDLESS_MAX_CLIP,
+                    &ENDLESS_CLIP_DEPTHS[..],
+                    true,
+                    false,
+                    false,
+                    None,
+                ),
+                GameMode::Ascent => (3, 6, &ASCENT_CLIP_DEPTHS[..], false, true, false, None),
+                GameMode::Gauntlet => (4, 4, &NO_CLIP_DEPTHS[..], true, true, true, None),
+                GameMode::Blitz => (
+                    4,
+                    4,
+                    &NO_CLIP_DEPTHS[..],
+                    true,
+                    false,
+                    false,
+                    Some(COMBO_WINDOW_SECS),
+                ),
+                GameMode::Daily => (
+                    3,
+                    5,
+                    &DAILY_CLIP_DEPTHS[..],
+                    false,
+                    true,
+                    false,
+                    Some(COMBO_WINDOW_SECS),
+                ),
+            };
+
+        let one_shell = seals.has(ChallengeSeal::OneShell);
+        let glass_petal = seals.has(ChallengeSeal::GlassPetal);
+        let pure_kinetic = seals.has(ChallengeSeal::PureKinetic);
+
+        Self {
+            mode,
+            seals,
+            start_clip: if one_shell { 1 } else { start_clip },
+            max_clip: if one_shell { 1 } else { max_clip },
+            clip_depths: if one_shell {
+                &NO_CLIP_DEPTHS[..]
+            } else {
+                clip_depths
+            },
+            max_chambers: mode.max_chambers(),
+            unique_shells,
+            allow_mods: allow_mods && !pure_kinetic,
+            all_wardens,
+            combo_decay_secs: decay,
+            max_petals: if glass_petal { 1 } else { SHIELD_PETALS as u8 },
+            force_risk: seals.has(ChallengeSeal::AllRisk),
+            ricochet_only: seals.has(ChallengeSeal::RicochetOnly),
+            locked_loadout: seals.has(ChallengeSeal::LockedLoadout),
+            extra_boulders: seals.has(ChallengeSeal::BowlingAlley),
+            all_conductive: seals.has(ChallengeSeal::Conductive),
+            pure_kinetic,
+            saves_progress: mode == GameMode::Endless && seals.is_empty(),
+        }
+    }
+
+    pub fn clip_size(&self, depth: u32) -> usize {
+        let gained = self.clip_depths.iter().filter(|&&d| depth >= d).count();
+        (self.start_clip + gained)
+            .min(self.max_clip)
+            .clamp(1, MAX_CLIP)
+    }
+
+    pub fn is_warden_depth(&self, depth: u32) -> bool {
+        if self.all_wardens {
+            return true;
+        }
+        // In 20-Chamber Ascent, depth 19 (Chamber 20) is the Sanctum Finale Warden.
+        if let Some(total) = self.max_chambers
+            && self.mode == GameMode::Ascent
+            && depth + 1 == total
+        {
+            return true;
+        }
+        depth > 0 && depth.is_multiple_of(WARDEN_INTERVAL)
+    }
+
+    /// True when clearing the chamber at `depth` completes the run with Victory.
+    pub fn is_finale_depth(&self, depth: u32) -> bool {
+        self.max_chambers.is_some_and(|total| depth + 1 >= total)
+    }
+
+    pub fn challenge_key(&self) -> String {
+        self.seals.key()
+    }
+}
+
+/// Deterministic seed for a UTC calendar day (`YYYYMMDD` mixed via SplitMix64).
+pub fn daily_seed(year: u32, month: u32, day: u32) -> u64 {
+    let packed = u64::from(year) * 10_000 + u64::from(month) * 100 + u64::from(day);
+    let mut z = packed.wrapping_add(0xD6E8_FEB8_6659_FD93);
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    (z ^ (z >> 31)).max(1)
+}
+
+/// Converts Unix epoch seconds to UTC `(year, month, day)` using Howard Hinnant's civil-from-days
+/// algorithm (no external time crate needed).
+pub fn utc_date_from_unix_secs(secs: u64) -> (u32, u32, u32) {
+    let days = (secs / 86_400) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    (year as u32, m as u32, d as u32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_clip_and_warden_rules_match_design() {
+        let endless = RunRules::for_mode(GameMode::Endless, SealSet::NONE);
+        assert_eq!(endless.clip_size(0), 2);
+        assert_eq!(endless.clip_size(6), 3);
+        assert_eq!(endless.clip_size(11), 4);
+        assert_eq!(endless.combo_decay_secs, None);
+        assert!(endless.saves_progress);
+
+        let ascent = RunRules::for_mode(GameMode::Ascent, SealSet::NONE);
+        assert_eq!(ascent.clip_size(0), 3);
+        assert_eq!(ascent.clip_size(4), 4);
+        assert_eq!(ascent.clip_size(9), 5);
+        assert_eq!(ascent.clip_size(14), 6);
+        assert!(ascent.allow_mods);
+        assert!(!ascent.unique_shells);
+        assert!(ascent.is_warden_depth(19));
+        assert!(ascent.is_finale_depth(19));
+        assert!(!ascent.is_finale_depth(18));
+
+        let gauntlet = RunRules::for_mode(GameMode::Gauntlet, SealSet::NONE);
+        assert!(gauntlet.all_wardens);
+        assert!(gauntlet.is_warden_depth(0));
+        assert!(gauntlet.is_finale_depth(5));
+
+        let blitz = RunRules::for_mode(GameMode::Blitz, SealSet::NONE);
+        assert_eq!(blitz.combo_decay_secs, Some(COMBO_WINDOW_SECS));
+        assert!(blitz.is_finale_depth(9));
+    }
+
+    #[test]
+    fn seals_combine_and_override_rules_cleanly() {
+        let mut seals = SealSet::NONE;
+        seals.toggle(ChallengeSeal::OneShell);
+        seals.toggle(ChallengeSeal::GlassPetal);
+        seals.toggle(ChallengeSeal::RicochetOnly);
+        assert_eq!(seals.key(), "OS+GP+RO");
+
+        let rules = RunRules::for_mode(GameMode::Ascent, seals);
+        assert_eq!(rules.clip_size(20), 1);
+        assert_eq!(rules.max_petals, 1);
+        assert!(rules.ricochet_only);
+        assert!(!rules.saves_progress);
+    }
+
+    #[test]
+    fn daily_seed_and_utc_date_are_deterministic() {
+        assert_eq!(utc_date_from_unix_secs(0), (1970, 1, 1));
+        assert_eq!(utc_date_from_unix_secs(1_700_000_000), (2023, 11, 14));
+        assert_eq!(daily_seed(2026, 12, 20), daily_seed(2026, 12, 20));
+        assert_ne!(daily_seed(2026, 12, 20), daily_seed(2026, 12, 21));
+    }
+}

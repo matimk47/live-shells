@@ -21,8 +21,9 @@ pub mod shell {
     pub const PERFECT_CATCH_SECS: f32 = 0.22;
     pub const MAX_BOUNCES: u32 = 4;
     pub const SETTLE_SPEED: f32 = 5.0;
-    /// A run starts with this many and `progression` grows it to `MAX_CLIP`.
-    pub const START_CLIP: usize = 1;
+    /// Engine ceiling for clip size across modes (pro/ascent modes can grow up to `MAX_CLIP`).
+    /// Default Endless uses `progression::ENDLESS_START_CLIP..=ENDLESS_MAX_CLIP`.
+    pub const START_CLIP: usize = 2;
     pub const MAX_CLIP: usize = 7;
 }
 

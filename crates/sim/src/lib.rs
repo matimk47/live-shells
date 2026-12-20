@@ -13,6 +13,7 @@ pub mod framing;
 pub mod game;
 pub mod hooks;
 pub mod layout;
+pub mod modes;
 pub mod nav;
 pub mod pedestal;
 pub mod player;

@@ -1,6 +1,7 @@
-//! Zero-dependency auto-save and resume (`live-shells/run.save` in the platform's data folder),
-//! and the settings that outlive runs (`settings` beside it).
+//! Zero-dependency auto-save, profiles, cosmetics, local leaderboards, and global settings
+//! under the platform's data folder (`live-shells/`).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,10 @@ pub struct RunSave {
     pub risky: bool,
     /// The clip slot the next reward replaces once there is no new one.
     pub next_replace: usize,
+    /// Wardens already faced in the current rotation bag.
+    pub seen_wardens: Vec<String>,
+    /// Last Warden faced, avoided when the bag reshuffles.
+    pub last_warden: Option<String>,
 }
 
 impl RunSave {
@@ -47,6 +52,10 @@ impl RunSave {
         out.push_str(&format!("equipped={}\n", self.equipped.join(",")));
         out.push_str(&format!("risky={}\n", self.risky));
         out.push_str(&format!("next_replace={}\n", self.next_replace));
+        out.push_str(&format!("seen_wardens={}\n", self.seen_wardens.join(",")));
+        if let Some(last) = &self.last_warden {
+            out.push_str(&format!("last_warden={last}\n"));
+        }
         out
     }
 
@@ -66,6 +75,8 @@ impl RunSave {
         let mut equipped = Vec::new();
         let mut risky = false;
         let mut next_replace = 0usize;
+        let mut seen_wardens = Vec::new();
+        let mut last_warden = None;
         let mut saw_version = false;
 
         for line in text.lines() {
@@ -96,6 +107,11 @@ impl RunSave {
                 "equipped" => equipped = list(val),
                 "risky" => risky = val.trim().parse().ok()?,
                 "next_replace" => next_replace = val.trim().parse().ok()?,
+                "seen_wardens" => seen_wardens = list(val),
+                "last_warden" => {
+                    let trimmed = val.trim();
+                    last_warden = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                }
                 _ => {}
             }
         }
@@ -115,6 +131,8 @@ impl RunSave {
             equipped,
             risky,
             next_replace,
+            seen_wardens,
+            last_warden,
         })
     }
 }
@@ -132,6 +150,10 @@ fn list(val: &str) -> Vec<String> {
 /// `~/Library/Application Support` on macOS and `~/.local/share` elsewhere. `$XDG_DATA_HOME`
 /// overrides all three.
 fn data_dir() -> Option<PathBuf> {
+    // Tests start and finish real runs; they must never touch the player's saves.
+    if cfg!(test) {
+        return None;
+    }
     let var = |name| {
         std::env::var_os(name)
             .filter(|value| !value.is_empty())
@@ -149,19 +171,540 @@ fn data_dir() -> Option<PathBuf> {
     Some(base.join("live-shells"))
 }
 
-/// Where the run is saved.
+/// Where the active run is saved (profile-scoped when `profile_id` is provided).
 pub fn save_path() -> Option<PathBuf> {
     Some(data_dir()?.join("run.save"))
 }
 
-pub fn load() -> Option<RunSave> {
-    let text = std::fs::read_to_string(save_path()?).ok()?;
-    RunSave::decode(&text)
+pub fn profile_save_path(profile_id: &str) -> Option<PathBuf> {
+    Some(profiles_dir()?.join(profile_id).join("run.save"))
+}
+
+fn profiles_dir() -> Option<PathBuf> {
+    Some(data_dir()?.join("profiles"))
+}
+
+fn profiles_index_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("profiles.index"))
+}
+
+fn profile_data_path(profile_id: &str) -> Option<PathBuf> {
+    Some(profiles_dir()?.join(profile_id).join("profile.dat"))
+}
+
+fn leaderboards_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("leaderboards.dat"))
+}
+
+fn pending_scores_path() -> Option<PathBuf> {
+    Some(data_dir()?.join("pending_scores.dat"))
+}
+
+pub fn load_pending_scores() -> Vec<LeaderboardEntry> {
+    let Some(path) = pending_scores_path() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .filter_map(|l| LeaderboardEntry::decode_line(l.trim()))
+        .collect()
+}
+
+pub fn save_pending_scores(entries: &[LeaderboardEntry]) {
+    let Some(path) = pending_scores_path() else {
+        return;
+    };
+    let mut out = String::from("version=1\n");
+    for entry in entries {
+        out.push_str(&entry.encode_line());
+        out.push('\n');
+    }
+    write_atomically(&path, &out);
 }
 
 pub fn save(run: &RunSave) {
+    if let Some(index) = load_profiles_index()
+        && let Some(path) = profile_save_path(&index.active)
+    {
+        write_atomically(&path, &run.encode());
+        return;
+    }
     if let Some(path) = save_path() {
         write_atomically(&path, &run.encode());
+    }
+}
+
+pub fn load_for_profile(profile_id: &str) -> Option<RunSave> {
+    let text = std::fs::read_to_string(profile_save_path(profile_id)?).ok()?;
+    RunSave::decode(&text)
+}
+
+pub fn save_for_profile(profile_id: &str, run: &RunSave) {
+    if let Some(path) = profile_save_path(profile_id) {
+        write_atomically(&path, &run.encode());
+    }
+}
+
+/// Cosmetic shader finish applied to the skater's cloak, hood, and sleeves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ProfileFinish {
+    #[default]
+    Matte,
+    Silver,
+    Gold,
+    Holographic,
+    Polychrome,
+    Negative,
+}
+
+impl ProfileFinish {
+    pub const ALL: [Self; 6] = [
+        Self::Matte,
+        Self::Silver,
+        Self::Gold,
+        Self::Holographic,
+        Self::Polychrome,
+        Self::Negative,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Matte => "matte",
+            Self::Silver => "silver",
+            Self::Gold => "gold",
+            Self::Holographic => "holographic",
+            Self::Polychrome => "polychrome",
+            Self::Negative => "negative",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Matte => "Matte",
+            Self::Silver => "Silver Foil",
+            Self::Gold => "Gold Foil",
+            Self::Holographic => "Holographic",
+            Self::Polychrome => "Polychrome",
+            Self::Negative => "Negative",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "silver" => Self::Silver,
+            "gold" => Self::Gold,
+            "holographic" => Self::Holographic,
+            "polychrome" => Self::Polychrome,
+            "negative" => Self::Negative,
+            _ => Self::Matte,
+        }
+    }
+
+    pub fn step(self, delta: isize) -> Self {
+        let idx = Self::ALL.iter().position(|&f| f == self).unwrap_or(0) as isize;
+        let next = (idx + delta).rem_euclid(Self::ALL.len() as isize) as usize;
+        Self::ALL[next]
+    }
+}
+
+/// Curated matte cloak palette presets (name, sRGB `[r, g, b]`).
+pub const CLOAK_PRESETS: [(&str, [u8; 3]); 7] = [
+    ("Ivory", [0xFA, 0xF7, 0xF0]),
+    ("Jade", [0x6E, 0xB8, 0x9C]),
+    ("Ochre", [0xDF, 0xA8, 0x58]),
+    ("Indigo", [0x68, 0x7A, 0xC4]),
+    ("Terracotta", [0xC9, 0x74, 0x5A]),
+    ("Rose", [0xD4, 0x82, 0x9B]),
+    ("Salt", [0xB8, 0xC6, 0xD8]),
+];
+
+/// Keeps nicknames printable ASCII (matching embedded fonts), 2–16 chars, no delimiters.
+pub fn sanitize_nickname(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ' || *c == '-' || *c == '_')
+        .collect();
+    let trimmed = cleaned.trim();
+    let capped: String = trimmed.chars().take(16).collect();
+    if capped.chars().count() >= 2 {
+        capped
+    } else {
+        "Skater".into()
+    }
+}
+
+/// Per-profile metadata: nickname, cosmetics, progression, and lifetime stats.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfileData {
+    pub id: String,
+    pub nickname: String,
+    pub cloak_color: [u8; 3],
+    pub finish: ProfileFinish,
+    pub achievements: BTreeSet<String>,
+    pub hub_repairs: BTreeSet<String>,
+    pub best_depth: u32,
+    pub best_score: u64,
+    pub best_combo: u32,
+    pub best_streak: u32,
+    pub runs_completed: u32,
+    pub wardens_defeated: u32,
+    /// Counters and bests the achievements are measured against, by `Stat::key`.
+    pub stats: BTreeMap<String, u64>,
+    /// Every shell carried in any run.
+    pub shells_seen: BTreeSet<String>,
+}
+
+impl ProfileData {
+    pub fn new(id: impl Into<String>, nickname: &str, color_idx: usize) -> Self {
+        let (_, cloak_color) = CLOAK_PRESETS[color_idx % CLOAK_PRESETS.len()];
+        Self {
+            id: id.into(),
+            nickname: sanitize_nickname(nickname),
+            cloak_color,
+            finish: ProfileFinish::Matte,
+            achievements: BTreeSet::new(),
+            hub_repairs: BTreeSet::new(),
+            best_depth: 0,
+            best_score: 0,
+            best_combo: 0,
+            best_streak: 0,
+            runs_completed: 0,
+            wardens_defeated: 0,
+            stats: BTreeMap::new(),
+            shells_seen: BTreeSet::new(),
+        }
+    }
+
+    pub fn encode(&self) -> String {
+        let mut out = String::new();
+        out.push_str("version=1\n");
+        out.push_str(&format!("id={}\n", self.id));
+        out.push_str(&format!("nickname={}\n", sanitize_nickname(&self.nickname)));
+        out.push_str(&format!(
+            "cloak={},{},{}\n",
+            self.cloak_color[0], self.cloak_color[1], self.cloak_color[2]
+        ));
+        out.push_str(&format!("finish={}\n", self.finish.as_str()));
+        out.push_str(&format!(
+            "achievements={}\n",
+            self.achievements
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+        out.push_str(&format!(
+            "hub_repairs={}\n",
+            self.hub_repairs
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+        out.push_str(&format!("best_depth={}\n", self.best_depth));
+        out.push_str(&format!("best_score={}\n", self.best_score));
+        out.push_str(&format!("best_combo={}\n", self.best_combo));
+        out.push_str(&format!("best_streak={}\n", self.best_streak));
+        out.push_str(&format!("runs_completed={}\n", self.runs_completed));
+        out.push_str(&format!("wardens_defeated={}\n", self.wardens_defeated));
+        out.push_str(&format!(
+            "stats={}\n",
+            self.stats
+                .iter()
+                .map(|(key, value)| format!("{key}:{value}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+        out.push_str(&format!(
+            "shells_seen={}\n",
+            self.shells_seen
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(",")
+        ));
+        out
+    }
+
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut profile = Self::new("p1", "Skater", 0);
+        let mut saw_version = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (key, val) = line.split_once('=')?;
+            match key.trim() {
+                "version" => {
+                    if val.trim() != "1" {
+                        return None;
+                    }
+                    saw_version = true;
+                }
+                "id" => {
+                    let id = val.trim();
+                    if !id.is_empty() {
+                        profile.id = id.to_owned();
+                    }
+                }
+                "nickname" => profile.nickname = sanitize_nickname(val),
+                "cloak" => {
+                    let parts: Vec<u8> = val
+                        .split(',')
+                        .filter_map(|p| p.trim().parse().ok())
+                        .collect();
+                    if parts.len() == 3 {
+                        profile.cloak_color = [parts[0], parts[1], parts[2]];
+                    }
+                }
+                "finish" => profile.finish = ProfileFinish::parse(val),
+                "achievements" => profile.achievements = list(val).into_iter().collect(),
+                "hub_repairs" => profile.hub_repairs = list(val).into_iter().collect(),
+                "best_depth" => profile.best_depth = val.trim().parse().ok()?,
+                "best_score" => profile.best_score = val.trim().parse().ok()?,
+                "best_combo" => profile.best_combo = val.trim().parse().ok()?,
+                "best_streak" => profile.best_streak = val.trim().parse().ok()?,
+                "runs_completed" => profile.runs_completed = val.trim().parse().ok()?,
+                "wardens_defeated" => profile.wardens_defeated = val.trim().parse().ok()?,
+                // A damaged counter is dropped on its own rather than losing the profile.
+                "stats" => {
+                    profile.stats = list(val)
+                        .iter()
+                        .filter_map(|pair| {
+                            let (key, value) = pair.split_once(':')?;
+                            Some((key.to_owned(), value.parse().ok()?))
+                        })
+                        .collect();
+                }
+                "shells_seen" => profile.shells_seen = list(val).into_iter().collect(),
+                _ => {}
+            }
+        }
+        saw_version.then_some(profile)
+    }
+}
+
+/// Which profiles exist and which one is active.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProfilesIndex {
+    pub active: String,
+    pub ids: Vec<String>,
+}
+
+impl ProfilesIndex {
+    pub fn encode(&self) -> String {
+        format!(
+            "version=1\nactive={}\nids={}\n",
+            self.active,
+            self.ids.join(",")
+        )
+    }
+
+    pub fn decode(text: &str) -> Option<Self> {
+        let mut active = String::new();
+        let mut ids = Vec::new();
+        let mut saw_version = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let (key, val) = line.split_once('=')?;
+            match key.trim() {
+                "version" => {
+                    if val.trim() != "1" {
+                        return None;
+                    }
+                    saw_version = true;
+                }
+                "active" => active = val.trim().to_owned(),
+                "ids" => ids = list(val),
+                _ => {}
+            }
+        }
+        if !saw_version || ids.is_empty() {
+            return None;
+        }
+        if !ids.contains(&active) {
+            active = ids[0].clone();
+        }
+        Some(Self { active, ids })
+    }
+}
+
+pub fn load_profiles_index() -> Option<ProfilesIndex> {
+    let text = std::fs::read_to_string(profiles_index_path()?).ok()?;
+    ProfilesIndex::decode(&text)
+}
+
+pub fn save_profiles_index(index: &ProfilesIndex) {
+    if let Some(path) = profiles_index_path() {
+        write_atomically(&path, &index.encode());
+    }
+}
+
+pub fn load_profile(id: &str) -> Option<ProfileData> {
+    let text = std::fs::read_to_string(profile_data_path(id)?).ok()?;
+    ProfileData::decode(&text)
+}
+
+pub fn save_profile(profile: &ProfileData) {
+    if let Some(path) = profile_data_path(&profile.id) {
+        write_atomically(&path, &profile.encode());
+    }
+}
+
+/// Ensures at least one profile exists, migrating a legacy `live-shells/run.save` into `p1`.
+pub fn load_or_migrate_profiles() -> (ProfilesIndex, Vec<ProfileData>) {
+    if let Some(index) = load_profiles_index() {
+        let mut profiles = Vec::new();
+        for id in &index.ids {
+            if let Some(p) = load_profile(id) {
+                profiles.push(p);
+            }
+        }
+        if !profiles.is_empty() {
+            let active = if profiles.iter().any(|p| p.id == index.active) {
+                index.active
+            } else {
+                profiles[0].id.clone()
+            };
+            let ids = profiles.iter().map(|p| p.id.clone()).collect();
+            return (ProfilesIndex { active, ids }, profiles);
+        }
+    }
+    let mut default = ProfileData::new("p1", "Skater", 0);
+    if let Some(legacy) = save_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| RunSave::decode(&t))
+    {
+        default.best_depth = legacy.best_depth;
+        default.best_score = legacy.best_score;
+        default.best_combo = legacy.best_combo;
+        default.best_streak = legacy.best_streak;
+        save_for_profile(&default.id, &legacy);
+    }
+    let index = ProfilesIndex {
+        active: default.id.clone(),
+        ids: vec![default.id.clone()],
+    };
+    save_profile(&default);
+    save_profiles_index(&index);
+    (index, vec![default])
+}
+
+/// One recorded run entry for local (and future global) leaderboards.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaderboardEntry {
+    pub mode: String,
+    pub challenge: String,
+    pub profile_id: String,
+    pub nickname: String,
+    pub score: u64,
+    pub depth: u32,
+    pub best_combo: u32,
+    pub duration_secs: u32,
+    pub seed: u64,
+    pub shells: Vec<String>,
+}
+
+impl LeaderboardEntry {
+    fn encode_line(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            self.mode.replace('|', ""),
+            self.challenge.replace('|', ""),
+            self.profile_id.replace('|', ""),
+            sanitize_nickname(&self.nickname),
+            self.score,
+            self.depth,
+            self.best_combo,
+            self.duration_secs,
+            self.seed,
+            self.shells.join(","),
+        )
+    }
+
+    fn decode_line(line: &str) -> Option<Self> {
+        let parts: Vec<&str> = line.split('|').collect();
+        if parts.len() != 10 {
+            return None;
+        }
+        Some(Self {
+            mode: parts[0].to_owned(),
+            challenge: parts[1].to_owned(),
+            profile_id: parts[2].to_owned(),
+            nickname: sanitize_nickname(parts[3]),
+            score: parts[4].parse().ok()?,
+            depth: parts[5].parse().ok()?,
+            best_combo: parts[6].parse().ok()?,
+            duration_secs: parts[7].parse().ok()?,
+            seed: parts[8].parse().ok()?,
+            shells: list(parts[9]),
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Leaderboards {
+    pub entries: Vec<LeaderboardEntry>,
+}
+
+impl Leaderboards {
+    pub fn record(&mut self, entry: LeaderboardEntry) {
+        self.entries.push(entry);
+        self.entries
+            .sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.depth.cmp(&a.depth)));
+        if self.entries.len() > 200 {
+            self.entries.truncate(200);
+        }
+    }
+
+    pub fn top(&self, mode: &str, challenge: &str, limit: usize) -> Vec<&LeaderboardEntry> {
+        self.entries
+            .iter()
+            .filter(|e| e.mode == mode && e.challenge == challenge)
+            .take(limit)
+            .collect()
+    }
+
+    pub fn encode(&self) -> String {
+        let mut out = String::from("version=1\n");
+        for e in &self.entries {
+            out.push_str(&e.encode_line());
+            out.push('\n');
+        }
+        out
+    }
+
+    pub fn decode(text: &str) -> Self {
+        let mut entries = Vec::new();
+        for (idx, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || (idx == 0 && line == "version=1") {
+                continue;
+            }
+            if let Some(entry) = LeaderboardEntry::decode_line(line) {
+                entries.push(entry);
+            }
+        }
+        entries.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| b.depth.cmp(&a.depth)));
+        Self { entries }
+    }
+}
+
+pub fn load_leaderboards() -> Leaderboards {
+    leaderboards_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .map_or_else(Leaderboards::default, |t| Leaderboards::decode(&t))
+}
+
+pub fn save_leaderboards(boards: &Leaderboards) {
+    if let Some(path) = leaderboards_path() {
+        write_atomically(&path, &boards.encode());
     }
 }
 
@@ -275,6 +818,8 @@ mod tests {
             equipped: vec!["heavy_slug".into(), "arc_shell".into()],
             risky: true,
             next_replace: 2,
+            seen_wardens: vec!["bastion_crab".into()],
+            last_warden: Some("bastion_crab".into()),
         };
         let encoded = run.encode();
         assert_eq!(RunSave::decode(&encoded), Some(run));
@@ -314,5 +859,69 @@ mod tests {
             decode_settings("frame_cap=120\n").frame_cap,
             NonZeroU32::new(120)
         );
+    }
+
+    #[test]
+    fn profile_and_index_round_trip_and_sanitize_nickname() {
+        assert_eq!(sanitize_nickname("  A!  "), "Skater");
+        assert_eq!(sanitize_nickname("Prism=Runner|X"), "PrismRunnerX");
+        assert_eq!(
+            sanitize_nickname("ThisNicknameIsFarTooLongToFit"),
+            "ThisNicknameIsFa"
+        );
+
+        let mut p = ProfileData::new("p7", "Sun Walker", 2);
+        p.finish = ProfileFinish::Gold;
+        p.achievements.insert("triple_skewer".into());
+        p.hub_repairs.insert("fountain".into());
+        p.best_depth = 14;
+        p.best_score = 12_340;
+        p.best_combo = 19;
+        p.wardens_defeated = 3;
+        p.stats.insert("kills".into(), 412);
+        p.stats.insert("seal_PK".into(), 2);
+        p.shells_seen.insert("arc_shell".into());
+        assert_eq!(ProfileData::decode(&p.encode()), Some(p));
+
+        let idx = ProfilesIndex {
+            active: "p7".into(),
+            ids: vec!["p1".into(), "p7".into()],
+        };
+        assert_eq!(ProfilesIndex::decode(&idx.encode()), Some(idx));
+        assert_eq!(ProfilesIndex::decode("garbage"), None);
+    }
+
+    #[test]
+    fn leaderboards_sort_filter_and_round_trip() {
+        let mut boards = Leaderboards::default();
+        boards.record(LeaderboardEntry {
+            mode: "endless".into(),
+            challenge: "standard".into(),
+            profile_id: "p1".into(),
+            nickname: "One".into(),
+            score: 1_500,
+            depth: 4,
+            best_combo: 6,
+            duration_secs: 95,
+            seed: 10,
+            shells: vec!["kinetic_standard".into()],
+        });
+        boards.record(LeaderboardEntry {
+            mode: "endless".into(),
+            challenge: "standard".into(),
+            profile_id: "p2".into(),
+            nickname: "Two".into(),
+            score: 4_200,
+            depth: 9,
+            best_combo: 15,
+            duration_secs: 210,
+            seed: 20,
+            shells: vec!["prism_shell".into(), "tether_shell".into()],
+        });
+        let decoded = Leaderboards::decode(&boards.encode());
+        let top = decoded.top("endless", "standard", 10);
+        assert_eq!(top.len(), 2);
+        assert_eq!(top[0].nickname, "Two");
+        assert_eq!(top[1].nickname, "One");
     }
 }

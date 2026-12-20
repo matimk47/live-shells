@@ -103,6 +103,7 @@ pub fn reward_color(content: &GameContent, shell: &str, fallback: Color) -> Colo
         .0
         .shell_def(shell)
         .and_then(|d| d.color.as_deref())
+        .or_else(|| content.0.mod_def(shell).and_then(|d| d.color.as_deref()))
         .and_then(sim::content::parse_hex)
         .map_or(fallback, hex_to_color)
 }

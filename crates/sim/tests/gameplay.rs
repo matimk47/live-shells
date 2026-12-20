@@ -58,6 +58,7 @@ const RECALL: Input = Input {
     recall_held: false,
     recall_released: true,
     dash: false,
+    cycle: 0,
 };
 
 const DASH_TAP: Input = Input {
@@ -67,6 +68,7 @@ const DASH_TAP: Input = Input {
     recall_held: false,
     recall_released: false,
     dash: true,
+    cycle: 0,
 };
 
 #[test]
@@ -155,6 +157,100 @@ fn recall_ignores_a_shell_fired_moments_ago() {
     assert_ne!(game.shells[0].state, ShellState::Recalling);
     press(&mut game, RECALL);
     assert_eq!(game.shells[0].state, ShellState::Recalling);
+}
+
+#[test]
+fn cycle_shell_moves_primed_cursor_and_remembers_recall_opener() {
+    let mut game = game();
+    game.set_clip_size(3);
+    assert_eq!(game.next_shell(), Some(0));
+
+    let events = press(
+        &mut game,
+        Input {
+            cycle: 1,
+            ..Input::default()
+        },
+    );
+    assert_eq!(game.next_shell(), Some(1));
+    assert_eq!(game.opener, 1);
+    assert!(events.contains(&Event::ShellSelected { slot: 1 }));
+
+    // Wrap left across idle shells: 1 -> 0 -> 2.
+    press(
+        &mut game,
+        Input {
+            cycle: -1,
+            ..Input::default()
+        },
+    );
+    press(
+        &mut game,
+        Input {
+            cycle: -1,
+            ..Input::default()
+        },
+    );
+    assert_eq!(game.next_shell(), Some(2));
+    assert_eq!(game.opener, 2);
+
+    // Firing advances circularly (2 -> 0 -> 1); recall resets cursor back to opener (2).
+    let fired = press(&mut game, fire(Vec2::X));
+    assert!(
+        fired
+            .iter()
+            .any(|e| matches!(e, Event::Fired { shell: 2, .. }))
+    );
+    assert_eq!(game.next_shell(), Some(0));
+    run(&mut game, Input::default(), 0.4);
+    press(&mut game, RECALL);
+    run(&mut game, Input::default(), 1.0);
+    assert_eq!(game.next_shell(), Some(2));
+}
+
+#[test]
+fn swap_shells_reorders_slots_and_tracks_cursor() {
+    let mut game = game();
+    game.set_clip_size(3);
+    game.kits[0].id = "a".into();
+    game.kits[1].id = "b".into();
+    game.kits[2].id = "c".into();
+    game.primed = 0;
+    game.opener = 0;
+
+    assert!(game.swap_shells(0, 2));
+    assert_eq!(&*game.kits[0].id, "c");
+    assert_eq!(&*game.kits[2].id, "a");
+    assert_eq!(game.primed, 2);
+    assert_eq!(game.opener, 2);
+    assert!(!game.swap_shells(0, 99));
+}
+
+#[test]
+fn dashing_past_an_enemy_shot_emits_one_near_miss_and_bumps_combo() {
+    let mut game = game();
+    let start = game.player.pos;
+    // Shot flies close by perpendicular to our dash without colliding.
+    game.world.shots.push(sim::world::Shot::new(
+        start + Vec2::new(-0.2, 1.3),
+        Vec2::new(6.0, 0.0),
+    ));
+    let mut events = press(
+        &mut game,
+        Input {
+            move_dir: Vec2::X,
+            dash: true,
+            ..Input::default()
+        },
+    );
+    events.extend(run(&mut game, Input::default(), 0.25));
+    let count = events
+        .iter()
+        .filter(|e| matches!(e, Event::NearMiss { .. }))
+        .count();
+    assert_eq!(count, 1);
+    assert_eq!(game.combo, 1);
+    assert!(game.score >= 40);
 }
 
 #[test]
@@ -486,4 +582,42 @@ fn a_braking_shell_still_strikes_what_it_reaches() {
     game.add_target(ahead, Vec2::ZERO);
     let events = run(&mut game, Input::default(), 0.5);
     assert!(events.iter().any(|e| matches!(e, Event::Struck { .. })));
+}
+
+#[test]
+fn one_recall_through_three_foes_counts_as_a_skewer_and_regrows_a_petal() {
+    let catalog = sim::registry::Catalog::load(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/content"
+    )))
+    .expect("shipped content loads");
+    let mut game = Game::new(room(Vec2::new(20.0, 12.0)), Vec2::new(-15.0, 0.0));
+    game.set_clip_size(1);
+    game.tunables.assist_strength = 0.0;
+    game.player.petals = 1;
+    press(&mut game, fire(Vec2::X));
+    run(&mut game, Input::default(), 5.0);
+    let far = game.shells[0].pos;
+    for k in 1..=3 {
+        let at = game.player.pos.lerp(far, k as f32 * 0.25);
+        let uid = game
+            .spawn_entity(&catalog, "pebble_bot", at, Vec2::X)
+            .expect("spawns");
+        let foe = game.world.entities.iter_mut().find(|e| e.body.uid == uid);
+        foe.expect("is there").body.health = 0.1;
+    }
+
+    let mut events = press(&mut game, RECALL);
+    let mut most = 0;
+    for _ in 0..300 {
+        events.extend(press(&mut game, Input::default()));
+        most = most.max(game.recall_kills());
+    }
+    assert_eq!(most, 3);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::PetalRegrown { .. })),
+        "{events:?}"
+    );
 }

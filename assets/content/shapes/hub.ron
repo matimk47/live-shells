@@ -1,0 +1,58 @@
+// Diegetic Hub: The Sanctum Courtyard. Not in any region pool; used as the home lobby.
+// Wide open-center octagonal court so the title figure-8 never clips a wall and every
+// station sits on a clean sightline from the center.
+(
+    id: "hub",
+    name: "The Sanctum Courtyard",
+    purpose: Practice,
+    mirror: false,
+    boundary: [
+        (-23.0, -10.0),
+        // The Practice Hall, through a doorway in the south-west wall.
+        (-23.0, 3.0), (-26.0, 3.0), (-26.0, -10.0), (-58.0, -10.0),
+        (-58.0, 18.0), (-26.0, 18.0), (-26.0, 10.0), (-23.0, 10.0),
+        (-15.0, 19.0), (15.0, 19.0),
+        (23.0, 10.0), (23.0, -10.0), (15.0, -19.0), (-15.0, -19.0),
+    ],
+    // The grate that shuts the Practice Hall until it is earned is added by the game.
+    obstacles: [],
+    entrance: (0.0, 19.0),
+    exits: [],
+    inlays: [
+        // Central compass ring.
+        Ring(center: (0.0, 0.0), radius: 5.2, width: 0.22, tone: Brass),
+        Ring(center: (0.0, 0.0), radius: 4.6, width: 0.32, tone: Dark),
+        // North grand axis to the Normal Run Gate.
+        Strip(center: (0.0, -9.8), half: (2.4, 5.2)),
+        Strip(center: (-2.7, -9.8), half: (0.12, 5.2), tone: Brass),
+        Strip(center: (2.7, -9.8), half: (0.12, 5.2), tone: Brass),
+        // South axis to the Profile Mirror Shrine.
+        Strip(center: (0.0, 9.6), half: (1.8, 4.6)),
+        Strip(center: (-2.1, 9.6), half: (0.1, 4.6), tone: Brass),
+        Strip(center: (2.1, 9.6), half: (0.1, 4.6), tone: Brass),
+        // West axis to the Trophy Gallery & Leaderboard Monolith.
+        Strip(center: (-11.6, 0.0), half: (6.4, 1.8)),
+        // East axis to the Mode Gates.
+        Strip(center: (11.6, 0.0), half: (6.4, 1.8)),
+        // The Challenge Seal braziers' quiet corner.
+        Ring(center: (15.8, 10.2), radius: 2.5, width: 0.16, tone: Brass),
+        // The way into the Practice Hall, and the ring the dummies stand on.
+        Strip(center: (-24.5, 6.5), half: (3.6, 2.0)),
+        Ring(center: (-41.0, 5.0), radius: 6.0, width: 0.2, tone: Brass),
+    ],
+    // Light perimeter furnishing tucked well clear of all stations and the skating oval.
+    decor: [
+        (kind: Planter, at: (-18.6, -12.0)),
+        (kind: Planter, at: (18.6, -12.0)),
+        (kind: Planter, at: (-18.6, 12.0)),
+        (kind: Planter, at: (18.6, 12.0)),
+        (kind: Amphora, at: (-6.4, -16.8)),
+        (kind: Pot, at: (-5.3, -17.0)),
+        (kind: Amphora, at: (6.4, -16.8)),
+        (kind: Pot, at: (5.3, -17.0)),
+        (kind: Bench, at: (-11.5, 16.2), turn_deg: 0.0),
+        (kind: Bench, at: (11.5, 16.2), turn_deg: 0.0),
+        (kind: Crate, at: (17.2, 13.4), turn_deg: 12.0),
+        (kind: Barrel, at: (16.0, 14.0)),
+    ],
+)

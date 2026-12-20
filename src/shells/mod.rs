@@ -10,7 +10,7 @@ use sim::tuning::shell as tune;
 
 use crate::GameContent;
 use crate::mesh::{arc, profile};
-use crate::session::Session;
+use crate::session::{Session, gate_sink};
 use crate::shading::{EditionKind, EditionMat, make_edition_mat};
 use crate::style::Style;
 use crate::vfx::Glows;
@@ -240,6 +240,8 @@ fn animate(
     let elapsed = time.elapsed_secs();
     let ease = 1.0 - (-ORBIT_EASE * time.delta_secs()).exp();
     let night_boost = 1.0 + (1.0 - day_cycle.daylight) * 0.95;
+    // The clip goes into a courtyard door with the skater.
+    let held = (1.0 - gate_sink(session.run.transition) * 1.6).max(0.0);
 
     let mut placed = vec![Vec2::ZERO; game.shells.len()];
     for (mut view, mut transform) in &mut views {
@@ -280,7 +282,7 @@ fn animate(
             _ => HOVER,
         };
         transform.translation = Vec3::new(position.x, height, position.y);
-        transform.scale = Vec3::splat(scale * view.size);
+        transform.scale = Vec3::splat(scale * view.size * held);
         transform.rotation =
             Quat::from_rotation_y(elapsed * 1.65 + view.index as f32) * Quat::from_rotation_x(0.35);
         placed[view.index] = position;
@@ -294,7 +296,7 @@ fn animate(
         } else {
             (LinearRgba::from(view.base_color), 0.5)
         };
-        let reach = scale * view.size;
+        let reach = scale * view.size * held;
         glows.air(transform.translation, 1.15 * reach, tint, 0.5 * strength);
         glows.floor(position, 2.0 * reach, tint, 0.14 * strength);
 
@@ -333,7 +335,7 @@ fn animate(
                 (view.base_color, 34_000.0, 6.5)
             };
             light.color = col;
-            light.intensity = base_lm * night_boost;
+            light.intensity = base_lm * night_boost * held;
             light.range = range;
         }
     }

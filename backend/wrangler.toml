@@ -1,0 +1,11 @@
+name = "live-shells-leaderboards"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "live-shells-scores"
+database_id = "0aeb4900-a1c3-4dd0-8494-056f631dc07a"
+
+[vars]
+MIN_GAME_VERSION = "0.1.0"

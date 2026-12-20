@@ -7,9 +7,8 @@ use crate::world::World;
 
 /// Foes closer to each other than this count towards one another as a group.
 const GROUP_REACH: f32 = 9.0;
-/// A foe this far from the skater counts for half as much as one beside them, before the
-/// group weighting.
-const HALF_PULL: f32 = 12.0;
+/// A foe this far from the skater has a much weaker pull than one right beside them.
+const HALF_PULL: f32 = 6.0;
 
 /// What the player needs to see and may not, with the skater at `from`: every miniboss still
 /// standing, else wherever the foes are thickest, else the open doors. Several minibosses or
@@ -33,16 +32,17 @@ pub fn interest(world: &World, from: Vec2, boss_room: bool, exits: &[Vec2]) -> O
     middle(exits).filter(|_| world.cleared)
 }
 
-/// The heart of the foes. Each counts for far more the more of them stand by it and the nearer
-/// it is to the skater, so a group wins over a straggler. It slides as they move, so the view
-/// never jumps from one group to another.
+/// The heart of the foes. Proximity dominates so nearby threats keep the camera centred
+/// on the skater, while at comparable distances a group still outweighs a lone straggler.
+/// It slides as they move, so the view never jumps from one group to another.
 fn thickest(foes: &[Vec2], from: Vec2) -> Vec2 {
     let (sum, total) = foes.iter().fold((Vec2::ZERO, 0.0), |(sum, total), &at| {
         let company: f32 = foes
             .iter()
             .map(|other| (1.0 - at.distance(*other) / GROUP_REACH).max(0.0))
             .sum();
-        let weight = (company * HALF_PULL / (HALF_PULL + at.distance(from))).powi(4);
+        let proximity = HALF_PULL / (HALF_PULL + at.distance(from));
+        let weight = company * proximity.powi(4);
         (sum + at * weight, total + weight)
     });
     sum / total
@@ -142,15 +142,15 @@ mod tests {
     }
 
     #[test]
-    fn a_group_outweighs_a_straggler_and_equal_groups_keep_the_view_level() {
+    fn a_group_outweighs_a_straggler_and_a_close_foe_holds_the_view() {
         let group = [(20.0, 0.0), (21.0, 1.0), (21.0, -1.0)].map(Vec2::from);
         let with = |more: &[Vec2]| [&group[..], more].concat();
 
         let straggler = thickest(&with(&[Vec2::new(-20.0, 0.0)]), Vec2::ZERO);
-        assert!(straggler.distance(group[0]) < 2.0, "{straggler}");
-        // Even one close enough to be on screen anyway does not hold the view.
+        assert!(straggler.x > 12.0, "{straggler}");
+        // A nearby foe (e.g. a charging exploder) pulls the view back off a far group.
         let close = thickest(&with(&[Vec2::new(-5.0, 0.0)]), Vec2::ZERO);
-        assert!(close.x > 8.0, "{close}");
+        assert!(close.x < 1.0, "{close}");
 
         let mirrored = group.map(|p| -p);
         let level = thickest(&with(&mirrored), Vec2::ZERO);

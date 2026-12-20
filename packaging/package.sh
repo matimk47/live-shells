@@ -19,7 +19,7 @@ mkdir -p "$dir"
 copy_data() {
     mkdir -p "$1/assets"
     cp -r assets/content "$1/assets/"
-    cp assets/fonts/OFL.txt "$1/"
+    cp assets/fonts/OFL-Figtree.txt "$1/"
 }
 
 case $platform in

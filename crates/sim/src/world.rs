@@ -32,6 +32,11 @@ pub enum ShotKind {
     Prism,
 }
 
+/// Extra margin around a hostile shot/laser where dashing counts as a Close Call dodge.
+const NEAR_MISS_MARGIN: f32 = 1.15;
+/// Cooldown between laser/charger NearMiss callouts so one beam can't be farmed.
+const NEAR_MISS_COOLDOWN_SECS: f32 = 0.35;
+
 /// An enemy projectile.
 #[derive(Debug, Clone, Copy)]
 pub struct Shot {
@@ -42,6 +47,8 @@ pub struct Shot {
     pub friendly: bool,
     pub left: f32,
     pub kind: ShotKind,
+    /// Ensures a single projectile awards at most one Close Call dodge.
+    pub near_missed: bool,
 }
 
 impl Shot {
@@ -57,6 +64,7 @@ impl Shot {
             friendly: false,
             left: tune::SHOT_SECS,
             kind,
+            near_missed: false,
         }
     }
 }
@@ -163,6 +171,7 @@ pub struct World {
     last_uid: u32,
     had_foes: bool,
     pub cleared: bool,
+    near_miss_cooldown: f32,
 }
 
 impl World {
@@ -425,6 +434,7 @@ impl World {
         events: &mut Vec<Event>,
     ) {
         let start = events.len();
+        self.near_miss_cooldown = (self.near_miss_cooldown - dt).max(0.0);
         self.lasers.clear();
         let fx = self.think(dt, time, arena, nav, player, shells);
         self.apply_effects(fx, arena, player, shells, events);
@@ -834,6 +844,13 @@ impl World {
             } else if shot.pos.distance(player.pos) <= player_tune::RADIUS + tune::SHOT_RADIUS {
                 player.hurt(shot.prev_pos, events);
                 return false;
+            } else if player.dash_left > 0.0
+                && !shot.near_missed
+                && closest_on_segment(player.pos, shot.prev_pos, shot.pos).distance(player.pos)
+                    <= player_tune::RADIUS + tune::SHOT_RADIUS + NEAR_MISS_MARGIN
+            {
+                shot.near_missed = true;
+                events.push(Event::NearMiss { pos: player.pos });
             }
             shot.left > 0.0
         });
@@ -977,11 +994,15 @@ impl World {
             if !seg.hot {
                 continue;
             }
-            if player.dash_left <= 0.0
-                && closest_on_segment(player.pos, seg.a, seg.b).distance(player.pos)
-                    <= player_tune::RADIUS + 0.16
-            {
+            let beam_dist = closest_on_segment(player.pos, seg.a, seg.b).distance(player.pos);
+            if player.dash_left <= 0.0 && beam_dist <= player_tune::RADIUS + 0.16 {
                 player.hurt(seg.a, events);
+            } else if player.dash_left > 0.0
+                && self.near_miss_cooldown <= 0.0
+                && beam_dist <= player_tune::RADIUS + 0.16 + NEAR_MISS_MARGIN
+            {
+                self.near_miss_cooldown = NEAR_MISS_COOLDOWN_SECS;
+                events.push(Event::NearMiss { pos: player.pos });
             }
             for e in &self.entities {
                 let b = &e.body;

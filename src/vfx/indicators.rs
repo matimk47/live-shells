@@ -10,7 +10,7 @@ use bevy::window::PrimaryWindow;
 use sim::shell::ShellState;
 
 use crate::camera::PixelMode;
-use crate::session::{RunPhase, Session};
+use crate::session::{RunPhase, Session, TransitionPhase};
 use crate::style::Style;
 use crate::ui::Paused;
 
@@ -357,7 +357,12 @@ fn update_edge_pips(
         ),
     >,
 ) {
-    if paused.0 || session.run.phase != RunPhase::Playing {
+    // The markers sit above the iris, so they wait for a door to be walked through.
+    let through_a_door = matches!(
+        session.run.transition,
+        TransitionPhase::GateIn { .. } | TransitionPhase::GateOut { .. }
+    );
+    if paused.0 || through_a_door || session.run.phase != RunPhase::Playing {
         for (_, _, mut vis) in &mut pips {
             vis.set_if_neq(Visibility::Hidden);
         }
@@ -458,7 +463,8 @@ fn update_edge_pips(
         });
     }
 
-    let combo_active = session.game.combo >= 2 && session.game.combo_timer > 0.0;
+    let combo_active = session.game.combo >= 2
+        && (session.game.tunables.combo_decay_secs.is_none() || session.game.combo_timer > 0.0);
     let ui_rects = ui_exclusion_rects(vp_size, combo_active, session.game.world.cleared);
     let mut placed = Vec::with_capacity(targets.len());
     for target in &targets {

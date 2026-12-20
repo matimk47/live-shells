@@ -112,3 +112,154 @@ impl Refill {
         true
     }
 }
+
+/// Fixtures put back where they belong a while after they are destroyed or knocked away, for the
+/// practice hall beside the courtyard.
+#[derive(Debug, Default)]
+pub struct Toys(Vec<Toy>);
+
+#[derive(Debug)]
+struct Toy {
+    id: &'static str,
+    at: Vec2,
+    facing: Vec2,
+    uid: Option<u32>,
+    gone_for: f32,
+}
+
+impl Toys {
+    /// Puts one of each `(content id, spot, facing)` out.
+    pub fn place(game: &mut Game, catalog: &Catalog, spots: &[(&'static str, Vec2, Vec2)]) -> Self {
+        Self(
+            spots
+                .iter()
+                .map(|&(id, at, facing)| Toy {
+                    id,
+                    at,
+                    facing,
+                    uid: game.spawn_entity(catalog, id, at, facing),
+                    gone_for: 0.0,
+                })
+                .collect(),
+        )
+    }
+
+    /// Call after each step.
+    pub fn step(&mut self, game: &mut Game, catalog: &Catalog, dt: f32) {
+        for toy in &mut self.0 {
+            let standing = toy
+                .uid
+                .is_some_and(|uid| game.world.bodies().any(|b| b.uid == uid && b.alive()));
+            if standing {
+                toy.gone_for = 0.0;
+                continue;
+            }
+            toy.gone_for += dt;
+            if toy.gone_for >= REFILL_SECS && game.player.pos.distance(toy.at) >= KEEP_CLEAR {
+                toy.uid = game.spawn_entity(catalog, toy.id, toy.at, toy.facing);
+                toy.gone_for = 0.0;
+            }
+        }
+    }
+}
+
+/// How close the skater has to step to take a shell from its stand.
+pub const STAND_REACH: f32 = 1.2;
+
+/// Stands that hand the skater a shell to try, in the practice hall.
+#[derive(Debug, Default)]
+pub struct Stands {
+    stands: Vec<(String, Vec2)>,
+    /// The stand being stood on, so that staying there takes its shell only once.
+    on: Option<usize>,
+}
+
+impl Stands {
+    pub fn new(stands: Vec<(String, Vec2)>) -> Self {
+        Self { stands, on: None }
+    }
+
+    pub fn spots(&self) -> &[(String, Vec2)] {
+        &self.stands
+    }
+
+    /// Call after each step. Loads the shell just stepped onto into the slot that fires next,
+    /// waiting if every shell is out, and returns that slot and the shell's id.
+    pub fn step(&mut self, game: &mut Game, catalog: &Catalog) -> Option<(usize, &str)> {
+        let under = self
+            .stands
+            .iter()
+            .position(|(_, at)| at.distance(game.player.pos) <= STAND_REACH);
+        let Some(under) = under else {
+            self.on = None;
+            return None;
+        };
+        if self.on == Some(under) {
+            return None;
+        }
+        let slot = game.next_shell()?;
+        self.on = Some(under);
+        let id = &self.stands[under].0;
+        if *game.kits[slot].id == **id || !game.load_shell(slot, catalog, id) {
+            return None;
+        }
+        Some((slot, id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+    use crate::arena::Arena;
+
+    #[test]
+    fn a_stand_loads_its_shell_once_per_visit() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
+        let catalog = Catalog::load(&root).expect("shipped content loads");
+        let mut game = Game::new(Arena::default(), Vec2::ZERO);
+        let mut stands = Stands::new(vec![("heavy_slug".into(), Vec2::ZERO)]);
+        game.player.pos = Vec2::new(5.0, 0.0);
+        assert_eq!(stands.step(&mut game, &catalog), None);
+
+        game.player.pos = Vec2::ZERO;
+        assert_eq!(stands.step(&mut game, &catalog), Some((0, "heavy_slug")));
+        assert_eq!(&*game.kits[0].id, "heavy_slug");
+        game.load_shell(0, &catalog, "arc_shell");
+        assert_eq!(
+            stands.step(&mut game, &catalog),
+            None,
+            "still standing on it"
+        );
+
+        game.player.pos = Vec2::new(5.0, 0.0);
+        stands.step(&mut game, &catalog);
+        game.player.pos = Vec2::ZERO;
+        assert!(stands.step(&mut game, &catalog).is_some());
+    }
+
+    #[test]
+    fn a_destroyed_toy_comes_back_once_the_skater_stands_clear() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/content");
+        let catalog = Catalog::load(&root).expect("shipped content loads");
+        let mut game = Game::new(Arena::default(), Vec2::new(30.0, 0.0));
+        let at = Vec2::ZERO;
+        let mut toys = Toys::place(&mut game, &catalog, &[("amber_crystal", at, Vec2::Y)]);
+        let count = |game: &Game| game.world.bodies().filter(|b| b.alive()).count();
+        assert_eq!(count(&game), 1);
+
+        game.world.entities.clear();
+        game.player.pos = Vec2::new(1.0, 0.0);
+        for _ in 0..10 {
+            toys.step(&mut game, &catalog, REFILL_SECS);
+        }
+        assert_eq!(count(&game), 0, "not underfoot");
+
+        game.player.pos = Vec2::new(30.0, 0.0);
+        toys.step(&mut game, &catalog, REFILL_SECS);
+        assert_eq!(count(&game), 1);
+        toys.step(&mut game, &catalog, REFILL_SECS);
+        assert_eq!(count(&game), 1, "only one of it");
+    }
+}

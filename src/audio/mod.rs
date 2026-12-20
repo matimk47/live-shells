@@ -293,7 +293,13 @@ fn forward_events(
         *left = (*left - dt).max(0.0);
     }
 
-    let center_x = session.game.arena.center().x;
+    // The courtyard is wider than the screen and lopsided with its hall, so sounds there are
+    // placed from the skater rather than from the middle of the arena.
+    let center_x = if session.in_hub() {
+        session.game.player.pos.x
+    } else {
+        session.game.arena.center().x
+    };
     let player_pan = pan_for(session.game.player.pos.x, center_x);
     let shell_pan = |slot: usize| {
         session
@@ -408,6 +414,13 @@ fn forward_events(
             }
             Event::RoomCleared => SoundEvent::RoomCleared,
             Event::Dashed => SoundEvent::Dashed { pan: player_pan },
+            Event::NearMiss { pos } => SoundEvent::Collected {
+                pan: pan_for(pos.x, center_x),
+            },
+            Event::ShellSelected { .. } => SoundEvent::Bounced {
+                pan: player_pan,
+                speed: 6.0,
+            },
         };
         bus.push(sound);
     }

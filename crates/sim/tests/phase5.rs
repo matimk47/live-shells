@@ -253,7 +253,7 @@ fn enemy_navigates_around_cover_wall_instead_of_stalling() {
 }
 
 #[test]
-fn score_and_combo_multiply_decay_and_reset_on_hit() {
+fn score_and_combo_multiply_persist_when_untimed_freeze_when_cleared_and_reset_on_hit() {
     let cat = catalog();
     let arena = Arena {
         boundary: vec![
@@ -272,7 +272,6 @@ fn score_and_combo_multiply_decay_and_reset_on_hit() {
     game.tunables.assist_strength = 0.0;
 
     let mut events = Vec::new();
-    // Fire at both pebble bots (basic bouncy shells bounce off each kill, so fire a shot each).
     for _ in 0..2 {
         game.step(
             &Input {
@@ -292,8 +291,59 @@ fn score_and_combo_multiply_decay_and_reset_on_hit() {
     // 100 + 100*2 + 500*2 (no-hit RoomCleared bonus at 2x combo) = 1300
     assert_eq!(game.score, 1_300);
 
-    // Waiting out the combo window decays combo back to 0.
+    // Default Endless has no decay timer: waiting preserves combo.
     for _ in 0..(STEP_HZ as usize * 5) {
+        game.step(&Input::default(), DT, &mut events);
+    }
+    assert_eq!(game.combo, 2);
+
+    // Combo is uncapped past the old 12 limit (recall shells first so we can fire again).
+    game.step(
+        &Input {
+            recall_released: true,
+            ..Input::default()
+        },
+        DT,
+        &mut events,
+    );
+    for _ in 0..(STEP_HZ as usize) {
+        game.step(&Input::default(), DT, &mut events);
+    }
+    game.combo = 18;
+    game.spawn_entity(&cat, "pebble_bot", Vec2::new(0.0, 5.5), Vec2::Y)
+        .unwrap();
+    game.step(
+        &Input {
+            aim: Some(Vec2::NEG_Y),
+            fire: true,
+            ..Input::default()
+        },
+        DT,
+        &mut events,
+    );
+    for _ in 0..45 {
+        game.step(&Input::default(), DT, &mut events);
+    }
+    assert_eq!(game.combo, 19);
+
+    // Timed mode freezes while cleared or `combo_frozen`, and decays in active combat.
+    game.tunables.combo_decay_secs = Some(2.0);
+    game.combo_timer = 1.5;
+    game.world.cleared = true;
+    for _ in 0..(STEP_HZ as usize * 3) {
+        game.step(&Input::default(), DT, &mut events);
+    }
+    assert_eq!(game.combo, 19);
+    game.world.cleared = false;
+    game.combo_frozen = true;
+    for _ in 0..(STEP_HZ as usize * 3) {
+        game.step(&Input::default(), DT, &mut events);
+    }
+    assert_eq!(game.combo, 19);
+    game.combo_frozen = false;
+    game.spawn_entity(&cat, "pebble_bot", Vec2::new(-10.0, -8.0), Vec2::Y)
+        .unwrap();
+    for _ in 0..(STEP_HZ as usize * 3) {
         game.step(&Input::default(), DT, &mut events);
     }
     assert_eq!(game.combo, 0);
@@ -307,6 +357,171 @@ fn score_and_combo_multiply_decay_and_reset_on_hit() {
     game.step(&Input::default(), DT, &mut events);
     assert_eq!(game.combo, 0);
     assert_eq!(game.combo_timer, 0.0);
+}
+
+#[test]
+fn cleared_rooms_and_non_foe_tricks_do_not_farm_score_or_petals() {
+    use sim::shell::ShellState;
+
+    let cat = catalog();
+    let arena = Arena {
+        boundary: vec![
+            Vec2::new(-16.0, -12.0),
+            Vec2::new(-16.0, 12.0),
+            Vec2::new(16.0, 12.0),
+            Vec2::new(16.0, -12.0),
+        ],
+        ..Arena::default()
+    };
+    let mut game = Game::new(arena, Vec2::new(0.0, 8.0));
+    game.tunables.assist_strength = 0.0;
+    game.world.cleared = true;
+    game.player.petals = 1;
+
+    // Force a recalling shell right beside the skater and tap dash for a Perfect Catch.
+    let mut events = Vec::new();
+    game.shells[0].state = ShellState::Recalling;
+    game.shells[0].pos = game.player.pos + Vec2::new(0.0, -0.4);
+    game.shells[0].prev_pos = game.shells[0].pos;
+    game.step(
+        &Input {
+            dash: true,
+            ..Input::default()
+        },
+        DT,
+        &mut events,
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::PerfectCatch { .. })),
+        "perfect catch still triggers visually/mechanically after clear"
+    );
+    assert_eq!(game.score, 0, "cleared-room perfect catch gives no score");
+    assert_eq!(game.combo, 0, "cleared-room perfect catch bumps no combo");
+
+    // Destructibles still award 40 without bumping combo, and breaking 3 on recall
+    // must not regrow a shield petal.
+    events.clear();
+    for y in [6.0, 4.5, 3.0] {
+        game.spawn_entity(&cat, "amber_crystal", Vec2::new(0.0, y), Vec2::Y)
+            .unwrap();
+    }
+    game.shells[0].state = ShellState::Recalling;
+    game.shells[0].pos = Vec2::new(0.0, 1.5);
+    game.shells[0].prev_pos = game.shells[0].pos;
+    game.shells[0].vel = Vec2::Y * 30.0;
+    for _ in 0..40 {
+        game.step(&Input::default(), DT, &mut events);
+    }
+    let broken = events
+        .iter()
+        .filter(|e| matches!(e, Event::Destroyed { .. }))
+        .count();
+    assert_eq!(broken, 3, "recalling shell should break all three crystals");
+    assert_eq!(game.player.petals, 1, "crystals must not regrow petals");
+
+    // Directly test a crystal kill during step gives 40 without bumping combo,
+    // and a respawning dummy only pays out once.
+    let mut game = Game::new(Arena::default(), Vec2::new(0.0, 8.0));
+    game.tunables.assist_strength = 0.0;
+    game.world.cleared = true;
+    game.spawn_entity(&cat, "amber_crystal", Vec2::new(0.0, 5.0), Vec2::Y)
+        .unwrap();
+    game.step(
+        &Input {
+            aim: Some(Vec2::NEG_Y),
+            fire: true,
+            ..Input::default()
+        },
+        DT,
+        &mut events,
+    );
+    for _ in 0..40 {
+        game.step(&Input::default(), DT, &mut events);
+    }
+    assert_eq!(game.score, 40, "destructible still awards 40 after clear");
+    assert_eq!(game.combo, 0, "destructible does not bump combo");
+
+    // Bumping two boulders together emits Smash without Struck/Destroyed -> no score.
+    let box_arena = Arena {
+        boundary: vec![
+            Vec2::new(-16.0, -12.0),
+            Vec2::new(-16.0, 12.0),
+            Vec2::new(16.0, 12.0),
+            Vec2::new(16.0, -12.0),
+        ],
+        ..Arena::default()
+    };
+    let mut game = Game::new(box_arena, Vec2::new(0.0, 8.0));
+    game.tunables.assist_strength = 0.0;
+    let b1 = game
+        .spawn_entity(&cat, "stone_boulder", Vec2::new(-2.0, 0.0), Vec2::X)
+        .unwrap();
+    game.spawn_entity(&cat, "stone_boulder", Vec2::new(2.0, 0.0), Vec2::NEG_X)
+        .unwrap();
+    if let Some(e) = game.world.entities.iter_mut().find(|e| e.body.uid == b1) {
+        e.body.vel = Vec2::X * 14.0;
+    }
+    events.clear();
+    let mut saw_smash = false;
+    for _ in 0..40 {
+        game.step(&Input::default(), DT, &mut events);
+        saw_smash |= events.iter().any(|e| matches!(e, Event::Smash { .. }));
+    }
+    assert!(saw_smash, "fast boulder collision still emits Smash");
+    assert_eq!(game.score, 0, "boulder-on-boulder Smash gives no score");
+    assert_eq!(game.combo, 0, "boulder-on-boulder Smash bumps no combo");
+}
+
+#[test]
+fn respawning_body_pays_out_only_once() {
+    let mut game = Game::new(Arena::default(), Vec2::new(0.0, 8.0));
+    game.tunables.assist_strength = 0.0;
+    let dummy = game.add_target(Vec2::new(0.0, 4.0), Vec2::ZERO);
+    let mut events = Vec::new();
+    for kill in 0..2 {
+        for _ in 0..2 {
+            game.shells[0].state = sim::shell::ShellState::Idle;
+            game.step(
+                &Input {
+                    aim: Some(Vec2::NEG_Y),
+                    fire: true,
+                    ..Input::default()
+                },
+                DT,
+                &mut events,
+            );
+            for _ in 0..40 {
+                game.step(&Input::default(), DT, &mut events);
+            }
+        }
+        assert!(
+            !game
+                .world
+                .entities
+                .iter()
+                .find(|e| e.body.uid == dummy)
+                .unwrap()
+                .body
+                .alive(),
+            "dummy should be down after two hits"
+        );
+        assert_eq!(game.score, 40, "dummy kill #{kill} must not farm score");
+        // Wait for the dummy to respawn.
+        for _ in 0..(STEP_HZ as usize * 4) {
+            game.step(&Input::default(), DT, &mut events);
+        }
+        assert!(
+            game.world
+                .entities
+                .iter()
+                .find(|e| e.body.uid == dummy)
+                .unwrap()
+                .body
+                .alive()
+        );
+    }
 }
 
 #[test]
@@ -878,6 +1093,33 @@ fn clearings_start_gentle_and_fill_out_as_the_clip_grows() {
 }
 
 #[test]
+fn warden_bag_never_repeats_until_exhausted_or_across_reshuffle() {
+    let cat = catalog();
+    let pool_len = cat.content.regions[0].pools.wardens.len();
+    assert!(pool_len >= 2);
+    let mut loadout = Loadout::default();
+    let mut prev: Option<String> = None;
+    for cycle in 0..3 {
+        let mut seen_this_cycle = Vec::new();
+        for _ in 0..pool_len {
+            let plan = worldgen::generate(&cat, 42 + cycle, 0, WARDEN_INTERVAL, false, &loadout);
+            let warden = plan.warden.expect("warden clearing");
+            assert_ne!(
+                prev.as_deref(),
+                Some(warden.as_str()),
+                "back-to-back repeat"
+            );
+            assert!(!seen_this_cycle.contains(&warden), "repeated inside bag");
+            seen_this_cycle.push(warden.clone());
+            loadout.seen_wardens.push(warden.clone());
+            loadout.last_warden = Some(warden.clone());
+            prev = Some(warden);
+        }
+        loadout.seen_wardens.clear();
+    }
+}
+
+#[test]
 fn doors_never_repeat_and_offer_what_has_not_been_tried_first() {
     let cat = catalog();
     let shells: Vec<String> = cat.content.shells.iter().map(|d| d.id.clone()).collect();
@@ -887,6 +1129,7 @@ fn doors_never_repeat_and_offer_what_has_not_been_tried_first() {
             let loadout = Loadout {
                 equipped: shells[..tried].iter().cloned().collect(),
                 held: shells[..held].iter().cloned().collect(),
+                ..Loadout::default()
             };
             for seed in 0..12 {
                 // Depth 5 is a Warden, whose doors follow the same rules.
@@ -909,4 +1152,134 @@ fn doors_never_repeat_and_offer_what_has_not_been_tried_first() {
             }
         }
     }
+}
+
+#[test]
+fn ricochet_only_and_conductive_seals_apply_universally() {
+    use sim::arena::WallSeg;
+    use sim::content::WallKind;
+
+    let cat = catalog();
+    let arena = Arena {
+        boundary: vec![
+            Vec2::new(-18.0, -14.0),
+            Vec2::new(-18.0, 14.0),
+            Vec2::new(18.0, 14.0),
+            Vec2::new(18.0, -14.0),
+        ],
+        // Vertical wall at x = 3 so a shot aimed northeast banks straight west into the foe.
+        walls: vec![WallSeg::new(
+            Vec2::new(3.0, -6.0),
+            Vec2::new(3.0, 6.0),
+            WallKind::Stone,
+        )],
+        ..Arena::default()
+    };
+    let mut game = Game::new(arena, Vec2::new(0.0, 8.0));
+    game.tunables.assist_strength = 0.0;
+    game.tunables.ricochet_only = true;
+    game.tunables.force_conductive = true;
+    let uid = game
+        .spawn_entity(&cat, "stone_sentinel", Vec2::new(0.0, 2.0), Vec2::Y)
+        .unwrap();
+    let hp_before = game.world.get(uid).unwrap().body.health;
+
+    // 1. Direct unbanked shot deflects with zero damage under Ricochet Only.
+    let mut events = Vec::new();
+    game.step(
+        &Input {
+            aim: Some(Vec2::NEG_Y),
+            fire: true,
+            ..Input::default()
+        },
+        DT,
+        &mut events,
+    );
+    for _ in 0..45 {
+        game.step(&Input::default(), DT, &mut events);
+    }
+    assert!(events.iter().any(|e| matches!(e, Event::Deflected { .. })));
+    assert_eq!(
+        game.world.get(uid).map(|e| e.body.health),
+        Some(hp_before),
+        "unbanked shot should deal zero damage under Ricochet Only"
+    );
+
+    // 2. Real bank shot off the side wall at x = 3 damages the foe (and applies Conductive).
+    let target = game.world.get(uid).unwrap().body.pos;
+    // Account for the shell radius stopping its center at x = 3.0 - SHELL_RADIUS.
+    let bounce_x = 3.0 - sim::tuning::shell::RADIUS;
+    let bank_aim = (Vec2::new(2.0 * bounce_x - target.x, target.y) - game.player.pos).normalize();
+    events.clear();
+    game.step(
+        &Input {
+            aim: Some(bank_aim),
+            fire: true,
+            ..Input::default()
+        },
+        DT,
+        &mut events,
+    );
+    for _ in 0..90 {
+        game.step(&Input::default(), DT, &mut events);
+    }
+    assert!(
+        events.iter().any(|e| matches!(e, Event::Bounced { .. })),
+        "shot should bounce off the wall first"
+    );
+    let after = game.world.get(uid).map(|e| (e.body.pos, e.body.health));
+    let defeated_or_hurt = game
+        .world
+        .get(uid)
+        .is_none_or(|e| e.body.health < hp_before);
+    assert!(
+        defeated_or_hurt,
+        "banked shot should damage foe (target was {target}, after={after:?}, shell={:?}, events={events:?})",
+        (
+            game.shells[1].pos,
+            game.shells[1].ricocheted,
+            game.shells[1].bounces
+        )
+    );
+}
+
+#[test]
+fn ascent_and_gauntlet_plans_honor_mods_finale_and_bowling_alley() {
+    use sim::modes::{ChallengeSeal, GameMode, RunRules, SealSet};
+
+    let cat = catalog();
+    let ascent = RunRules::for_mode(GameMode::Ascent, SealSet::NONE);
+    let warden_plan =
+        worldgen::generate_with_rules(&cat, 42, 0, 5, false, &Loadout::default(), None, &ascent);
+    assert!(warden_plan.is_warden);
+    assert!(
+        warden_plan.archways.iter().all(|a| a.is_mod),
+        "Ascent warden doors should offer Frame Mods"
+    );
+
+    let finale =
+        worldgen::generate_with_rules(&cat, 42, 0, 19, false, &Loadout::default(), None, &ascent);
+    assert!(finale.is_warden);
+    assert!(
+        finale.archways.is_empty(),
+        "Ascent chamber 20 is the finale"
+    );
+
+    let bowling = RunRules::for_mode(
+        GameMode::Endless,
+        SealSet::single(ChallengeSeal::BowlingAlley),
+    );
+    let base_plan = worldgen::generate_with_rules(
+        &cat,
+        99,
+        0,
+        1,
+        false,
+        &Loadout::default(),
+        None,
+        &RunRules::default(),
+    );
+    let bowl_plan =
+        worldgen::generate_with_rules(&cat, 99, 0, 1, false, &Loadout::default(), None, &bowling);
+    assert_eq!(bowl_plan.spawns.len(), base_plan.spawns.len() + 2);
 }

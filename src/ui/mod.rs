@@ -1,5 +1,15 @@
-//! Minimal controller-navigable Pause overlay and soft death-reset fade scrim.
-//! Per SPEC.md §7, this is the only UI allowed in the game.
+//! Minimal controller-navigable Pause overlay, `Y` Clip/Loadout UI, and soft death-reset fade scrim.
+//! Per SPEC.md §7, these are the only overlays allowed in the game.
+
+mod board;
+mod gallery;
+mod hub_ui;
+mod kit;
+mod loadout;
+mod plates;
+mod tricks;
+
+pub use loadout::LoadoutOpen;
 
 use bevy::ecs::system::SystemParam;
 use bevy::input::keyboard::{Key, KeyboardInput};
@@ -13,11 +23,16 @@ use bevy::text::{
 use bevy::ui::{BackgroundGradient, ColorStop, LinearGradient};
 use bevy::ui_widgets::{SelectAllOnFocus, TextInput};
 use bevy::window::PrimaryWindow;
+use kit::{
+    Art, GEM_CORAL, GEM_GOLD, GEM_ROSE, GEM_SOCKET, GEM_TEAL, Kit, Legend, Slab, SlabMaterial,
+};
 
 use crate::GameContent;
 use crate::audio::AudioMix;
 use crate::camera::PixelMode;
 use crate::frame_cap::FrameCap;
+use crate::input::InputDevice;
+use crate::profiles::ProfileStore;
 use crate::sandbox::Sandbox;
 use crate::session::{
     BANNER_SECS, DEATH_LOCKOUT_SECS, ENTER_TRANSITION_SECS, EXIT_TRANSITION_SECS, Intent,
@@ -32,11 +47,18 @@ const BOOT_HOLD_SECS: f32 = 1.1;
 const BOOT_FADE_SECS: f32 = 0.8;
 const BOOT_DUSK: Color = Color::srgb_u8(0x10, 0x0B, 0x1E);
 const VOLUME_STEP: f32 = 0.05;
+const PIP_SIZE: f32 = 19.0;
+/// Gem sizes in the clip: the one a shot would fire, one in hand, and one out in the world.
+const CLIP_NEXT: f32 = 28.0;
+const CLIP_READY: f32 = 19.0;
+const CLIP_OUT: f32 = 13.0;
 const STICK_NAV_THRESHOLD: f32 = 0.55;
 const STICK_REPEAT_INITIAL: f32 = 0.34;
 const STICK_REPEAT_FAST: f32 = 0.14;
 /// Digits the frame cap box takes.
 const CAP_DIGITS: usize = 6;
+/// Max characters allowed in a player nickname.
+const NICK_CHARS: usize = 16;
 /// The caps that left and right step through, for a pad with nothing to type with. The last
 /// stands for no cap.
 const CAP_STEPS: [u32; 10] = [30, 60, 90, 120, 144, 165, 180, 240, 360, u32::MAX];
@@ -44,35 +66,45 @@ const CAP_STEPS: [u32; 10] = [30, 60, 90, 120, 144, 165, 180, 240, 360, u32::MAX
 /// Discrete screenshake levels mapped onto `Shake::scale`.
 const SHAKE_LEVELS: [(f32, &str); 3] = [(1.0, "On"), (0.45, "Reduced"), (0.0, "Off")];
 
-// Calm architectural slate + ivory + brass/turquoise accent palette.
-const SCRIM_BG: Color = Color::srgba_u8(0x14, 0x16, 0x22, 0xBE);
-const PANEL_BG: Color = Color::srgba_u8(0x1C, 0x20, 0x30, 0xEC);
-const PANEL_BORDER: Color = Color::srgba_u8(0xC9, 0xA4, 0x5C, 0x55);
-const ROW_FOCUS_BG: Color = Color::srgba_u8(0x2E, 0xE6, 0xD6, 0x26);
-const ROW_FOCUS_BORDER: Color = Color::srgba_u8(0x2E, 0xE6, 0xD6, 0xA8);
-const ROW_IDLE_BG: Color = Color::srgba_u8(0x00, 0x00, 0x00, 0x00);
-const TEXT_IVORY: Color = Color::srgb_u8(0xFA, 0xF7, 0xF0);
-const TEXT_MUTED: Color = Color::srgb_u8(0xB4, 0xBC, 0xCE);
-const TEXT_ACCENT: Color = Color::srgb_u8(0x2E, 0xE6, 0xD6);
-const TEXT_BRASS: Color = Color::srgb_u8(0xDF, 0xBA, 0x76);
+// The game's own colours: dusk violet, sunlit sandstone, brass and crystal. The stone itself is
+// cut in `kit`; these are what is written on it.
+pub(super) const SCRIM_BG: Color = Color::srgba_u8(0x17, 0x0D, 0x26, 0xBE);
+pub(super) const TEXT_IVORY: Color = Color::srgb_u8(0xFB, 0xF0, 0xDC);
+pub(super) const TEXT_MUTED: Color = Color::srgb_u8(0xC3, 0xAF, 0xCB);
+pub(super) const TEXT_ACCENT: Color = Color::srgb_u8(0x2E, 0xE6, 0xD6);
+pub(super) const TEXT_BRASS: Color = Color::srgb_u8(0xEC, 0xC4, 0x86);
+/// Lettering carved into sandstone.
+pub(super) const TEXT_DARK: Color = Color::srgb_u8(0x2F, 0x1A, 0x2E);
+/// The block letters' edge and the shadow under large lettering.
+const LETTER_EDGE: Color = Color::srgb_u8(0x4A, 0x20, 0x38);
 
 #[derive(Resource, Default)]
 pub struct Paused(pub bool);
 
-/// Embedded OFL fonts: architectural serif display face for titles/banners and crisp sans
-/// for HUD numbers, shell names, and menus — includes full glyphs (`·`, `×`, etc.).
+/// A full-screen panel, opened from a courtyard station or from the pause menu.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Panel {
+    #[default]
+    None,
+    Board,
+    Seals,
+    Achievements,
+}
+
+/// Figtree (OFL), embedded: semibold for names, headings and numbers, medium for sentences and
+/// keys. Both have `·` and `×`.
 #[derive(Resource, Clone)]
-struct UiFonts {
+pub(super) struct UiFonts {
     display: Handle<Font>,
     ui: Handle<Font>,
 }
 
 fn load_fonts(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
     let display = fonts.add(Font::from_bytes(
-        include_bytes!("../../assets/fonts/NotoSerifDisplay-Medium.ttf").to_vec(),
+        include_bytes!("../../assets/fonts/Figtree-SemiBold.ttf").to_vec(),
     ));
     let ui = fonts.add(Font::from_bytes(
-        include_bytes!("../../assets/fonts/NotoSans-Medium.ttf").to_vec(),
+        include_bytes!("../../assets/fonts/Figtree-Medium.ttf").to_vec(),
     ));
     commands.insert_resource(UiFonts { display, ui });
 }
@@ -84,12 +116,23 @@ enum MenuRow {
     Ambient,
     Sfx,
     Video,
+    Profile,
+    Achievements,
+    Leaderboard,
+    Hub,
     Restart,
     Quit,
     PixelMode,
     Retro,
     Screenshake,
     FrameCap,
+    ActiveProfile,
+    Nickname,
+    RandomName,
+    CloakColor,
+    ShaderFinish,
+    NewProfile,
+    DeleteProfile,
     Back,
 }
 
@@ -101,12 +144,23 @@ impl MenuRow {
             Self::Ambient => "Ambient Volume",
             Self::Sfx => "SFX Volume",
             Self::Video => "Video Options",
+            Self::Profile => "Profile",
+            Self::Achievements => "Achievements",
+            Self::Leaderboard => "Leaderboard",
+            Self::Hub => "Courtyard",
             Self::Restart => "Restart Run",
             Self::Quit => "Quit",
             Self::PixelMode => "Pixel Mode",
             Self::Retro => "8-Bit Mode",
             Self::Screenshake => "Screenshake",
             Self::FrameCap => "Frame Cap",
+            Self::ActiveProfile => "Active Profile",
+            Self::Nickname => "Nickname",
+            Self::RandomName => "Random Callsign",
+            Self::CloakColor => "Cloak Color",
+            Self::ShaderFinish => "Shader Finish",
+            Self::NewProfile => "New Profile",
+            Self::DeleteProfile => "Delete Profile",
             Self::Back => "Back",
         }
     }
@@ -118,14 +172,37 @@ pub enum MenuPage {
     #[default]
     Main,
     Video,
+    Profile,
 }
 
 impl MenuPage {
     fn rows(self) -> &'static [MenuRow] {
         use MenuRow::*;
         match self {
-            Self::Main => &[Resume, Master, Ambient, Sfx, Video, Restart, Quit],
+            Self::Main => &[
+                Resume,
+                Master,
+                Ambient,
+                Sfx,
+                Video,
+                Profile,
+                Achievements,
+                Leaderboard,
+                Hub,
+                Restart,
+                Quit,
+            ],
             Self::Video => &[PixelMode, Retro, Screenshake, FrameCap, Back],
+            Self::Profile => &[
+                ActiveProfile,
+                Nickname,
+                RandomName,
+                CloakColor,
+                ShaderFinish,
+                NewProfile,
+                DeleteProfile,
+                Back,
+            ],
         }
     }
 
@@ -133,6 +210,7 @@ impl MenuPage {
         match self {
             Self::Main => "PAUSED",
             Self::Video => "VIDEO",
+            Self::Profile => "PROFILE",
         }
     }
 }
@@ -144,6 +222,8 @@ pub struct StagedMenu(pub MenuPage);
 #[derive(Resource, Default)]
 struct MenuState {
     page: MenuPage,
+    /// True when opened directly from the world (e.g. Profile Mirror) rather than from Pause.
+    standalone: bool,
     focus: usize,
     clicked: Option<usize>,
     /// The panel has to be built again, for another page.
@@ -181,6 +261,9 @@ struct RowLabel(usize);
 struct RowValue(usize);
 
 #[derive(Component)]
+struct RowMarker(usize);
+
+#[derive(Component)]
 struct FooterText;
 
 /// The frame cap's text box, the border around it and the word shown while it is empty.
@@ -192,6 +275,12 @@ struct CapFrame;
 
 #[derive(Component)]
 struct CapHint;
+
+#[derive(Component)]
+struct NickBox;
+
+#[derive(Component)]
+struct NickFrame;
 
 #[derive(Component)]
 struct LostFadeScrim;
@@ -251,13 +340,28 @@ struct BannerSub;
 struct BannerRule;
 
 #[derive(Component)]
+struct BannerGem;
+
+#[derive(Component)]
 struct TitleOverlay;
 
 #[derive(Component)]
 struct TitlePrompt;
 
 #[derive(Component)]
+struct TitleKey(usize);
+
+#[derive(Component)]
 struct DeathOverlay;
+
+#[derive(Component)]
+struct DeathTitle;
+
+#[derive(Component)]
+struct DeathRule;
+
+#[derive(Component)]
+struct DeathGem;
 
 #[derive(Component)]
 struct DeathStats;
@@ -267,7 +371,17 @@ struct DeathPrompt;
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Paused>()
+        .init_resource::<Panel>()
         .init_resource::<MenuState>()
+        .add_plugins((
+            kit::plugin,
+            loadout::plugin,
+            hub_ui::plugin,
+            board::plugin,
+            gallery::plugin,
+            plates::plugin,
+            tricks::plugin,
+        ))
         .add_systems(PreStartup, load_fonts)
         .add_systems(
             Startup,
@@ -305,6 +419,7 @@ pub fn plugin(app: &mut App) {
             )
                 .chain(),
         )
+        .add_systems(Update, sync_nick_box.after(sync_overlay))
         .add_systems(PostUpdate, commit_cap.after(EditableTextSystems));
 }
 
@@ -316,37 +431,6 @@ fn scale_ui(window: Query<&Window, With<PrimaryWindow>>, mut scale: ResMut<UiSca
     if (scale.0 - wanted).abs() > 0.001 {
         scale.0 = wanted;
     }
-}
-
-/// A small square stood on its corner: the shape of the game's gems.
-fn gem(commands: &mut Commands, size: f32, color: Color) -> Entity {
-    commands
-        .spawn((
-            Node {
-                width: px(size),
-                height: px(size),
-                border: UiRect::all(px(1.5)),
-                ..default()
-            },
-            BackgroundColor(color),
-            BorderColor::all(TEXT_IVORY.with_alpha(0.85)),
-            UiTransform::from_rotation(Rot2::radians(std::f32::consts::FRAC_PI_4)),
-        ))
-        .id()
-}
-
-/// A dark plate that keeps a corner of the HUD readable over anything.
-fn plate(padding: UiRect) -> (Node, BackgroundColor, BorderColor) {
-    (
-        Node {
-            padding,
-            border: UiRect::all(px(1)),
-            border_radius: BorderRadius::all(px(4)),
-            ..default()
-        },
-        BackgroundColor(Color::srgba_u8(0x12, 0x12, 0x20, 0xB4)),
-        BorderColor::all(Color::srgba_u8(0xDF, 0xBA, 0x76, 0x48)),
-    )
 }
 
 fn spawn_transition_curtain(mut commands: Commands) {
@@ -362,13 +446,13 @@ fn spawn_transition_curtain(mut commands: Commands) {
             border: UiRect::axes(px(4), px(0)),
             ..default()
         },
-        BackgroundColor(Color::srgba_u8(0x14, 0x16, 0x22, 0xFA)),
-        BorderColor::all(Color::srgba_u8(0xDF, 0xBA, 0x76, 0xD8)),
+        BackgroundColor(Color::srgba_u8(0x1C, 0x12, 0x2E, 0xFC)),
+        BorderColor::all(Color::srgb_u8(0xC4, 0x9E, 0x5A)),
         Visibility::Hidden,
     ));
 }
 
-fn spawn_chamber_banner(mut commands: Commands, fonts: Res<UiFonts>) {
+fn spawn_chamber_banner(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art) {
     let root = commands
         .spawn((
             ChamberBanner,
@@ -396,37 +480,55 @@ fn spawn_chamber_banner(mut commands: Commands, fonts: Res<UiFonts>) {
                 font_size: FontSize::Px(34.0),
                 ..default()
             },
-            LetterSpacing::Px(5.0),
+            LetterSpacing::Px(3.0),
             TextColor(TEXT_IVORY.with_alpha(0.0)),
             TextShadow {
-                offset: Vec2::new(0.0, 1.5),
-                color: Color::srgba_u8(0x10, 0x12, 0x1C, 0xB8),
+                offset: Vec2::new(0.0, 3.0),
+                color: LETTER_EDGE.with_alpha(0.0),
             },
         ))
         .id();
 
+    // A brass rule parted by a gem.
     let rule = commands
-        .spawn((
-            BannerRule,
-            Node {
-                width: px(110),
-                height: px(1),
-                ..default()
-            },
-            BackgroundColor(TEXT_BRASS.with_alpha(0.0)),
-        ))
+        .spawn(Node {
+            align_items: AlignItems::Center,
+            column_gap: px(10),
+            ..default()
+        })
         .id();
+    let gem = art.gem(&mut commands, GEM_TEAL, 10.0);
+    commands.entity(gem).insert(BannerGem);
+    let line = |commands: &mut Commands| {
+        commands
+            .spawn((
+                BannerRule,
+                Node {
+                    width: px(64),
+                    height: px(2),
+                    ..default()
+                },
+                BackgroundColor(TEXT_BRASS.with_alpha(0.0)),
+            ))
+            .id()
+    };
+    let (left, right) = (line(&mut commands), line(&mut commands));
+    commands.entity(rule).add_children(&[left, gem, right]);
 
     let sub = commands
         .spawn((
             BannerSub,
             Text::new(""),
             TextFont {
-                font: fonts.ui.clone().into(),
-                font_size: FontSize::Px(14.0),
+                font: fonts.display.clone().into(),
+                font_size: FontSize::Px(15.0),
                 ..default()
             },
-            TextColor(TEXT_BRASS.with_alpha(0.0)),
+            TextColor(TEXT_IVORY.with_alpha(0.0)),
+            TextShadow {
+                offset: Vec2::new(0.0, 2.0),
+                color: LETTER_EDGE.with_alpha(0.0),
+            },
         ))
         .id();
 
@@ -438,13 +540,20 @@ fn update_transition_and_banner(
     session: Res<Session>,
     mut curtain: Single<(&mut Node, &mut Visibility), With<TransitionCurtain>>,
     mut banner: Single<&mut Visibility, (With<ChamberBanner>, Without<TransitionCurtain>)>,
-    mut title: Single<(&mut Text, &mut TextColor), With<BannerTitle>>,
-    mut sub: Single<(&mut Text, &mut TextColor), (With<BannerSub>, Without<BannerTitle>)>,
-    mut rule: Single<&mut BackgroundColor, With<BannerRule>>,
+    mut title: Single<(&mut Text, &mut TextColor, &mut TextShadow), With<BannerTitle>>,
+    mut sub: Single<
+        (&mut Text, &mut TextColor, &mut TextShadow),
+        (With<BannerSub>, Without<BannerTitle>),
+    >,
+    mut rules: Query<&mut BackgroundColor, With<BannerRule>>,
+    mut gem: Single<&mut UiTransform, With<BannerGem>>,
 ) {
     // Hades-style horizontal gold-trimmed dark sanctuary curtain sweep.
     match session.run.transition {
-        TransitionPhase::None => {
+        // Courtyard doors close with an iris instead, drawn by `plates`.
+        TransitionPhase::None
+        | TransitionPhase::GateIn { .. }
+        | TransitionPhase::GateOut { .. } => {
             *curtain.1 = Visibility::Hidden;
         }
         TransitionPhase::Exiting { timer, .. } => {
@@ -483,12 +592,17 @@ fn update_transition_and_banner(
     if sub.0.0 != session.run.banner_sub {
         sub.0.0 = session.run.banner_sub.clone();
     }
-    title.1.0 = TEXT_IVORY.with_alpha(alpha * 0.94);
-    sub.1.0 = TEXT_BRASS.with_alpha(alpha * 0.88);
-    rule.0 = TEXT_BRASS.with_alpha(alpha * 0.65);
+    title.1.0 = TEXT_IVORY.with_alpha(alpha);
+    title.2.color = LETTER_EDGE.with_alpha(alpha * 0.85);
+    sub.1.0 = TEXT_IVORY.with_alpha(alpha);
+    sub.2.color = LETTER_EDGE.with_alpha(alpha);
+    for mut rule in &mut rules {
+        rule.0 = TEXT_BRASS.with_alpha(alpha * 0.8);
+    }
+    gem.scale = Vec2::splat(alpha);
 }
 
-fn format_score(n: u64) -> String {
+pub(super) fn format_score(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, ch) in s.chars().enumerate() {
@@ -511,7 +625,7 @@ fn footer_line(session: &Session) -> String {
     )
 }
 
-fn spawn_score_hud(mut commands: Commands, fonts: Res<UiFonts>) {
+fn spawn_score_hud(mut commands: Commands, fonts: Res<UiFonts>, kit: Res<Kit>) {
     let root = commands
         .spawn((
             ScoreHud,
@@ -534,14 +648,10 @@ fn spawn_score_hud(mut commands: Commands, fonts: Res<UiFonts>) {
             Text::new("0"),
             TextFont {
                 font: fonts.display.clone().into(),
-                font_size: FontSize::Px(32.0),
+                font_size: FontSize::Px(26.0),
                 ..default()
             },
             TextColor(TEXT_IVORY),
-            TextShadow {
-                offset: Vec2::new(0.0, 1.5),
-                color: Color::srgba_u8(0x10, 0x12, 0x1C, 0xB8),
-            },
         ))
         .id();
 
@@ -549,33 +659,41 @@ fn spawn_score_hud(mut commands: Commands, fonts: Res<UiFonts>) {
         .spawn((
             ClearedBadge,
             Node {
-                padding: UiRect::axes(px(9), px(3)),
-                border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(2)),
+                padding: Slab::Lit.pad(10.0, 1.0),
                 ..default()
             },
-            BackgroundColor(Color::srgba_u8(0x14, 0x1C, 0x26, 0xB8)),
-            BorderColor::all(Color::srgba_u8(0x2E, 0xE6, 0xD6, 0xB8)),
+            kit.slab(Slab::Lit),
+            UiTransform::IDENTITY,
             Visibility::Hidden,
         ))
         .with_child((
             Text::new("CLEARED"),
             TextFont {
-                font: fonts.ui.clone().into(),
+                font: fonts.display.clone().into(),
                 font_size: FontSize::Px(13.0),
                 ..default()
             },
-            LetterSpacing::Px(3.0),
-            TextColor(TEXT_ACCENT),
+            LetterSpacing::Px(2.0),
+            TextColor(TEXT_DARK),
         ))
         .id();
 
-    let backing = commands.spawn(plate(UiRect::axes(px(16), px(2)))).id();
+    let backing = commands
+        .spawn((
+            Node {
+                padding: Slab::Chip.pad(16.0, 0.0),
+                min_width: px(72),
+                justify_content: JustifyContent::Center,
+                ..default()
+            },
+            kit.slab(Slab::Chip),
+        ))
+        .id();
     commands.entity(backing).add_child(score);
     commands.entity(root).add_children(&[backing, cleared]);
 }
 
-fn spawn_combo_hud(mut commands: Commands, fonts: Res<UiFonts>) {
+fn spawn_combo_hud(mut commands: Commands, fonts: Res<UiFonts>, kit: Res<Kit>) {
     let root = commands
         .spawn((
             ComboHud,
@@ -585,14 +703,25 @@ fn spawn_combo_hud(mut commands: Commands, fonts: Res<UiFonts>) {
                 top: px(18),
                 left: percent(0),
                 width: percent(100),
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                row_gap: px(3),
+                justify_content: JustifyContent::Center,
                 ..default()
             },
             Visibility::Hidden,
         ))
         .id();
+    let tag = commands
+        .spawn((
+            Node {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                padding: Slab::Chip.pad(12.0, 1.0).with_bottom(px(7)),
+                row_gap: px(1),
+                ..default()
+            },
+            kit.slab(Slab::Chip),
+        ))
+        .id();
+    commands.entity(root).add_child(tag);
 
     let combo_label = commands
         .spawn((
@@ -600,29 +729,23 @@ fn spawn_combo_hud(mut commands: Commands, fonts: Res<UiFonts>) {
             Text::new("×2"),
             TextFont {
                 font: fonts.display.clone().into(),
-                font_size: FontSize::Px(22.0),
+                font_size: FontSize::Px(26.0),
                 ..default()
             },
             TextColor(TEXT_ACCENT),
-            TextShadow {
-                offset: Vec2::new(0.0, 1.5),
-                color: Color::srgba_u8(0x10, 0x12, 0x1C, 0xCC),
-            },
         ))
         .id();
 
+    // A channel cut in stone, drained as the combo runs out.
     let bar_bg = commands
         .spawn((
             Node {
-                width: px(118),
-                height: px(3),
-                border: UiRect::all(px(0.5)),
-                border_radius: BorderRadius::all(px(2)),
-                overflow: Overflow::clip(),
+                width: px(120),
+                height: px(10),
+                padding: UiRect::all(px(3)),
                 ..default()
             },
-            BackgroundColor(Color::srgba_u8(0x14, 0x16, 0x22, 0x8A)),
-            BorderColor::all(Color::srgba_u8(0xFA, 0xF7, 0xF0, 0x35)),
+            kit.slab(Slab::Well),
         ))
         .id();
 
@@ -632,7 +755,6 @@ fn spawn_combo_hud(mut commands: Commands, fonts: Res<UiFonts>) {
             Node {
                 width: percent(100),
                 height: percent(100),
-                border_radius: BorderRadius::all(px(2)),
                 ..default()
             },
             BackgroundColor(TEXT_ACCENT),
@@ -640,7 +762,7 @@ fn spawn_combo_hud(mut commands: Commands, fonts: Res<UiFonts>) {
         .id();
 
     commands.entity(bar_bg).add_child(bar_fill);
-    commands.entity(root).add_children(&[combo_label, bar_bg]);
+    commands.entity(tag).add_children(&[combo_label, bar_bg]);
 }
 
 #[allow(clippy::type_complexity)]
@@ -651,11 +773,11 @@ fn update_score_hud(
     mut hud: Single<&mut Visibility, With<ScoreHud>>,
     mut score_text: Single<(&mut Text, &mut TextColor), With<ScoreNumber>>,
     mut cleared_badge: Single<
-        (&mut Visibility, &mut BorderColor),
+        (&mut Visibility, &mut UiTransform),
         (With<ClearedBadge>, Without<ScoreHud>),
     >,
 ) {
-    let hide = paused.0 || session.run.phase != RunPhase::Playing;
+    let hide = paused.0 || session.run.phase != RunPhase::Playing || session.in_hub();
     **hud = if hide {
         Visibility::Hidden
     } else {
@@ -670,16 +792,13 @@ fn update_score_hud(
     if score_text.0.0 != formatted {
         score_text.0.0 = formatted;
     }
-    // Minimal translucent resting alpha that brightens cleanly on score gains.
+    // Turns brass for a moment on a gain.
     let pop = (1.0 - game.last_score_age / 0.28).clamp(0.0, 1.0);
-    score_text.1.0 = TEXT_IVORY
-        .with_alpha(0.72 + pop * 0.26)
-        .mix(&TEXT_BRASS, pop * 0.65);
+    score_text.1.0 = TEXT_IVORY.mix(&TEXT_BRASS, pop);
 
     if game.world.cleared {
-        *cleared_badge.0 = Visibility::Visible;
-        let pulse = 0.65 + 0.35 * (time.elapsed_secs() * 4.2).sin();
-        *cleared_badge.1 = BorderColor::all(TEXT_ACCENT.mix(&TEXT_BRASS, pulse * 0.45));
+        *cleared_badge.0 = Visibility::Inherited;
+        cleared_badge.1.scale = Vec2::splat(1.0 + 0.04 * (time.elapsed_secs() * 4.2).sin());
     } else {
         *cleared_badge.0 = Visibility::Hidden;
     }
@@ -693,9 +812,10 @@ fn update_combo_hud(
     mut combo_text: Single<(&mut Text, &mut TextColor), With<ComboText>>,
     mut bar_fill: Single<(&mut Node, &mut BackgroundColor), With<ComboBarFill>>,
 ) {
-    let hide = paused.0 || session.run.phase != RunPhase::Playing;
+    let hide = paused.0 || session.run.phase != RunPhase::Playing || session.in_hub();
     let game = &session.game;
-    if hide || game.combo < 2 || game.combo_timer <= 0.0 {
+    let timer_alive = game.tunables.combo_decay_secs.is_none() || game.combo_timer > 0.0;
+    if hide || game.combo < 2 || !timer_alive {
         **combo_hud = Visibility::Hidden;
         return;
     }
@@ -704,28 +824,40 @@ fn update_combo_hud(
     if combo_text.0.0 != label {
         combo_text.0.0 = label;
     }
-    let heat = ((game.combo.saturating_sub(2)) as f32 / 6.0).clamp(0.0, 1.0);
+    let heat = ((game.combo.saturating_sub(2)) as f32 / 10.0).clamp(0.0, 1.0);
     let accent = TEXT_ACCENT.mix(&Color::srgb(1.0, 0.70, 0.26), heat);
     combo_text.1.0 = accent;
-    let frac = (game.combo_timer / sim::game::COMBO_WINDOW_SECS).clamp(0.0, 1.0) * 100.0;
+    let frac = match game.tunables.combo_decay_secs {
+        Some(window) if window > 0.0 => (game.combo_timer / window).clamp(0.0, 1.0) * 100.0,
+        _ => 100.0,
+    };
     bar_fill.0.width = percent(frac);
     bar_fill.1.0 = accent;
 }
 
-fn spawn_health_hud(mut commands: Commands) {
-    let (mut node, background, border) = plate(UiRect::axes(px(18), px(13)));
-    node.position_type = PositionType::Absolute;
-    node.top = px(18);
-    node.left = px(22);
-    node.align_items = AlignItems::Center;
-    node.column_gap = px(18);
+fn spawn_health_hud(mut commands: Commands, mut art: Art) {
     let root = commands
-        .spawn((HealthHud, GlobalZIndex(2), node, background, border))
+        .spawn((
+            HealthHud,
+            GlobalZIndex(2),
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(18),
+                left: px(22),
+                padding: Slab::Chip.pad(14.0, 7.0),
+                align_items: AlignItems::Center,
+                column_gap: px(9),
+                ..default()
+            },
+            art.slab(Slab::Chip),
+        ))
         .id();
 
     for i in 0..3 {
-        let pip = gem(&mut commands, 18.0, TEXT_ACCENT);
-        commands.entity(pip).insert(HealthPip(i));
+        let pip = art.gem(&mut commands, GEM_TEAL, PIP_SIZE);
+        commands
+            .entity(pip)
+            .insert((HealthPip(i), UiTransform::IDENTITY));
         commands.entity(root).add_child(pip);
     }
 }
@@ -735,12 +867,12 @@ fn update_health_hud(
     time: Res<Time>,
     paused: Res<Paused>,
     session: Res<Session>,
+    mut art: Art,
     mut hud: Single<&mut Visibility, With<HealthHud>>,
     mut pips: Query<
         (
             &HealthPip,
-            &mut BackgroundColor,
-            &mut BorderColor,
+            &mut MaterialNode<SlabMaterial>,
             &mut UiTransform,
             &mut Visibility,
         ),
@@ -750,7 +882,7 @@ fn update_health_hud(
     mut heal_flash: Local<f32>,
 ) {
     let dt = time.delta_secs().min(0.05);
-    let hide = paused.0 || session.run.phase != RunPhase::Playing;
+    let hide = paused.0 || session.run.phase != RunPhase::Playing || session.in_hub();
     **hud = if hide {
         Visibility::Hidden
     } else {
@@ -770,48 +902,33 @@ fn update_health_hud(
     let pulse = 0.5 + 0.5 * (time.elapsed_secs() * 7.0).sin();
     let low = player.petals == 1;
     let heal_t = (*heal_flash / 0.75).clamp(0.0, 1.0);
-    let heal_gold = Color::srgb(0.45, 1.0, 0.72).mix(&Color::srgb(1.0, 0.90, 0.45), heal_t);
-    for (pip, mut bg, mut border, mut xform, mut vis) in &mut pips {
+    for (pip, mut material, mut xform, mut vis) in &mut pips {
         if pip.0 >= player.max_petals as usize {
             *vis = Visibility::Hidden;
             continue;
         }
         *vis = Visibility::Inherited;
-        if (pip.0 as u8) < player.petals {
-            let is_newest = (pip.0 as u8) == player.petals - 1;
-            let color = if heal_t > 0.01 && is_newest {
-                Color::srgba_u8(0x2E, 0xE6, 0xD6, 0xDC).mix(&heal_gold, heal_t)
-            } else if heal_t > 0.01 {
-                Color::srgba_u8(0x2E, 0xE6, 0xD6, 0xDC)
-                    .mix(&Color::srgb(0.58, 1.0, 0.80), heal_t * 0.5)
-            } else if low {
-                Color::srgba(1.0, 0.34, 0.38, 0.72 + pulse * 0.26)
-            } else {
-                Color::srgba_u8(0x2E, 0xE6, 0xD6, 0xDC)
-            };
-            bg.0 = color;
-            *border = BorderColor::all(if heal_t > 0.01 && is_newest {
-                Color::srgb(1.0, 0.94, 0.55)
-            } else {
-                TEXT_IVORY.with_alpha(0.92)
-            });
-            let pop = if heal_t > 0.01 && is_newest {
-                1.0 + heal_t * heal_t * 0.65
-            } else if heal_t > 0.01 {
-                1.0 + heal_t * 0.18
-            } else {
-                1.0
-            };
-            xform.scale = Vec2::splat(pop);
+        let held = (pip.0 as u8) < player.petals;
+        // A petal just grown back is gold and swells; the last one left is red and beats.
+        let newest = held && heal_t > 0.01 && (pip.0 as u8) == player.petals - 1;
+        let (color, scale) = if !held {
+            (GEM_SOCKET, 1.0)
+        } else if newest {
+            (GEM_GOLD, 1.0 + heal_t * heal_t * 0.65)
+        } else if low {
+            (GEM_ROSE, 1.0 + pulse * 0.16)
         } else {
-            bg.0 = Color::srgba_u8(0x14, 0x16, 0x22, 0x38);
-            *border = BorderColor::all(TEXT_MUTED.with_alpha(0.45));
-            xform.scale = Vec2::ONE;
+            (GEM_TEAL, 1.0 + heal_t * 0.18)
+        };
+        let wanted = art.gem_material(color, PIP_SIZE);
+        if material.0 != wanted.0 {
+            *material = wanted;
         }
+        xform.scale = Vec2::splat(scale);
     }
 }
 
-fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>) {
+fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art) {
     let root = commands
         .spawn((
             ClipHud,
@@ -823,7 +940,7 @@ fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>) {
                 width: percent(100),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
-                row_gap: px(7),
+                row_gap: px(5),
                 ..default()
             },
         ))
@@ -834,80 +951,72 @@ fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>) {
             ClipName,
             Text::new("KINETIC"),
             TextFont {
-                font: fonts.ui.clone().into(),
+                font: fonts.display.clone().into(),
                 font_size: FontSize::Px(15.0),
                 ..default()
             },
-            LetterSpacing::Px(3.0),
-            TextColor(TEXT_IVORY.with_alpha(0.88)),
+            LetterSpacing::Px(2.0),
+            TextColor(TEXT_IVORY),
             TextShadow {
-                offset: Vec2::new(0.0, 1.5),
-                color: Color::srgba_u8(0x10, 0x12, 0x1C, 0xCC),
+                offset: Vec2::new(0.0, 2.0),
+                color: LETTER_EDGE,
             },
         ))
         .id();
 
-    let (mut node, background, border) = plate(UiRect::axes(px(24), px(4)));
-    node.align_items = AlignItems::Center;
-    node.justify_content = JustifyContent::Center;
-    node.column_gap = px(20);
-    node.height = px(52);
-    let row = commands.spawn((node, background, border)).id();
+    let row = commands
+        .spawn((
+            Node {
+                padding: Slab::Chip.pad(16.0, 3.0),
+                height: px(46),
+                align_items: AlignItems::Center,
+                column_gap: px(6),
+                ..default()
+            },
+            art.slab(Slab::Chip),
+        ))
+        .id();
 
     for i in 0..sim::tuning::shell::MAX_CLIP {
-        let slot = commands
+        // A fixed seat for each, so that the row holds still as the gems change size.
+        let seat = commands
             .spawn((
                 ClipSlot(i),
                 Node {
-                    width: px(22),
-                    height: px(22),
+                    width: px(32),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
-                    border: UiRect::all(px(1.5)),
-                    border_radius: BorderRadius::all(px(3)),
                     ..default()
                 },
-                BackgroundColor(Color::srgba_u8(0x14, 0x16, 0x22, 0x80)),
-                BorderColor::all(TEXT_IVORY.with_alpha(0.55)),
-                UiTransform::from_rotation(Rot2::radians(std::f32::consts::FRAC_PI_4)),
             ))
             .id();
-        let core = commands
-            .spawn((
-                ClipCore(i),
-                Node {
-                    width: px(12),
-                    height: px(12),
-                    border_radius: BorderRadius::all(px(2)),
-                    ..default()
-                },
-                BackgroundColor(TEXT_ACCENT),
-            ))
+        let material = art.kit.own_gem(&mut art.materials, GEM_TEAL, CLIP_READY);
+        let gem = commands
+            .spawn((ClipCore(i), kit::gem_node(CLIP_READY), material))
             .id();
-        commands.entity(slot).add_child(core);
-        commands.entity(row).add_child(slot);
+        commands.entity(seat).add_child(gem);
+        commands.entity(row).add_child(seat);
     }
 
     commands.entity(root).add_children(&[name, row]);
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn update_clip_hud(
     paused: Res<Paused>,
+    panel: Res<Panel>,
     session: Res<Session>,
     content: Res<GameContent>,
+    mut art: Art,
     mut hud: Single<&mut Visibility, With<ClipHud>>,
     mut label: Single<(&mut Text, &mut TextColor), With<ClipName>>,
-    mut slots: Query<
-        (&ClipSlot, &mut Node, &mut BackgroundColor, &mut BorderColor),
-        (Without<ClipHud>, Without<ClipCore>),
-    >,
-    mut cores: Query<
-        (&ClipCore, &mut Node, &mut BackgroundColor),
+    mut seats: Query<(&ClipSlot, &mut Node), (Without<ClipHud>, Without<ClipCore>)>,
+    mut gems: Query<
+        (&ClipCore, &mut Node, &MaterialNode<SlabMaterial>),
         (Without<ClipHud>, Without<ClipSlot>),
     >,
 ) {
-    let hide = paused.0 || session.run.phase != RunPhase::Playing;
+    let hide = paused.0 || *panel != Panel::None || session.run.phase != RunPhase::Playing;
     **hud = if hide {
         Visibility::Hidden
     } else {
@@ -926,9 +1035,9 @@ fn update_clip_hud(
             .map(|d| d.name.to_uppercase())
             .unwrap_or_else(|| "SHELL".into());
         let col = if game.shells[idx].supercharged {
-            Color::srgb_u8(0xFF, 0xD1, 0x66)
+            GEM_GOLD
         } else {
-            TEXT_IVORY.with_alpha(0.92)
+            TEXT_IVORY
         };
         (shell_name, col)
     } else {
@@ -940,69 +1049,47 @@ fn update_clip_hud(
     label.1.0 = title_color;
 
     let count = game.shells.len();
-    for (slot, mut node, mut bg, mut border) in &mut slots {
-        // Unused slots leave the layout altogether, so the row stays centred.
-        if slot.0 >= count {
-            node.display = Display::None;
-            continue;
-        }
-        node.display = Display::Flex;
-        let shell = &game.shells[slot.0];
-        let is_next = next == Some(slot.0);
-        let ready = matches!(
-            shell.state,
-            sim::shell::ShellState::Idle | sim::shell::ShellState::Caught
-        );
-        let size = if is_next { 30.0 } else { 20.0 };
-        node.width = px(size);
-        node.height = px(size);
-        node.border = UiRect::all(px(if is_next { 2.2 } else { 1.4 }));
-        if shell.supercharged && ready {
-            bg.0 = Color::srgba_u8(0x2E, 0x24, 0x10, 0xC8);
-            *border = BorderColor::all(Color::srgb_u8(0xFF, 0xD1, 0x66));
-        } else if is_next {
-            bg.0 = Color::srgba_u8(0x14, 0x18, 0x26, 0xCC);
-            *border = BorderColor::all(TEXT_IVORY.with_alpha(0.95));
-        } else if ready {
-            bg.0 = Color::srgba_u8(0x14, 0x16, 0x22, 0x92);
-            *border = BorderColor::all(TEXT_IVORY.with_alpha(0.45));
+    for (seat, mut node) in &mut seats {
+        // Unused seats leave the layout altogether, so the row stays centred.
+        let wanted = if seat.0 < count {
+            Display::Flex
         } else {
-            bg.0 = Color::srgba_u8(0x14, 0x16, 0x22, 0x36);
-            *border = BorderColor::all(TEXT_MUTED.with_alpha(0.35));
+            Display::None
+        };
+        if node.display != wanted {
+            node.display = wanted;
         }
     }
-    for (core, mut node, mut bg) in &mut cores {
-        if core.0 >= count {
+    for (slot, mut node, material) in &mut gems {
+        if slot.0 >= count {
             continue;
         }
-        let shell = &game.shells[core.0];
-        let kit = &game.kits[core.0];
-        let is_next = next == Some(core.0);
+        let shell = &game.shells[slot.0];
         let ready = matches!(
             shell.state,
             sim::shell::ShellState::Idle | sim::shell::ShellState::Caught
         );
         let base = if shell.supercharged && ready {
-            Color::srgb_u8(0xFF, 0xD1, 0x66)
+            GEM_GOLD
         } else {
-            kit.color
-                .map(|[r, g, b]| Color::srgb_u8(r, g, b))
-                .unwrap_or(TEXT_ACCENT)
+            game.kits[slot.0]
+                .color
+                .map_or(GEM_TEAL, |[r, g, b]| Color::srgb_u8(r, g, b))
         };
-        let core_size = if is_next {
-            20.0
+        let (size, color) = if next == Some(slot.0) {
+            (CLIP_NEXT, base)
         } else if ready {
-            12.0
+            (CLIP_READY, base)
         } else {
-            6.0
+            // Out in the world: a dim chip that still says which shell it is.
+            (CLIP_OUT, base.mix(&GEM_SOCKET, 0.7))
         };
-        node.width = px(core_size);
-        node.height = px(core_size);
-        bg.0 = if ready {
-            base.with_alpha(if is_next { 1.0 } else { 0.85 })
-        } else {
-            base.with_alpha(0.28)
-        };
+        let shape = kit::gem_node(size);
+        if node.width != shape.width {
+            node.width = shape.width;
+            node.height = shape.height;
+        }
+        art.kit.repaint(&mut art.materials, material, color, size);
     }
 }
 
@@ -1046,7 +1133,7 @@ fn spawn_lost_scrim(mut commands: Commands) {
             height: percent(100),
             ..default()
         },
-        BackgroundColor(Color::srgba_u8(0x16, 0x18, 0x24, 0x00)),
+        BackgroundColor(Color::srgba_u8(0x1C, 0x12, 0x2E, 0x00)),
         Visibility::Hidden,
     ));
 }
@@ -1078,9 +1165,9 @@ fn label(
         .id()
 }
 
-fn spawn_title_overlay(mut commands: Commands, fonts: Res<UiFonts>) {
+fn spawn_title_overlay(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art) {
     // Night falls over the top and bottom of the screen, leaving the court lit between.
-    let dusk = |alpha| Color::srgba_u8(0x10, 0x0B, 0x1E, alpha);
+    let dusk = |alpha| Color::srgba_u8(0x17, 0x0D, 0x26, alpha);
     let root = commands
         .spawn((
             TitleOverlay,
@@ -1110,38 +1197,43 @@ fn spawn_title_overlay(mut commands: Commands, fonts: Res<UiFonts>) {
         .spawn(Node {
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
-            row_gap: px(4),
+            row_gap: px(6),
             ..default()
         })
         .id();
     let gems = commands
         .spawn(Node {
             align_items: AlignItems::Center,
-            column_gap: px(20),
-            margin: UiRect::bottom(px(10)),
+            column_gap: px(16),
+            margin: UiRect::bottom(px(8)),
             ..default()
         })
         .id();
     let row = [
-        gem(&mut commands, 11.0, TEXT_ACCENT),
-        gem(&mut commands, 17.0, Color::srgb_u8(0xFF, 0xD1, 0x66)),
-        gem(&mut commands, 11.0, Color::srgb_u8(0xFF, 0x7B, 0x54)),
+        art.gem(&mut commands, GEM_TEAL, 18.0),
+        art.gem(&mut commands, GEM_GOLD, 28.0),
+        art.gem(&mut commands, GEM_CORAL, 18.0),
     ];
     commands.entity(gems).add_children(&row);
     let title = label(
         &mut commands,
         "LIVE SHELLS",
         &fonts.display,
-        96.0,
-        10.0,
+        86.0,
+        6.0,
         TEXT_IVORY,
     );
+    // Block letters: a deep edge under each, like the court's own stonework.
+    commands.entity(title).insert(TextShadow {
+        offset: Vec2::new(0.0, 7.0),
+        color: LETTER_EDGE,
+    });
     let sub = label(
         &mut commands,
-        "&  R E C A L L",
+        "& RECALL",
         &fonts.display,
-        27.0,
-        3.0,
+        30.0,
+        10.0,
         TEXT_BRASS,
     );
     commands.entity(header).add_children(&[gems, title, sub]);
@@ -1157,43 +1249,76 @@ fn spawn_title_overlay(mut commands: Commands, fonts: Res<UiFonts>) {
     let prompt = label(
         &mut commands,
         "PRESS ANY KEY",
-        &fonts.ui,
+        &fonts.display,
         21.0,
-        6.0,
+        5.0,
         TEXT_IVORY,
     );
     commands.entity(prompt).insert(TitlePrompt);
     let keys = commands
         .spawn(Node {
             align_items: AlignItems::Center,
-            column_gap: px(26),
+            column_gap: px(20),
             ..default()
         })
         .id();
-    for (key, does) in [
-        ("WASD", "skate"),
-        ("MOUSE", "aim"),
-        ("LEFT CLICK", "fire"),
-        ("HOLD RIGHT", "recall"),
-        ("SPACE", "dash"),
-    ] {
+    for (i, (key, does)) in title_keybinds(InputDevice::Kbm).into_iter().enumerate() {
         let pair = commands
             .spawn(Node {
                 align_items: AlignItems::Center,
-                column_gap: px(8),
+                column_gap: px(7),
                 ..default()
             })
             .id();
-        let key = label(&mut commands, key, &fonts.ui, 13.0, 1.0, TEXT_ACCENT);
+        let (cap, text) = kit::keycap(&mut commands, &art.kit, &fonts, key, 12.0);
+        commands.entity(text).insert(TitleKey(i));
         let does = label(&mut commands, does, &fonts.ui, 13.0, 0.0, TEXT_MUTED);
-        commands.entity(pair).add_children(&[key, does]);
+        commands.entity(pair).add_children(&[cap, does]);
         commands.entity(keys).add_child(pair);
     }
     commands.entity(footer).add_children(&[prompt, keys]);
     commands.entity(root).add_children(&[header, footer]);
 }
 
-fn spawn_death_overlay(mut commands: Commands, fonts: Res<UiFonts>) {
+fn title_keybinds(device: InputDevice) -> [(&'static str, &'static str); 7] {
+    match device {
+        InputDevice::Gamepad => [
+            ("L-STICK", "skate"),
+            ("R-STICK", "aim"),
+            ("RT", "fire"),
+            ("HOLD LT", "recall"),
+            ("A", "dash"),
+            ("LB / RB", "cycle"),
+            ("Y", "clip"),
+        ],
+        InputDevice::Kbm => [
+            ("WASD", "skate"),
+            ("MOUSE", "aim"),
+            ("LEFT CLICK", "fire"),
+            ("HOLD RIGHT", "recall"),
+            ("SPACE", "dash"),
+            ("Q / E", "cycle"),
+            ("TAB", "clip"),
+        ],
+    }
+}
+
+fn title_prompt_text(device: InputDevice) -> &'static str {
+    match device {
+        InputDevice::Gamepad => "PRESS ANY BUTTON",
+        InputDevice::Kbm => "PRESS ANY KEY",
+    }
+}
+
+fn death_prompt_text(device: InputDevice) -> &'static str {
+    match device {
+        InputDevice::Gamepad => "A  retry · B  courtyard",
+        InputDevice::Kbm => "ENTER  retry · ESC  courtyard",
+    }
+}
+
+fn spawn_death_overlay(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art) {
+    let dusk = |alpha| Color::srgba_u8(0x17, 0x0D, 0x26, alpha);
     let root = commands
         .spawn((
             DeathOverlay,
@@ -1207,78 +1332,183 @@ fn spawn_death_overlay(mut commands: Commands, fonts: Res<UiFonts>) {
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::Center,
                 align_items: AlignItems::Center,
-                row_gap: px(12),
+                row_gap: px(14),
                 ..default()
             },
+            // A band of dusk behind the words, leaving the court to be seen around them.
+            BackgroundGradient::from(LinearGradient::to_bottom(vec![
+                ColorStop::percent(dusk(0x00), 18.0),
+                ColorStop::percent(dusk(0xC8), 40.0),
+                ColorStop::percent(dusk(0xC8), 62.0),
+                ColorStop::percent(dusk(0x00), 82.0),
+            ])),
             Visibility::Hidden,
         ))
         .id();
 
     let title = commands
         .spawn((
+            DeathTitle,
             Text::new("FALLEN"),
-            LetterSpacing::Px(12.0),
+            LetterSpacing::Px(8.0),
             TextFont {
                 font: fonts.display.clone().into(),
-                font_size: FontSize::Px(72.0),
+                font_size: FontSize::Px(70.0),
                 ..default()
             },
-            TextColor(Color::srgba_u8(0xFA, 0xF7, 0xF0, 0xF0)),
+            TextColor(TEXT_IVORY),
+            TextShadow {
+                offset: Vec2::new(0.0, 6.0),
+                color: LETTER_EDGE,
+            },
         ))
         .id();
     let rule = commands
-        .spawn((
-            Node {
-                width: px(96),
-                height: px(1),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.95, 0.34, 0.38, 0.78)),
-        ))
+        .spawn(Node {
+            align_items: AlignItems::Center,
+            column_gap: px(14),
+            ..default()
+        })
         .id();
+    let gem = art.gem(&mut commands, GEM_ROSE, 18.0);
+    commands.entity(gem).insert(DeathGem);
+    let line = |commands: &mut Commands| {
+        commands
+            .spawn((
+                DeathRule,
+                Node {
+                    width: px(96),
+                    height: px(2),
+                    ..default()
+                },
+                BackgroundColor(Color::NONE),
+            ))
+            .id()
+    };
+    let (left, right) = (line(&mut commands), line(&mut commands));
+    commands.entity(rule).add_children(&[left, gem, right]);
     let stats = commands
         .spawn((
             DeathStats,
             Text::new(""),
             TextFont {
-                font: fonts.ui.clone().into(),
-                font_size: FontSize::Px(18.0),
+                font: fonts.display.clone().into(),
+                font_size: FontSize::Px(19.0),
                 ..default()
             },
-            TextColor(TEXT_MUTED),
+            TextColor(TEXT_BRASS),
         ))
         .id();
-    let prompt = commands
-        .spawn((
-            DeathPrompt,
-            Text::new("PRESS ANY KEY"),
-            TextFont {
-                font: fonts.ui.clone().into(),
-                font_size: FontSize::Px(16.0),
-                ..default()
-            },
-            LetterSpacing::Px(5.0),
-            TextColor(TEXT_IVORY.with_alpha(0.0)),
-        ))
-        .id();
+    let prompt = kit::legend(
+        &mut commands,
+        &art.kit,
+        &fonts,
+        death_prompt_text(InputDevice::Kbm),
+    );
+    commands
+        .entity(prompt)
+        .insert((DeathPrompt, Visibility::Hidden));
     commands
         .entity(root)
         .add_children(&[title, rule, stats, prompt]);
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(SystemParam)]
+struct EndOverlayText<'w, 's> {
+    death_vis: Single<'w, 's, &'static mut Visibility, (With<DeathOverlay>, Without<TitleOverlay>)>,
+    death_title: Single<
+        'w,
+        's,
+        (&'static mut Text, &'static mut TextColor),
+        (
+            With<DeathTitle>,
+            Without<TitlePrompt>,
+            Without<TitleKey>,
+            Without<DeathStats>,
+            Without<DeathPrompt>,
+        ),
+    >,
+    death_rules: Query<'w, 's, &'static mut BackgroundColor, With<DeathRule>>,
+    death_gem: Single<'w, 's, &'static mut MaterialNode<SlabMaterial>, With<DeathGem>>,
+    death_stats: Single<
+        'w,
+        's,
+        &'static mut Text,
+        (
+            With<DeathStats>,
+            Without<TitlePrompt>,
+            Without<TitleKey>,
+            Without<DeathTitle>,
+            Without<DeathPrompt>,
+        ),
+    >,
+    death_prompt: Single<
+        'w,
+        's,
+        (Entity, &'static mut Legend, &'static mut Visibility),
+        (
+            With<DeathPrompt>,
+            Without<DeathOverlay>,
+            Without<TitleOverlay>,
+        ),
+    >,
+    commands: Commands<'w, 's>,
+    art: Art<'w>,
+    fonts: Res<'w, UiFonts>,
+}
+
+impl EndOverlayText<'_, '_> {
+    /// The colour of the gem and its two rules.
+    fn mark(&mut self, gem: Color, rule: Color) {
+        let wanted = self.art.gem_material(gem, 18.0);
+        if self.death_gem.0 != wanted.0 {
+            **self.death_gem = wanted;
+        }
+        for mut line in &mut self.death_rules {
+            line.0 = rule;
+        }
+    }
+
+    /// The keys, once they are listened to.
+    fn prompt(&mut self, device: InputDevice, ready: bool) {
+        let (row, legend, visibility) = &mut *self.death_prompt;
+        kit::set_legend(
+            &mut self.commands,
+            &self.art.kit,
+            &self.fonts,
+            *row,
+            legend,
+            death_prompt_text(device),
+        );
+        visibility.set_if_neq(if ready {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn handle_title_and_death_input(
     time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     pads: Query<&Gamepad>,
+    device: Res<InputDevice>,
     content: Res<GameContent>,
     mut session: ResMut<Session>,
     mut title_vis: Single<&mut Visibility, With<TitleOverlay>>,
-    mut title_prompt: Single<&mut TextColor, With<TitlePrompt>>,
-    mut death_vis: Single<&mut Visibility, (With<DeathOverlay>, Without<TitleOverlay>)>,
-    mut death_stats: Single<&mut Text, With<DeathStats>>,
-    mut death_prompt: Single<&mut TextColor, (With<DeathPrompt>, Without<TitlePrompt>)>,
+    mut title_prompt: Single<(&mut Text, &mut TextColor), With<TitlePrompt>>,
+    mut title_keys: Query<
+        (&TitleKey, &mut Text),
+        (
+            Without<TitlePrompt>,
+            Without<DeathTitle>,
+            Without<DeathStats>,
+            Without<DeathPrompt>,
+        ),
+    >,
+    mut end: EndOverlayText,
 ) {
     let any_pressed = keys.get_just_pressed().next().is_some()
         || mouse.get_just_pressed().next().is_some()
@@ -1290,37 +1520,105 @@ fn handle_title_and_death_input(
     match session.run.phase {
         RunPhase::Title { .. } => {
             **title_vis = Visibility::Visible;
-            **death_vis = Visibility::Hidden;
-            title_prompt.0 = TEXT_IVORY.with_alpha(0.45 + pulse * 0.6);
+            **end.death_vis = Visibility::Hidden;
+            let wanted = title_prompt_text(*device);
+            if title_prompt.0.0 != wanted {
+                title_prompt.0.0 = wanted.into();
+            }
+            let binds = title_keybinds(*device);
+            for (tk, mut text) in &mut title_keys {
+                if let Some(&(k, _)) = binds.get(tk.0)
+                    && text.0 != k
+                {
+                    text.0 = k.into();
+                }
+            }
+            title_prompt.1.0 = TEXT_IVORY.with_alpha(0.45 + pulse * 0.6);
             if any_pressed {
-                session.run.phase = RunPhase::Launching { timer: 0.0 };
+                if session.in_hub() {
+                    session.run.phase = RunPhase::Playing;
+                } else {
+                    session.run.phase = RunPhase::Launching { timer: 0.0 };
+                }
                 **title_vis = Visibility::Hidden;
             }
         }
         RunPhase::Dying { timer } => {
             **title_vis = Visibility::Hidden;
-            **death_vis = Visibility::Visible;
+            **end.death_vis = Visibility::Visible;
+            if end.death_title.0.0 != "FALLEN" {
+                end.death_title.0.0 = "FALLEN".into();
+            }
+            end.death_title.1.0 = TEXT_IVORY;
+            end.mark(GEM_ROSE, Color::srgb_u8(0xC4, 0x4A, 0x66));
             let stats = format!(
                 "{}   ·   BEST {}",
                 format_score(session.game.score),
                 format_score(session.run.best_score.max(session.game.score)),
             );
-            if death_stats.0 != stats {
-                death_stats.0 = stats;
+            if end.death_stats.0 != stats {
+                end.death_stats.0 = stats;
             }
+            end.prompt(*device, timer >= DEATH_LOCKOUT_SECS);
             if timer >= DEATH_LOCKOUT_SECS {
-                death_prompt.0 = TEXT_IVORY.with_alpha(pulse);
-                if any_pressed {
+                let to_hub = keys.just_pressed(KeyCode::Escape)
+                    || pads.iter().any(|p| {
+                        p.just_pressed(GamepadButton::East) || p.just_pressed(GamepadButton::Select)
+                    });
+                if to_hub {
+                    session.enter_hub(&content.0);
+                    **end.death_vis = Visibility::Hidden;
+                } else if any_pressed {
                     session.reset_run(&content.0);
-                    **death_vis = Visibility::Hidden;
+                    **end.death_vis = Visibility::Hidden;
                 }
+            }
+        }
+        RunPhase::Victory { timer } => {
+            **title_vis = Visibility::Hidden;
+            **end.death_vis = Visibility::Visible;
+            if end.death_title.0.0 != "VICTORY" {
+                end.death_title.0.0 = "VICTORY".into();
+            }
+            end.death_title.1.0 = TEXT_BRASS;
+            end.mark(GEM_GOLD, TEXT_BRASS);
+            let secs = session.run.run_time.round() as u32;
+            let seals = session.run.rules.seals;
+            let seal_part = if seals.is_empty() {
+                String::new()
             } else {
-                death_prompt.0 = TEXT_IVORY.with_alpha(0.0);
+                format!("   ·   {}", seals.label())
+            };
+            let stats = format!(
+                "{}   ·   {}   ·   {:02}:{:02}   ·   {} HITS{}",
+                session.run.rules.mode.short_label(),
+                format_score(session.game.score),
+                secs / 60,
+                secs % 60,
+                session.run.damage_taken,
+                seal_part,
+            );
+            if end.death_stats.0 != stats {
+                end.death_stats.0 = stats;
+            }
+            end.prompt(*device, timer >= DEATH_LOCKOUT_SECS);
+            if timer >= DEATH_LOCKOUT_SECS {
+                let to_hub = keys.just_pressed(KeyCode::Escape)
+                    || pads.iter().any(|p| {
+                        p.just_pressed(GamepadButton::East) || p.just_pressed(GamepadButton::Select)
+                    });
+                if to_hub {
+                    session.enter_hub(&content.0);
+                    **end.death_vis = Visibility::Hidden;
+                } else if any_pressed {
+                    session.reset_run(&content.0);
+                    **end.death_vis = Visibility::Hidden;
+                }
             }
         }
         _ => {
             **title_vis = Visibility::Hidden;
-            **death_vis = Visibility::Hidden;
+            **end.death_vis = Visibility::Hidden;
         }
     }
 }
@@ -1350,19 +1648,52 @@ fn shake_index(scale: f32) -> usize {
     }
 }
 
-fn row_value(row: MenuRow, mix: &AudioMix, pixel_mode: &PixelMode, shake: &Shake) -> String {
+fn row_value(
+    row: MenuRow,
+    mix: &AudioMix,
+    pixel_mode: &PixelMode,
+    shake: &Shake,
+    profiles: &ProfileStore,
+) -> String {
     match row {
         MenuRow::Master => format!("{}%", (mix.master * 100.0).round() as u32),
         MenuRow::Ambient => format!("{}%", (mix.ambient * 100.0).round() as u32),
         MenuRow::Sfx => format!("{}%", (mix.sfx * 100.0).round() as u32),
         MenuRow::PixelMode => on_off(pixel_mode.enabled),
         MenuRow::Retro => on_off(pixel_mode.retro),
-        MenuRow::Video => "›".into(),
-        MenuRow::Screenshake => SHAKE_LEVELS[shake_index(shake.scale)].1.into(),
-        // The frame cap shows in its own box.
-        MenuRow::Resume | MenuRow::FrameCap | MenuRow::Restart | MenuRow::Quit | MenuRow::Back => {
-            String::new()
+        MenuRow::Video | MenuRow::Profile | MenuRow::Achievements | MenuRow::Leaderboard => {
+            "›".into()
         }
+        MenuRow::Screenshake => SHAKE_LEVELS[shake_index(shake.scale)].1.into(),
+        MenuRow::ActiveProfile => format!(
+            "{} ({}/{})",
+            profiles.active().nickname,
+            profiles
+                .profiles
+                .iter()
+                .position(|p| p.id == profiles.index.active)
+                .map_or(1, |i| i + 1),
+            profiles.profiles.len()
+        ),
+        MenuRow::CloakColor => profiles.cloak_color_name().into(),
+        MenuRow::ShaderFinish => profiles.active().finish.label().into(),
+        MenuRow::DeleteProfile => {
+            if profiles.profiles.len() > 1 {
+                "›".into()
+            } else {
+                "-".into()
+            }
+        }
+        // Frame cap and nickname render in their own editable boxes.
+        MenuRow::Resume
+        | MenuRow::Hub
+        | MenuRow::FrameCap
+        | MenuRow::Nickname
+        | MenuRow::RandomName
+        | MenuRow::NewProfile
+        | MenuRow::Restart
+        | MenuRow::Quit
+        | MenuRow::Back => String::new(),
     }
 }
 
@@ -1429,7 +1760,18 @@ fn apply_adjust(
         MenuRow::Screenshake => cycle_shake(shake, dir),
         MenuRow::Resume
         | MenuRow::Video
+        | MenuRow::Profile
+        | MenuRow::Achievements
+        | MenuRow::Leaderboard
+        | MenuRow::Hub
         | MenuRow::FrameCap
+        | MenuRow::ActiveProfile
+        | MenuRow::Nickname
+        | MenuRow::RandomName
+        | MenuRow::CloakColor
+        | MenuRow::ShaderFinish
+        | MenuRow::NewProfile
+        | MenuRow::DeleteProfile
         | MenuRow::Restart
         | MenuRow::Quit
         | MenuRow::Back => {}
@@ -1437,24 +1779,21 @@ fn apply_adjust(
 }
 
 /// The text box for the frame cap: digits only, and typing replaces what was there.
-fn spawn_cap_box(commands: &mut Commands, cap: FrameCap, fonts: &UiFonts) -> Entity {
+fn spawn_cap_box(commands: &mut Commands, cap: FrameCap, fonts: &UiFonts, kit: &Kit) -> Entity {
     let font = TextFont {
         font: fonts.ui.clone().into(),
-        font_size: FontSize::Px(17.5),
+        font_size: FontSize::Px(16.0),
         ..default()
     };
     let frame = commands
         .spawn((
             CapFrame,
             Node {
-                padding: UiRect::axes(px(8), px(0)),
-                border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(3)),
+                padding: UiRect::axes(px(10), px(0)),
                 align_items: AlignItems::Center,
                 ..default()
             },
-            BackgroundColor(Color::srgba_u8(0x0E, 0x10, 0x1A, 0xD0)),
-            BorderColor::all(PANEL_BORDER),
+            kit.slab(Slab::Well),
         ))
         .id();
     let text = commands
@@ -1495,7 +1834,7 @@ fn spawn_cap_box(commands: &mut Commands, cap: FrameCap, fonts: &UiFonts) -> Ent
             TextColor(TEXT_MUTED),
             Node {
                 position_type: PositionType::Absolute,
-                left: px(8),
+                left: px(10),
                 ..default()
             },
             Pickable::IGNORE,
@@ -1518,6 +1857,59 @@ fn resume_game(
     }
 }
 
+fn spawn_nick_box(commands: &mut Commands, nickname: &str, fonts: &UiFonts, kit: &Kit) -> Entity {
+    let font = TextFont {
+        font: fonts.ui.clone().into(),
+        font_size: FontSize::Px(16.0),
+        ..default()
+    };
+    let frame = commands
+        .spawn((
+            NickFrame,
+            Node {
+                padding: UiRect::axes(px(10), px(0)),
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            kit.slab(Slab::Well),
+        ))
+        .id();
+    let text = commands
+        .spawn((
+            NickBox,
+            TextInput,
+            EditableText {
+                max_characters: Some(NICK_CHARS),
+                visible_width: Some(14.0),
+                ..EditableText::new(nickname)
+            },
+            EditableTextFilter::new(|c| {
+                c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_'
+            }),
+            SelectAllOnFocus,
+            TabIndex(0),
+            font,
+            TextColor(TEXT_BRASS),
+            TextCursorStyle {
+                color: TEXT_ACCENT,
+                selection_color: TEXT_ACCENT.with_alpha(0.3),
+                ..default()
+            },
+        ))
+        .observe(
+            |key: On<FocusedInput<KeyboardInput>>, mut menu: ResMut<MenuState>| {
+                let pressed = key.input.state.is_pressed() && !key.input.repeat;
+                if pressed && key.input.logical_key == Key::Enter {
+                    menu.submitted = true;
+                }
+            },
+        )
+        .id();
+    commands.entity(frame).add_child(text);
+    frame
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_overlay(
     commands: &mut Commands,
     menu: &MenuState,
@@ -1525,8 +1917,10 @@ fn spawn_overlay(
     pixel_mode: &PixelMode,
     shake: &Shake,
     cap: FrameCap,
+    profiles: &ProfileStore,
     session: &Session,
     fonts: &UiFonts,
+    art: &mut Art,
 ) {
     let root = commands
         .spawn((
@@ -1547,129 +1941,112 @@ fn spawn_overlay(
     let panel = commands
         .spawn((
             Node {
-                width: px(396),
+                width: px(400),
                 flex_direction: FlexDirection::Column,
-                padding: UiRect::all(px(28)),
-                row_gap: px(6),
-                border: UiRect::all(px(1)),
-                border_radius: BorderRadius::all(px(10)),
+                padding: Slab::Panel.pad(24.0, 18.0).with_top(px(32)),
+                row_gap: px(3),
                 ..default()
             },
-            BackgroundColor(PANEL_BG),
-            BorderColor::all(PANEL_BORDER),
+            art.slab(Slab::Panel),
         ))
         .id();
     commands.entity(root).add_child(panel);
 
-    let title = commands
-        .spawn((
-            Text::new(menu.page.heading()),
-            TextFont {
-                font: fonts.display.clone().into(),
-                font_size: FontSize::Px(30.0),
-                ..default()
-            },
-            TextColor(TEXT_IVORY),
-            Node {
-                margin: UiRect::bottom(px(8)),
-                ..default()
-            },
-        ))
-        .id();
-    commands.entity(panel).add_child(title);
-
-    let divider = commands
-        .spawn((
-            Node {
-                width: percent(100),
-                height: px(1),
-                margin: UiRect::bottom(px(10)),
-                ..default()
-            },
-            BackgroundColor(PANEL_BORDER),
-        ))
-        .id();
-    commands.entity(panel).add_child(divider);
-
     for (idx, row) in menu.page.rows().iter().copied().enumerate() {
         let focused = idx == menu.focus;
+        let slab = if focused { Slab::Lit } else { Slab::Tile };
         let btn = commands
             .spawn((
                 RowButton(idx),
                 Node {
                     width: percent(100),
-                    padding: UiRect::axes(px(14), px(8)),
+                    padding: slab.pad(18.0, 3.0),
                     justify_content: JustifyContent::SpaceBetween,
                     align_items: AlignItems::Center,
-                    border: UiRect::left(px(3)),
-                    border_radius: BorderRadius::all(px(4)),
                     ..default()
                 },
-                BackgroundColor(if focused { ROW_FOCUS_BG } else { ROW_IDLE_BG }),
-                BorderColor::all(if focused {
-                    ROW_FOCUS_BORDER
-                } else {
-                    Color::NONE
-                }),
+                art.slab(slab),
             ))
-            .observe(move |_: On<PointerOver>, mut menu: ResMut<MenuState>| {
-                menu.focus = idx;
-            })
+            .observe(
+                move |_: On<PointerOver>, device: Res<InputDevice>, mut menu: ResMut<MenuState>| {
+                    // A hidden pointer resting under the menu is not a choice.
+                    if *device == InputDevice::Kbm {
+                        menu.focus = idx;
+                    }
+                },
+            )
             .observe(move |_: On<PointerClick>, mut menu: ResMut<MenuState>| {
                 menu.focus = idx;
                 menu.clicked = Some(idx);
             })
             .id();
+        commands.entity(panel).add_child(btn);
 
+        let label_text = if row == MenuRow::Back && menu.standalone {
+            "Close"
+        } else {
+            row.title()
+        };
         let label = commands
             .spawn((
                 RowLabel(idx),
-                Text::new(row.title()),
+                Text::new(label_text),
                 TextFont {
-                    font: fonts.ui.clone().into(),
-                    font_size: FontSize::Px(19.0),
+                    font: fonts.display.clone().into(),
+                    font_size: FontSize::Px(17.0),
                     ..default()
                 },
-                TextColor(if focused { TEXT_IVORY } else { TEXT_MUTED }),
+                TextColor(if focused { TEXT_DARK } else { TEXT_IVORY }),
             ))
             .id();
+        commands.entity(btn).add_child(label);
 
-        if row == MenuRow::FrameCap {
-            let cap_box = spawn_cap_box(commands, cap, fonts);
-            commands.entity(btn).add_children(&[label, cap_box]);
-            commands.entity(panel).add_child(btn);
-            continue;
+        // A gem at each end of the row in hand.
+        for right in [false, true] {
+            let holder = commands
+                .spawn((
+                    RowMarker(idx),
+                    Node {
+                        position_type: PositionType::Absolute,
+                        top: px(0),
+                        bottom: px(0),
+                        left: if right { auto() } else { px(-6) },
+                        right: if right { px(-6) } else { auto() },
+                        align_items: AlignItems::Center,
+                        ..default()
+                    },
+                    if focused {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    },
+                ))
+                .id();
+            let gem = art.gem(commands, GEM_TEAL, 11.0);
+            commands.entity(holder).add_child(gem);
+            commands.entity(btn).add_child(holder);
         }
 
-        let value = commands
-            .spawn((
-                RowValue(idx),
-                Text::new(row_value(row, mix, pixel_mode, shake)),
-                TextFont {
-                    font: fonts.ui.clone().into(),
-                    font_size: FontSize::Px(17.5),
-                    ..default()
-                },
-                TextColor(if focused { TEXT_ACCENT } else { TEXT_BRASS }),
-            ))
-            .id();
-
-        commands.entity(btn).add_children(&[label, value]);
-        commands.entity(panel).add_child(btn);
+        let value = match row {
+            MenuRow::FrameCap => spawn_cap_box(commands, cap, fonts, &art.kit),
+            MenuRow::Nickname => {
+                spawn_nick_box(commands, &profiles.active().nickname, fonts, &art.kit)
+            }
+            _ => commands
+                .spawn((
+                    RowValue(idx),
+                    Text::new(row_value(row, mix, pixel_mode, shake, profiles)),
+                    TextFont {
+                        font: fonts.ui.clone().into(),
+                        font_size: FontSize::Px(15.5),
+                        ..default()
+                    },
+                    TextColor(if focused { TEXT_DARK } else { TEXT_BRASS }),
+                ))
+                .id(),
+        };
+        commands.entity(btn).add_child(value);
     }
-
-    let footer_divider = commands
-        .spawn((
-            Node {
-                width: percent(100),
-                height: px(1),
-                margin: UiRect::new(px(0), px(0), px(12), px(8)),
-                ..default()
-            },
-            BackgroundColor(Color::srgba_u8(0xC9, 0xA4, 0x5C, 0x33)),
-        ))
-        .id();
-    commands.entity(panel).add_child(footer_divider);
 
     let footer = commands
         .spawn((
@@ -1677,33 +2054,56 @@ fn spawn_overlay(
             Text::new(footer_line(session)),
             TextFont {
                 font: fonts.ui.clone().into(),
-                font_size: FontSize::Px(13.5),
+                font_size: FontSize::Px(12.5),
                 ..default()
             },
             TextColor(TEXT_MUTED),
+            TextLayout::justify(Justify::Center),
+            Node {
+                margin: UiRect::top(px(12)),
+                ..default()
+            },
         ))
         .id();
     commands.entity(panel).add_child(footer);
+    // Last, so that it is drawn over the rows it sits above.
+    kit::heading(commands, &art.kit, fonts, panel, menu.page.heading(), 26.0);
+}
+
+#[derive(SystemParam)]
+struct ToggleSettings<'w> {
+    mix: Res<'w, AudioMix>,
+    pixel_mode: Res<'w, PixelMode>,
+    shake: Res<'w, Shake>,
+    cap: Res<'w, FrameCap>,
+    profiles: Res<'w, ProfileStore>,
+    panel: Res<'w, Panel>,
 }
 
 #[allow(clippy::too_many_arguments)]
 fn toggle(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
-    mix: Res<AudioMix>,
-    pixel_mode: Res<PixelMode>,
-    shake: Res<Shake>,
-    cap: Res<FrameCap>,
+    settings: ToggleSettings,
     session: Res<Session>,
     fonts: Res<UiFonts>,
     staged: Option<Res<StagedMenu>>,
+    loadout: Res<LoadoutOpen>,
     mut menu: ResMut<MenuState>,
     mut paused: ResMut<Paused>,
     mut time: ResMut<Time<Virtual>>,
     mut intent: ResMut<Intent>,
     mut commands: Commands,
     overlay: Query<Entity, With<Overlay>>,
+    mut panel_was_up: Local<bool>,
+    mut art: Art,
 ) {
+    // The press that closes a panel is the panel's, whichever of the two runs first.
+    let panel_up = *settings.panel != Panel::None;
+    let was_up = std::mem::replace(&mut *panel_was_up, panel_up);
+    if loadout.0 || panel_up || was_up {
+        return;
+    }
     // Escape in the frame cap box only leaves the box.
     let escape = keys.just_pressed(KeyCode::Escape) && menu.draft.is_none();
     let start = pads.iter().any(|p| p.just_pressed(GamepadButton::Start));
@@ -1717,9 +2117,16 @@ fn toggle(
         return;
     }
     if paused.0 {
-        // Escape and B step back a page; Start closes from anywhere.
-        if !start && menu.page == MenuPage::Video {
-            menu.turn_to(MenuPage::Main, MenuRow::Video);
+        // When opened from the Pause menu, Escape and B step back to Main.
+        // When opened directly (e.g. Profile Mirror or any standalone StagedMenu), Escape, B,
+        // and Start all close straight back into the game.
+        if !menu.standalone && !start && menu.page != MenuPage::Main {
+            let target = match menu.page {
+                MenuPage::Profile => MenuRow::Profile,
+                MenuPage::Video => MenuRow::Video,
+                MenuPage::Main => unreachable!(),
+            };
+            menu.turn_to(MenuPage::Main, target);
         } else if escape || start || cancel {
             resume_game(&mut paused, &mut time, &mut commands, &overlay);
         }
@@ -1729,6 +2136,7 @@ fn toggle(
         return;
     }
     paused.0 = true;
+    menu.standalone = staged.is_some();
     menu.page = staged.as_ref().map_or_else(MenuPage::default, |s| s.0);
     if staged.is_some() {
         commands.remove_resource::<StagedMenu>();
@@ -1746,12 +2154,14 @@ fn toggle(
     spawn_overlay(
         &mut commands,
         &menu,
-        &mix,
-        &pixel_mode,
-        &shake,
-        *cap,
+        &settings.mix,
+        &settings.pixel_mode,
+        &settings.shake,
+        *settings.cap,
+        &settings.profiles,
         &session,
         &fonts,
+        &mut art,
     );
 }
 
@@ -1763,11 +2173,13 @@ fn redraw_menu(
     pixel_mode: Res<PixelMode>,
     shake: Res<Shake>,
     cap: Res<FrameCap>,
+    profiles: Res<ProfileStore>,
     session: Res<Session>,
     fonts: Res<UiFonts>,
     mut menu: ResMut<MenuState>,
     mut commands: Commands,
     overlay: Query<Entity, With<Overlay>>,
+    mut art: Art,
 ) {
     if !menu.redraw || !paused.0 {
         return;
@@ -1783,8 +2195,10 @@ fn redraw_menu(
         &pixel_mode,
         &shake,
         *cap,
+        &profiles,
         &session,
         &fonts,
+        &mut art,
     );
 }
 
@@ -1815,11 +2229,15 @@ fn stick_step(value: f32, held: &mut i8, timer: &mut f32, dt: f32) -> i8 {
 }
 
 #[derive(SystemParam)]
-struct MenuSettings<'w> {
+struct MenuSettings<'w, 's> {
     mix: ResMut<'w, AudioMix>,
     pixel_mode: ResMut<'w, PixelMode>,
     shake: ResMut<'w, Shake>,
     cap: ResMut<'w, FrameCap>,
+    profiles: ResMut<'w, ProfileStore>,
+    focus: ResMut<'w, InputFocus>,
+    cap_box: Query<'w, 's, Entity, With<CapBox>>,
+    nick_box: Query<'w, 's, Entity, With<NickBox>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1828,19 +2246,19 @@ fn navigate(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     content: Res<GameContent>,
+    loadout: Res<LoadoutOpen>,
     mut menu: ResMut<MenuState>,
     mut paused: ResMut<Paused>,
     mut time: ResMut<Time<Virtual>>,
+    mut panel: ResMut<Panel>,
     mut settings: MenuSettings,
-    mut focus: ResMut<InputFocus>,
-    cap_box: Query<Entity, With<CapBox>>,
     mut session: ResMut<Session>,
     mut sandbox: ResMut<Sandbox>,
     mut exit: MessageWriter<AppExit>,
     mut commands: Commands,
     overlay: Query<Entity, With<Overlay>>,
 ) {
-    if !paused.0 {
+    if !paused.0 || loadout.0 || *panel != Panel::None {
         return;
     }
     let dt = real.delta_secs().min(0.05);
@@ -1895,7 +2313,7 @@ fn navigate(
     let pad_confirm = pads.iter().any(|p| p.just_pressed(GamepadButton::South));
     // A pad has nothing to type with: using it leaves the box, keeping what was typed.
     if typing && (move_y != 0 || move_x != 0 || pad_confirm) {
-        focus.clear();
+        settings.focus.clear();
         return;
     }
     // Toggle may have turned the page this frame; its rows are not up yet.
@@ -1910,21 +2328,30 @@ fn navigate(
 
     let row = rows[state.focus];
     if move_x != 0 {
-        if row == MenuRow::FrameCap {
-            *settings.cap = step_cap(*settings.cap, move_x.signum());
-        } else {
-            apply_adjust(
+        let dir = move_x.signum();
+        match row {
+            MenuRow::FrameCap => *settings.cap = step_cap(*settings.cap, dir),
+            MenuRow::ActiveProfile => settings.profiles.switch_by_delta(dir as isize),
+            MenuRow::CloakColor => settings.profiles.cycle_cloak_color(dir as isize),
+            MenuRow::ShaderFinish => settings.profiles.cycle_finish(dir as isize),
+            _ => apply_adjust(
                 row,
-                move_x.signum(),
+                dir,
                 &mut settings.mix,
                 &mut settings.pixel_mode,
                 &mut settings.shake,
-            );
+            ),
         }
     }
 
     let clicked = state.clicked.take().map(|idx| rows[idx]);
     let confirm = key(KeyCode::Enter) || key(KeyCode::Space) || pad_confirm;
+    match clicked.or(confirm.then_some(row)) {
+        // Panels open over the menu, which is still there when they close.
+        Some(MenuRow::Achievements) => *panel = Panel::Achievements,
+        Some(MenuRow::Leaderboard) => *panel = Panel::Board,
+        _ => {}
+    }
     if let Some(target) = clicked.or(confirm.then_some(row)) {
         activate_row(
             target,
@@ -1933,8 +2360,10 @@ fn navigate(
             &mut time,
             &mut settings.pixel_mode,
             &mut settings.shake,
-            &mut focus,
-            &cap_box,
+            &mut settings.profiles,
+            &mut settings.focus,
+            &settings.cap_box,
+            &settings.nick_box,
             &mut session,
             &mut sandbox,
             &content,
@@ -1953,8 +2382,10 @@ fn activate_row(
     time: &mut Time<Virtual>,
     pixel_mode: &mut PixelMode,
     shake: &mut Shake,
+    profiles: &mut ProfileStore,
     focus: &mut ResMut<InputFocus>,
     cap_box: &Query<Entity, With<CapBox>>,
+    nick_box: &Query<Entity, With<NickBox>>,
     session: &mut Session,
     sandbox: &mut Sandbox,
     content: &GameContent,
@@ -1967,7 +2398,19 @@ fn activate_row(
         MenuRow::PixelMode => pixel_mode.toggle_pixel(),
         MenuRow::Retro => pixel_mode.toggle_retro(),
         MenuRow::Video => menu.turn_to(MenuPage::Video, MenuRow::PixelMode),
-        MenuRow::Back => menu.turn_to(MenuPage::Main, MenuRow::Video),
+        MenuRow::Profile => menu.turn_to(MenuPage::Profile, MenuRow::ActiveProfile),
+        MenuRow::Back => {
+            if menu.standalone {
+                resume_game(paused, time, commands, overlay);
+            } else {
+                let target = if menu.page == MenuPage::Profile {
+                    MenuRow::Profile
+                } else {
+                    MenuRow::Video
+                };
+                menu.turn_to(MenuPage::Main, target);
+            }
+        }
         MenuRow::Screenshake => cycle_shake(shake, 1),
         MenuRow::FrameCap => {
             if let Ok(id) = cap_box.single()
@@ -1975,6 +2418,26 @@ fn activate_row(
             {
                 focus.set(id, FocusCause::Navigated);
             }
+        }
+        MenuRow::Nickname => {
+            if let Ok(id) = nick_box.single()
+                && focus.get() != Some(id)
+            {
+                focus.set(id, FocusCause::Navigated);
+            }
+        }
+        MenuRow::ActiveProfile => profiles.switch_by_delta(1),
+        MenuRow::RandomName => profiles.random_nickname(),
+        MenuRow::CloakColor => profiles.cycle_cloak_color(1),
+        MenuRow::ShaderFinish => profiles.cycle_finish(1),
+        MenuRow::NewProfile => profiles.create_profile(None),
+        MenuRow::DeleteProfile => {
+            profiles.delete_active();
+        }
+        MenuRow::Hub => {
+            sandbox.active = false;
+            session.enter_hub(&content.0);
+            resume_game(paused, time, commands, overlay);
         }
         MenuRow::Restart => {
             sandbox.active = false;
@@ -1984,7 +2447,11 @@ fn activate_row(
         MenuRow::Quit => {
             exit.write(AppExit::Success);
         }
-        MenuRow::Master | MenuRow::Ambient | MenuRow::Sfx => {}
+        MenuRow::Master
+        | MenuRow::Ambient
+        | MenuRow::Sfx
+        | MenuRow::Achievements
+        | MenuRow::Leaderboard => {}
     }
 }
 
@@ -1992,11 +2459,13 @@ fn quick_shortcuts(
     keys: Res<ButtonInput<KeyCode>>,
     pads: Query<&Gamepad>,
     paused: Res<Paused>,
+    loadout: Res<LoadoutOpen>,
+    panel: Res<Panel>,
     menu: Res<MenuState>,
     mut pixel_mode: ResMut<PixelMode>,
     mut exit: MessageWriter<AppExit>,
 ) {
-    if !paused.0 {
+    if !paused.0 || loadout.0 || *panel != Panel::None {
         return;
     }
     let key = |code| menu.draft.is_none() && keys.just_pressed(code);
@@ -2008,48 +2477,60 @@ fn quick_shortcuts(
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn sync_overlay(
     paused: Res<Paused>,
+    loadout: Res<LoadoutOpen>,
     menu: Res<MenuState>,
     mix: Res<AudioMix>,
     pixel_mode: Res<PixelMode>,
     shake: Res<Shake>,
+    profiles: Res<ProfileStore>,
     session: Res<Session>,
-    mut buttons: Query<(&RowButton, &mut BackgroundColor, &mut BorderColor)>,
+    kit: Res<Kit>,
+    mut buttons: Query<(&RowButton, &mut MaterialNode<SlabMaterial>)>,
+    mut markers: Query<(&RowMarker, &mut Visibility)>,
     mut labels: Query<(&RowLabel, &mut TextColor)>,
     mut values: Query<(&RowValue, &mut Text, &mut TextColor), Without<RowLabel>>,
     mut footer: Query<&mut Text, (With<FooterText>, Without<RowValue>)>,
 ) {
-    if !paused.0 {
+    if !paused.0 || loadout.0 {
         return;
     }
-    for (btn, mut bg, mut border) in &mut buttons {
-        let focused = btn.0 == menu.focus;
-        bg.0 = if focused { ROW_FOCUS_BG } else { ROW_IDLE_BG };
-        *border = BorderColor::all(if focused {
-            ROW_FOCUS_BORDER
+    for (btn, mut slab) in &mut buttons {
+        let wanted = kit.slab(if btn.0 == menu.focus {
+            Slab::Lit
         } else {
-            Color::NONE
+            Slab::Tile
+        });
+        if slab.0 != wanted.0 {
+            *slab = wanted;
+        }
+    }
+    for (marker, mut visibility) in &mut markers {
+        visibility.set_if_neq(if marker.0 == menu.focus {
+            Visibility::Inherited
+        } else {
+            Visibility::Hidden
         });
     }
     for (label, mut color) in &mut labels {
         color.0 = if label.0 == menu.focus {
-            TEXT_IVORY
+            TEXT_DARK
         } else {
-            TEXT_MUTED
+            TEXT_IVORY
         };
     }
     for (val, mut text, mut color) in &mut values {
         let Some(&row) = menu.page.rows().get(val.0) else {
             continue;
         };
-        let next = row_value(row, &mix, &pixel_mode, &shake);
+        let next = row_value(row, &mix, &pixel_mode, &shake, &profiles);
         if text.0 != next {
             text.0 = next;
         }
         color.0 = if val.0 == menu.focus {
-            TEXT_ACCENT
+            TEXT_DARK
         } else {
             TEXT_BRASS
         };
@@ -2067,8 +2548,9 @@ fn sync_cap_box(
     menu: Res<MenuState>,
     focus: Res<InputFocus>,
     cap: Res<FrameCap>,
+    kit: Res<Kit>,
     mut boxes: Query<(Entity, &mut EditableText), With<CapBox>>,
-    mut frames: Query<&mut BorderColor, With<CapFrame>>,
+    mut frames: Query<&mut MaterialNode<SlabMaterial>, With<CapFrame>>,
     mut hints: Query<&mut Visibility, With<CapHint>>,
 ) {
     let Ok((id, mut text)) = boxes.single_mut() else {
@@ -2079,12 +2561,8 @@ fn sync_cap_box(
     if !focused && menu.draft.is_none() && text.value() != wanted.as_str() {
         text.editor_mut().set_text(&wanted);
     }
-    for mut border in &mut frames {
-        border.set_if_neq(BorderColor::all(if focused {
-            ROW_FOCUS_BORDER
-        } else {
-            PANEL_BORDER
-        }));
+    for mut frame in &mut frames {
+        light_well(&kit, &mut frame, focused);
     }
     for mut hint in &mut hints {
         hint.set_if_neq(if !focused && text.value() == "" {
@@ -2095,34 +2573,81 @@ fn sync_cap_box(
     }
 }
 
-/// Takes what was typed in the frame cap box once the typing is over: on Enter, on a click or
-/// pad press elsewhere, or as the menu closes. Escape leaves the cap as it was. Runs after
-/// the frame's keystrokes have reached the box.
+/// Shows the active profile nickname in its box while leaving active typing alone.
+fn sync_nick_box(
+    menu: Res<MenuState>,
+    focus: Res<InputFocus>,
+    profiles: Res<ProfileStore>,
+    kit: Res<Kit>,
+    mut boxes: Query<(Entity, &mut EditableText), With<NickBox>>,
+    mut frames: Query<&mut MaterialNode<SlabMaterial>, With<NickFrame>>,
+) {
+    let Ok((id, mut text)) = boxes.single_mut() else {
+        return;
+    };
+    let focused = focus.get() == Some(id);
+    let wanted = &profiles.active().nickname;
+    if !focused && menu.draft.is_none() && text.value() != wanted.as_str() {
+        text.editor_mut().set_text(wanted);
+    }
+    for mut frame in &mut frames {
+        light_well(&kit, &mut frame, focused);
+    }
+}
+
+/// A text box's well is edged in crystal while it has the keyboard.
+fn light_well(kit: &Kit, frame: &mut Mut<MaterialNode<SlabMaterial>>, focused: bool) {
+    let wanted = kit.slab(if focused { Slab::WellOn } else { Slab::Well });
+    if frame.0 != wanted.0 {
+        **frame = wanted;
+    }
+}
+
+/// Takes what was typed in the frame cap or nickname box once typing ends. Escape cancels.
+/// Runs after the frame's keystrokes have reached the box.
 fn commit_cap(
     keys: Res<ButtonInput<KeyCode>>,
-    boxes: Query<(Entity, &EditableText), With<CapBox>>,
+    caps: Query<(Entity, &EditableText), With<CapBox>>,
+    nicks: Query<(Entity, &EditableText), (With<NickBox>, Without<CapBox>)>,
     mut focus: ResMut<InputFocus>,
     mut menu: ResMut<MenuState>,
     mut cap: ResMut<FrameCap>,
+    mut profiles: ResMut<ProfileStore>,
 ) {
     let submitted = std::mem::take(&mut menu.submitted);
-    let typed = match boxes.iter().find(|(id, _)| focus.get() == Some(*id)) {
-        Some((_, text)) if submitted => {
-            focus.clear();
-            menu.draft = None;
-            Some(text.value().to_string())
+    let escaped = keys.just_pressed(KeyCode::Escape);
+    if !caps.is_empty() {
+        let typed = match caps.iter().find(|(id, _)| focus.get() == Some(*id)) {
+            Some((_, text)) if submitted => {
+                focus.clear();
+                menu.draft = None;
+                Some(text.value().to_string())
+            }
+            Some((_, text)) => {
+                menu.draft = Some(text.value().to_string());
+                None
+            }
+            None => menu.draft.take().filter(|_| !escaped),
+        };
+        if let Some(typed) = typed {
+            cap.set_if_neq(parse_cap(&typed));
         }
-        Some((_, text)) => {
-            menu.draft = Some(text.value().to_string());
-            None
+    } else if !nicks.is_empty() {
+        let typed = match nicks.iter().find(|(id, _)| focus.get() == Some(*id)) {
+            Some((_, text)) if submitted => {
+                focus.clear();
+                menu.draft = None;
+                Some(text.value().to_string())
+            }
+            Some((_, text)) => {
+                menu.draft = Some(text.value().to_string());
+                None
+            }
+            None => menu.draft.take().filter(|_| !escaped),
+        };
+        if let Some(typed) = typed {
+            profiles.set_nickname(&typed);
         }
-        None => {
-            let escaped = keys.just_pressed(KeyCode::Escape);
-            menu.draft.take().filter(|_| !escaped)
-        }
-    };
-    if let Some(typed) = typed {
-        cap.set_if_neq(parse_cap(&typed));
     }
 }
 
@@ -2216,6 +2741,46 @@ mod tests {
     }
 
     #[test]
+    fn standalone_menu_closes_straight_to_play_on_escape_and_back() {
+        let (mut app, window, _) = cap_input_app(None);
+        let tap = |app: &mut App, code, logical| key_tap(app, window, code, logical, None);
+
+        // Start unpaused, then open Profile directly via StagedMenu (like the Hub mirror).
+        app.world_mut().resource_mut::<Paused>().0 = false;
+        let old: Vec<Entity> = app
+            .world_mut()
+            .query_filtered::<Entity, With<Overlay>>()
+            .iter(app.world())
+            .collect();
+        for e in old {
+            app.world_mut().entity_mut(e).despawn();
+        }
+        app.world_mut()
+            .insert_resource(StagedMenu(MenuPage::Profile));
+        app.update();
+        assert!(app.world().resource::<Paused>().0);
+        assert_eq!(app.world().resource::<MenuState>().page, MenuPage::Profile);
+        assert!(app.world().resource::<MenuState>().standalone);
+
+        // Escape closes straight out instead of returning to MenuPage::Main.
+        tap(&mut app, KeyCode::Escape, Key::Escape);
+        assert!(!app.world().resource::<Paused>().0);
+
+        // Same for Back row on any standalone page (e.g. Video).
+        app.world_mut().insert_resource(StagedMenu(MenuPage::Video));
+        app.update();
+        assert!(app.world().resource::<Paused>().0);
+        let back_idx = MenuPage::Video
+            .rows()
+            .iter()
+            .position(|&r| r == MenuRow::Back)
+            .unwrap();
+        app.world_mut().resource_mut::<MenuState>().focus = back_idx;
+        tap(&mut app, KeyCode::Enter, Key::Enter);
+        assert!(!app.world().resource::<Paused>().0);
+    }
+
+    #[test]
     fn cap_parsing_and_stepping_cover_custom_values_and_wrapping() {
         use std::num::NonZeroU32;
         let cap = |fps| FrameCap(NonZeroU32::new(fps));
@@ -2262,7 +2827,7 @@ mod tests {
         .init_asset::<TextureAtlasLayout>();
         let mut fonts = app.world_mut().resource_mut::<Assets<Font>>();
         let ui = fonts.add(Font::from_bytes(
-            include_bytes!("../../assets/fonts/NotoSans-Medium.ttf").to_vec(),
+            include_bytes!("../../assets/fonts/Figtree-Medium.ttf").to_vec(),
         ));
         let ui_fonts = UiFonts {
             display: ui.clone(),
@@ -2288,12 +2853,19 @@ mod tests {
             .insert_resource(session)
             .insert_resource(initial_cap)
             .init_resource::<Paused>()
+            .init_resource::<LoadoutOpen>()
+            .init_resource::<Panel>()
+            .init_resource::<InputDevice>()
             .init_resource::<MenuState>()
             .init_resource::<AudioMix>()
             .init_resource::<PixelMode>()
             .init_resource::<Shake>()
             .init_resource::<Sandbox>()
             .init_resource::<Intent>()
+            .insert_resource(ProfileStore::load())
+            // The menu is cut from stone, which it can do without a renderer to show it.
+            .init_resource::<Kit>()
+            .init_resource::<Assets<SlabMaterial>>()
             .add_systems(
                 Update,
                 (
@@ -2314,7 +2886,7 @@ mod tests {
         let fonts_clone = app.world().resource::<UiFonts>().clone();
         let frame_id = {
             let mut cmd = app.world_mut().commands();
-            let frame = spawn_cap_box(&mut cmd, initial_cap, &fonts_clone);
+            let frame = spawn_cap_box(&mut cmd, initial_cap, &fonts_clone, &Kit::default());
             cmd.entity(overlay).add_child(frame);
             frame
         };

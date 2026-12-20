@@ -158,7 +158,12 @@ fn arrange(
     let backing = surfaces.add(flat(Color::srgb_u8(0x1C, 0x1F, 0x36)));
     for (door, arch) in session.run.archways.iter().enumerate() {
         let catalog = &content.0;
-        let Some(pedestal) = Pedestal::shell(catalog, &arch.shell) else {
+        let pedestal = if arch.is_mod {
+            Pedestal::modifier(catalog, &arch.shell)
+        } else {
+            Pedestal::shell(catalog, &arch.shell)
+        };
+        let Some(pedestal) = pedestal else {
             continue;
         };
         let centre = Vec3::new(arch.pos.x, HEIGHT, arch.pos.y + INSIDE_OFFSET_Z - NORTH);

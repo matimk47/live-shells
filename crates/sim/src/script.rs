@@ -31,6 +31,7 @@ pub fn input(game: &Game, step: u64) -> Input {
         recall_held: (240..300).contains(&phase),
         recall_released: phase == 300,
         dash: step % 170 == 90,
+        cycle: 0,
     }
 }
 

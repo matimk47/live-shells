@@ -2,10 +2,15 @@
 
 use std::collections::BTreeSet;
 use std::hash::{BuildHasher, RandomState};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use bevy::prelude::*;
+use sim::arena::WallSeg;
+use sim::content::Tag;
+use sim::content::WallKind;
 use sim::content::{Inlay, ShapeDefinition};
 use sim::game::{Event, Game, Input, STEP_HZ};
+use sim::modes::{ChallengeSeal, GameMode, RunRules, SealSet, daily_seed, utc_date_from_unix_secs};
 use sim::registry::Catalog;
 use sim::worldgen::{self, Archway, ClearingPlan, Loadout};
 use sim::{practice, progression, script};
@@ -14,6 +19,7 @@ use crate::GameContent;
 use crate::persistence::{self, RunSave};
 
 pub const DEFAULT_SHAPE: &str = "wide_basin";
+pub const HUB_SHAPE: &str = "hub";
 pub const SANDBOX_SHAPE: &str = "sandbox_room";
 /// The seed of demo runs, so their rooms never change.
 pub const FIXED_SEED: u64 = 0x11FE_54E1_1500_0001;
@@ -27,11 +33,20 @@ pub const RESET_FADE_SECS: f32 = 0.85;
 pub const DEATH_LOCKOUT_SECS: f32 = 0.85;
 /// Kinetic intro launch burst duration when starting from the live title courtyard.
 pub const LAUNCH_SECS: f32 = 0.55;
+/// Visual drop-in landing duration on run start, restart, or entering a chamber.
+pub const DROP_IN_SECS: f32 = 0.42;
 /// Hades-style chamber transition sweep durations.
 pub const EXIT_TRANSITION_SECS: f32 = 0.28;
 pub const ENTER_TRANSITION_SECS: f32 = 0.36;
 /// Duration of the subtle biome/chamber reveal banner on room entry.
 pub const BANNER_SECS: f32 = 2.1;
+/// Walking into a courtyard door: the skater is drawn to the middle of it, then into the veil.
+pub const GATE_SLIDE_SECS: f32 = 0.32;
+pub const GATE_IN_SECS: f32 = 0.95;
+/// The iris opening on the other side of a courtyard door.
+pub const GATE_OUT_SECS: f32 = 0.55;
+/// West of this the skater is inside the Practice Hall.
+pub const PRACTICE_HALL_X: f32 = -24.5;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum RunPhase {
@@ -46,6 +61,22 @@ pub enum RunPhase {
     Dying {
         timer: f32,
     },
+    Victory {
+        timer: f32,
+    },
+}
+
+/// Completed run summary queued once for profile stats & leaderboard recording.
+#[derive(Debug, Clone)]
+pub struct RunRecord {
+    pub mode: String,
+    pub challenge: String,
+    pub score: u64,
+    pub depth: u32,
+    pub best_combo: u32,
+    pub duration_secs: u32,
+    pub seed: u64,
+    pub shells: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -59,6 +90,43 @@ pub enum TransitionPhase {
     Entering {
         timer: f32,
     },
+    /// Walking into a courtyard door while the screen irises shut.
+    GateIn {
+        timer: f32,
+    },
+    /// The iris opening on the far side. The player already has control.
+    GateOut {
+        timer: f32,
+    },
+}
+
+/// Where a courtyard door leads.
+#[derive(Debug, Clone)]
+pub enum Destination {
+    Run(GameMode),
+    Resume(Box<RunSave>),
+}
+
+/// A courtyard door being walked through.
+#[derive(Debug, Clone)]
+pub struct GateEntry {
+    pub destination: Destination,
+    /// Where the skater was when the doorway caught them.
+    pub from: Vec2,
+    /// The middle of the doorway.
+    pub mouth: Vec2,
+    /// Unit direction into the door.
+    pub inward: Vec2,
+}
+
+/// How far into a courtyard door's veil the skater has gone, from 0 to 1, for the view.
+pub fn gate_sink(transition: TransitionPhase) -> f32 {
+    match transition {
+        TransitionPhase::GateIn { timer } => {
+            ((timer - GATE_SLIDE_SECS) / (GATE_IN_SECS - GATE_SLIDE_SECS)).clamp(0.0, 1.0)
+        }
+        _ => 0.0,
+    }
 }
 
 /// Endless run metadata persisted across clearings via `persistence::RunSave`.
@@ -71,10 +139,24 @@ pub struct RunState {
     pub best_streak: u32,
     pub best_score: u64,
     pub best_combo: u32,
+    /// Active ruleset for the current run (mode, clip growth, combo decay, seals).
+    pub rules: RunRules,
+    /// Challenge seals currently toggled on the Hub's East braziers.
+    pub selected_seals: SealSet,
+    /// Active combat clock for timed modes (Blitz, Gauntlet, Daily).
+    pub run_time: f32,
+    /// Hits taken during the current run (reported for Gauntlet / Victory).
+    pub damage_taken: u32,
+    /// Queued leaderboard/stats submission drained by `profiles::record_finished_runs`.
+    pub pending_record: Option<RunRecord>,
     pub archways: Vec<Archway>,
     pub next_replace_slot: usize,
     /// Every shell equipped so far, so the doors can lead with others.
     pub equipped: BTreeSet<String>,
+    /// Wardens seen in the current rotation bag (prevents back-to-back repeats).
+    pub seen_wardens: Vec<String>,
+    /// Most recently fought Warden.
+    pub last_warden: Option<String>,
     pub is_warden: bool,
     /// What the room is called, for the banner on the way in.
     pub room_name: String,
@@ -82,6 +164,8 @@ pub struct RunState {
     pub risky: bool,
     pub save_enabled: bool,
     pub lost_fade: f32,
+    /// Remaining seconds of the visual drop-in landing animation.
+    pub drop_in: f32,
     pub phase: RunPhase,
     pub transition: TransitionPhase,
     pub banner_title: String,
@@ -99,14 +183,22 @@ impl Default for RunState {
             best_streak: 0,
             best_score: 0,
             best_combo: 0,
+            rules: RunRules::default(),
+            selected_seals: SealSet::NONE,
+            run_time: 0.0,
+            damage_taken: 0,
+            pending_record: None,
             archways: Vec::new(),
             next_replace_slot: 0,
             equipped: BTreeSet::new(),
+            seen_wardens: Vec::new(),
+            last_warden: None,
             is_warden: false,
             room_name: String::new(),
             risky: false,
             save_enabled: true,
             lost_fade: 0.0,
+            drop_in: 0.0,
             phase: RunPhase::Playing,
             transition: TransitionPhase::None,
             banner_title: String::new(),
@@ -129,9 +221,22 @@ pub struct Session {
     pub layout: u32,
     /// Endless progression state (archways, depth, streaks).
     pub run: RunState,
+    /// True while standing in the diegetic Hub courtyard.
+    hub: bool,
+    /// Heavy movable boulders spawned in the Hub courtyard by the `Bowling Alley` seal.
+    hub_boulders: Vec<u32>,
+    /// The courtyard door being walked through, if any.
+    pub gate: Option<GateEntry>,
+    /// The Practice Hall's fixtures and shell stands.
+    toys: practice::Toys,
+    stands: practice::Stands,
     /// In the practice clearing or generated run (not sandbox).
     practice: bool,
+    /// True only inside a generated run clearing, so sandbox/practice never touch best score.
+    live_run: bool,
     refill: practice::Refill,
+    /// Set for a demo: nothing it plays is saved or ranked, whichever door it goes through.
+    pub throwaway: bool,
 }
 
 impl Session {
@@ -145,6 +250,279 @@ impl Session {
         session.run.seed = seed;
         session.open_first_clearing(catalog);
         session
+    }
+
+    /// A fresh session opened inside the Sanctum Courtyard Hub.
+    pub fn new_hub(catalog: &Catalog) -> Option<Self> {
+        let shape = catalog.content.shapes.iter().find(|s| s.id == HUB_SHAPE)?;
+        let mut game = Game::from_shape(shape);
+        for slot in 0..game.shells.len() {
+            game.load_shell(slot, catalog, STARTING_SHELL);
+        }
+        let mut session = Self::around(game);
+        session.enter_hub(catalog);
+        Some(session)
+    }
+
+    pub fn in_hub(&self) -> bool {
+        self.hub
+    }
+
+    /// True in a generated clearing, the only place play counts for anything.
+    pub fn live_run(&self) -> bool {
+        self.live_run && !self.hub
+    }
+
+    /// Loads the Sanctum Courtyard Hub and resets the skater to the central compass facing North.
+    pub fn enter_hub(&mut self, catalog: &Catalog) {
+        let Some(shape) = catalog.content.shapes.iter().find(|s| s.id == HUB_SHAPE) else {
+            return;
+        };
+        let mut game = Game::from_shape(shape);
+        game.tunables = self.game.tunables;
+        game.set_clip_size(progression::ENDLESS_START_CLIP);
+        for slot in 0..game.shells.len() {
+            game.load_shell(slot, catalog, STARTING_SHELL);
+        }
+        game.player.pos = Vec2::new(0.0, 2.5);
+        game.player.prev_pos = game.player.pos;
+        game.player.aim = Vec2::NEG_Y;
+        game.player.petals = game.player.max_petals;
+        // Practice Post in the South-West corner for testing combos & RB/LB switching.
+        game.add_target(Vec2::new(-10.5, 11.2), Vec2::ZERO);
+        // Shut until `set_practice_open` says otherwise.
+        game.arena.walls.push(WallSeg::new(
+            Vec2::new(PRACTICE_HALL_X, 3.0),
+            Vec2::new(PRACTICE_HALL_X, 10.0),
+            WallKind::Grate,
+        ));
+        let (toys, stands) = furnish_hall(&mut game, catalog);
+        self.toys = toys;
+        self.stands = stands;
+        self.gate = None;
+        self.game = game;
+        self.region = 0;
+        self.water = ponds(shape);
+        self.inlays = shape.inlays.clone();
+        self.hub = true;
+        self.hub_boulders.clear();
+        self.practice = false;
+        self.live_run = false;
+        self.refill = Default::default();
+        self.run.archways.clear();
+        self.run.is_warden = false;
+        self.run.risky = false;
+        self.run.room_name = shape.name.clone();
+        self.run.lost_fade = 0.0;
+        self.run.drop_in = DROP_IN_SECS;
+        self.run.phase = RunPhase::Playing;
+        self.run.transition = TransitionPhase::None;
+        self.run.banner_title = "SANCTUM COURTYARD".into();
+        self.run.banner_sub = "HOME".into();
+        self.run.banner_timer = BANNER_SECS;
+        self.sync_hub_seals(catalog);
+        self.layout += 1;
+    }
+
+    /// Opens or shuts the grate across the Practice Hall's doorway. Shutting it on a skater
+    /// inside puts them back in the courtyard.
+    pub fn set_practice_open(&mut self, open: bool) {
+        if !self.hub {
+            return;
+        }
+        let arena = &mut self.game.arena;
+        let mut changed = false;
+        for wall in &mut arena.walls {
+            if wall.kind == WallKind::Grate && wall.alive == open {
+                wall.alive = !open;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+        arena.version = arena.version.wrapping_add(1);
+        let player = &mut self.game.player;
+        if !open && player.pos.x < PRACTICE_HALL_X + 1.0 {
+            player.pos = Vec2::new(-20.0, 6.5);
+            player.prev_pos = player.pos;
+            player.vel = Vec2::ZERO;
+        }
+    }
+
+    /// Stands holding a shell each in the Practice Hall, for the view.
+    pub fn shell_stands(&self) -> &[(String, Vec2)] {
+        self.stands.spots()
+    }
+
+    /// Starts walking through a courtyard door.
+    pub fn enter_gate(&mut self, entry: GateEntry) {
+        if !self.hub || self.run.transition != TransitionPhase::None {
+            return;
+        }
+        self.gate = Some(entry);
+        self.run.transition = TransitionPhase::GateIn { timer: 0.0 };
+        self.run.banner_timer = 0.0;
+    }
+
+    /// Arrives wherever the door being walked through leads, with the iris about to open.
+    fn pass_gate(&mut self, catalog: &Catalog) {
+        let Some(entry) = self.gate.take() else {
+            self.run.transition = TransitionPhase::None;
+            return;
+        };
+        match entry.destination {
+            Destination::Run(mode) => self.start_mode_run(mode, catalog),
+            Destination::Resume(save) => {
+                if !self.resume_saved_run(*save, catalog) {
+                    // The save names content that is gone: step back out of the door.
+                    let player = &mut self.game.player;
+                    player.pos = entry.mouth - entry.inward * 3.0;
+                    player.prev_pos = player.pos;
+                }
+            }
+        }
+        self.run.transition = TransitionPhase::GateOut { timer: 0.0 };
+        self.run.drop_in = DROP_IN_SECS;
+    }
+
+    /// Applies the currently selected Challenge Seals live inside the Sanctum Courtyard Hub
+    /// so players can test clip size, petals, ricochet rules, shock, and boulders right away.
+    pub fn sync_hub_seals(&mut self, catalog: &Catalog) {
+        if !self.hub {
+            return;
+        }
+        let seals = self.run.selected_seals;
+        let rules = RunRules::for_mode(GameMode::Endless, seals);
+        self.game.tunables.ricochet_only = rules.ricochet_only;
+        self.game.tunables.force_conductive = rules.all_conductive;
+
+        let target_clip = rules.clip_size(0);
+        let old_clip = self.game.shells.len();
+        if old_clip != target_clip {
+            self.game.set_clip_size(target_clip);
+            for slot in old_clip..target_clip {
+                self.game.load_shell(slot, catalog, STARTING_SHELL);
+            }
+        }
+        if rules.pure_kinetic {
+            for slot in 0..self.game.shells.len() {
+                self.game.load_shell(slot, catalog, STARTING_SHELL);
+            }
+        }
+
+        self.game.player.max_petals = rules.max_petals;
+        self.game.player.petals = rules.max_petals;
+
+        let want_boulders = seals.has(ChallengeSeal::BowlingAlley);
+        if want_boulders && self.hub_boulders.is_empty() {
+            let boulder_id = catalog
+                .content
+                .hazards
+                .iter()
+                .find(|h| h.tags.contains(&Tag::Heavy) && h.tags.contains(&Tag::Movable))
+                .map(|h| h.id.as_str());
+            if let Some(id) = boulder_id {
+                for pos in [Vec2::new(-7.4, 8.6), Vec2::new(-13.4, 8.2)] {
+                    if let Some(uid) = self.game.spawn_entity(catalog, id, pos, Vec2::Y) {
+                        self.hub_boulders.push(uid);
+                    }
+                }
+            }
+        } else if !want_boulders && !self.hub_boulders.is_empty() {
+            self.game
+                .world
+                .entities
+                .retain(|e| !self.hub_boulders.contains(&e.body.uid));
+            self.hub_boulders.clear();
+        }
+    }
+
+    /// Starts a fresh run in the requested `GameMode` using the Hub's active `selected_seals`.
+    pub fn start_mode_run(&mut self, mode: GameMode, catalog: &Catalog) {
+        let Some(shape) = catalog
+            .content
+            .shapes
+            .iter()
+            .find(|s| s.id == DEFAULT_SHAPE)
+        else {
+            return;
+        };
+        let rules = RunRules::for_mode(mode, self.run.selected_seals);
+        let mut game = Game::from_shape(shape);
+        game.tunables = self.game.tunables;
+        game.tunables.combo_decay_secs = rules.combo_decay_secs;
+        game.tunables.ricochet_only = rules.ricochet_only;
+        game.tunables.force_conductive = rules.all_conductive;
+        game.best_combo = self.run.best_combo;
+        game.player.max_petals = rules.max_petals;
+        game.player.petals = rules.max_petals;
+        game.set_clip_size(rules.clip_size(0));
+        for slot in 0..game.shells.len() {
+            game.load_shell(slot, catalog, STARTING_SHELL);
+        }
+        self.game = game;
+        self.run.rules = rules;
+        self.run.seed = if mode == GameMode::Daily {
+            let secs = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            let (y, m, d) = utc_date_from_unix_secs(secs);
+            daily_seed(y, m, d)
+        } else {
+            random_seed()
+        };
+        self.run.save_enabled = rules.saves_progress;
+        self.run.run_time = 0.0;
+        self.run.damage_taken = 0;
+        self.run.pending_record = None;
+        self.run.streak = 0;
+        self.run.next_replace_slot = 0;
+        self.run.equipped.clear();
+        self.run.seen_wardens.clear();
+        self.run.last_warden = None;
+        self.run.lost_fade = 0.0;
+        self.run.drop_in = DROP_IN_SECS;
+        self.run.phase = RunPhase::Playing;
+        self.run.transition = TransitionPhase::None;
+        self.hub = false;
+        self.gate = None;
+        self.open_first_clearing(catalog);
+        self.show_chamber_banner(catalog);
+        if rules.saves_progress {
+            self.save_run();
+        }
+    }
+
+    fn queue_run_record(&mut self, victory: bool) {
+        if self.throwaway || !self.live_run || self.hub || self.run.pending_record.is_some() {
+            return;
+        }
+        self.run.pending_record = Some(RunRecord {
+            mode: self.run.rules.mode.id().to_owned(),
+            challenge: self.run.rules.challenge_key(),
+            score: self.game.score,
+            depth: self.run.depth + u32::from(victory),
+            best_combo: self.game.best_combo.max(self.run.best_combo),
+            duration_secs: self.run.run_time.round() as u32,
+            seed: self.run.seed,
+            shells: self.game.kits.iter().map(|k| k.id.to_string()).collect(),
+        });
+    }
+
+    /// Replaces the current session state with a resumed saved run (used by the Hub Resume gate).
+    pub fn resume_saved_run(&mut self, save: RunSave, catalog: &Catalog) -> bool {
+        let Some(resumed) = Self::resume(save, catalog) else {
+            return false;
+        };
+        let keep_tunables = self.game.tunables;
+        let next_layout = self.layout + 1;
+        let throwaway = self.throwaway;
+        *self = resumed;
+        self.throwaway = throwaway;
+        self.game.tunables = keep_tunables;
+        self.layout = next_layout;
+        true
     }
 
     /// Puts the run straight into a chamber, so that the demo flags can show any of them.
@@ -162,8 +540,18 @@ impl Session {
     /// Generates depth 0 of the run and moves the current loadout into it.
     fn open_first_clearing(&mut self, catalog: &Catalog) {
         let loadout = self.loadout();
-        let plan = worldgen::generate(catalog, self.run.seed, 0, 0, false, &loadout);
-        self.run.risky = false;
+        let rules = self.run.rules;
+        let plan = worldgen::generate_with_rules(
+            catalog,
+            self.run.seed,
+            0,
+            0,
+            false,
+            &loadout,
+            None,
+            &rules,
+        );
+        self.run.risky = rules.force_risk;
         self.apply_plan(plan, catalog);
     }
 
@@ -174,6 +562,8 @@ impl Session {
         Loadout {
             equipped: self.run.equipped.clone(),
             held,
+            seen_wardens: self.run.seen_wardens.clone(),
+            last_warden: self.run.last_warden.clone(),
         }
     }
 
@@ -191,6 +581,8 @@ impl Session {
         let loadout = Loadout {
             equipped: equipped.clone(),
             held: held.iter().map(|&id| id.to_string()).collect(),
+            seen_wardens: save.seen_wardens.clone(),
+            last_warden: save.last_warden.clone(),
         };
         let plan = worldgen::generate(catalog, save.seed, region, save.depth, save.risky, &loadout);
         let mut game = Game::from_shape(&plan.room);
@@ -212,6 +604,7 @@ impl Session {
         session.water = ponds(&plan.room);
         session.inlays = plan.room.inlays.clone();
         session.practice = false;
+        session.live_run = true;
         session.run = RunState {
             seed: save.seed,
             depth: save.depth,
@@ -220,14 +613,22 @@ impl Session {
             best_streak: save.best_streak.max(save.streak),
             best_score: save.best_score.max(save.score),
             best_combo: save.best_combo,
+            rules: RunRules::default(),
+            selected_seals: SealSet::NONE,
+            run_time: 0.0,
+            damage_taken: 0,
+            pending_record: None,
             archways: plan.archways,
             next_replace_slot: save.next_replace,
             equipped,
+            seen_wardens: save.seen_wardens,
+            last_warden: save.last_warden,
             is_warden: plan.is_warden,
             room_name: plan.room.name,
             risky: save.risky,
             save_enabled: true,
             lost_fade: 0.0,
+            drop_in: DROP_IN_SECS,
             phase: RunPhase::Playing,
             transition: TransitionPhase::None,
             banner_title: String::new(),
@@ -247,15 +648,26 @@ impl Session {
             .unwrap_or_else(|| "SANCTUM".into());
         self.run.banner_title = name;
         let chamber = if self.run.is_warden {
-            "SANCTUM WARDEN".into()
+            if let Some(total) = self.run.rules.max_chambers {
+                format!("WARDEN {} / {}", self.run.depth + 1, total)
+            } else {
+                "SANCTUM WARDEN".into()
+            }
+        } else if let Some(total) = self.run.rules.max_chambers {
+            format!("CHAMBER {} / {}", self.run.depth + 1, total)
         } else {
             format!("CHAMBER {}", self.run.depth + 1)
         };
         let room = self.run.room_name.to_uppercase();
-        self.run.banner_sub = if room.is_empty() {
-            chamber
+        let mode_prefix = if self.run.rules.mode != GameMode::Endless {
+            format!("{} · ", self.run.rules.mode.short_label())
         } else {
-            format!("{chamber} · {room}")
+            String::new()
+        };
+        self.run.banner_sub = if room.is_empty() {
+            format!("{mode_prefix}{chamber}")
+        } else {
+            format!("{mode_prefix}{chamber} · {room}")
         };
         self.run.banner_timer = BANNER_SECS;
     }
@@ -263,7 +675,11 @@ impl Session {
     fn apply_plan(&mut self, plan: ClearingPlan, catalog: &Catalog) {
         let mut game = Game::from_shape(&plan.room);
         game.tunables = self.game.tunables;
-        game.player.petals = self.game.player.petals.max(1);
+        game.tunables.combo_decay_secs = self.run.rules.combo_decay_secs;
+        game.tunables.ricochet_only = self.run.rules.ricochet_only;
+        game.tunables.force_conductive = self.run.rules.all_conductive;
+        game.player.max_petals = self.run.rules.max_petals;
+        game.player.petals = self.game.player.petals.clamp(1, game.player.max_petals);
         game.score = self.game.score;
         game.combo = self.game.combo;
         game.best_combo = self.game.best_combo;
@@ -271,6 +687,8 @@ impl Session {
         game.last_score_gain = self.game.last_score_gain;
         game.last_score_age = self.game.last_score_age;
         game.set_clip_size(self.game.shells.len());
+        game.primed = self.game.primed.min(game.shells.len().saturating_sub(1));
+        game.opener = self.game.opener.min(game.shells.len().saturating_sub(1));
         for (slot, kit) in self.game.kits.iter().enumerate() {
             game.load_shell(slot, catalog, &kit.id);
         }
@@ -278,11 +696,28 @@ impl Session {
             game.add_mod(catalog, &kit.id);
         }
         worldgen::populate(&mut game, catalog, &plan);
+        if let Some(warden_id) = &plan.warden {
+            let pool_len = catalog
+                .content
+                .regions
+                .get(plan.region)
+                .map_or(0, |r| r.pools.wardens.len());
+            if pool_len > 0 && self.run.seen_wardens.len() >= pool_len {
+                self.run.seen_wardens.clear();
+            }
+            if !self.run.seen_wardens.contains(warden_id) {
+                self.run.seen_wardens.push(warden_id.clone());
+            }
+            self.run.last_warden = Some(warden_id.clone());
+        }
         self.game = game;
         self.region = plan.region;
         self.water = ponds(&plan.room);
         self.inlays = plan.room.inlays.clone();
+        self.hub = false;
+        self.hub_boulders.clear();
         self.practice = false;
+        self.live_run = true;
         self.refill = Default::default();
         self.run.depth = plan.depth;
         self.run.best_depth = self.run.best_depth.max(plan.depth);
@@ -293,23 +728,36 @@ impl Session {
     }
 
     /// Takes an archway's reward on the way to `next_depth`, growing the clip if that depth
-    /// earns a shell. A new shell reward fills the new slot; with no new slot it replaces the
-    /// oldest, which is gone for good.
-    fn equip_reward(&mut self, id: &str, next_depth: u32, catalog: &Catalog) {
+    /// earns a shell. Frame Mod doors install the mod; shell doors fill a new slot or replace
+    /// the currently primed slot (selected via `RB`/`LB`) unless `locked_loadout` is active.
+    fn equip_reward(&mut self, id: &str, is_mod: bool, next_depth: u32, catalog: &Catalog) {
+        if is_mod {
+            if !self.run.rules.pure_kinetic && !self.game.mods.iter().any(|m| m.id.as_ref() == id) {
+                self.game.add_mod(catalog, id);
+                self.run.equipped.insert(id.to_owned());
+            }
+            return;
+        }
         let held = self.game.shells.len();
-        self.set_clip_size(progression::clip_size(next_depth), catalog);
+        self.set_clip_size(self.run.rules.clip_size(next_depth), catalog);
         let clip = self.game.shells.len();
+        if self.run.rules.pure_kinetic {
+            return;
+        }
         if clip > held {
             self.game.load_shell(held, catalog, id);
             return;
         }
-        let slot = self.run.next_replace_slot % clip;
+        if self.run.rules.locked_loadout {
+            return;
+        }
+        let slot = self.game.primed % clip;
         self.run.next_replace_slot = (slot + 1) % clip;
         self.game.load_shell(slot, catalog, id);
     }
 
     fn save_run(&self) {
-        if !self.run.save_enabled || self.run.is_warden {
+        if self.throwaway || !self.run.save_enabled || self.run.is_warden {
             return;
         }
         persistence::save(&self.snapshot());
@@ -337,6 +785,8 @@ impl Session {
             equipped: self.run.equipped.iter().cloned().collect(),
             risky: self.run.risky,
             next_replace: self.run.next_replace_slot,
+            seen_wardens: self.run.seen_wardens.clone(),
+            last_warden: self.run.last_warden.clone(),
         }
     }
 
@@ -358,8 +808,15 @@ impl Session {
             inlays: Vec::new(),
             layout: 0,
             run: RunState::default(),
+            hub: false,
+            hub_boulders: Vec::new(),
+            gate: None,
+            toys: Default::default(),
+            stands: Default::default(),
             practice: false,
+            live_run: false,
             refill: Default::default(),
+            throwaway: false,
         }
     }
 
@@ -388,6 +845,9 @@ impl Session {
         self.water = ponds(shape);
         self.inlays = shape.inlays.clone();
         self.fill(shape, catalog);
+        self.hub = false;
+        self.hub_boulders.clear();
+        self.live_run = false;
         self.run.archways.clear();
         self.run.is_warden = false;
         self.layout += 1;
@@ -396,6 +856,9 @@ impl Session {
     /// Removes everything from the clearing.
     pub fn clear(&mut self) {
         self.game.world.clear();
+        self.hub = false;
+        self.hub_boulders.clear();
+        self.live_run = false;
         self.refill = Default::default();
         self.run.archways.clear();
         self.run.is_warden = false;
@@ -403,53 +866,35 @@ impl Session {
     }
 
     pub fn reset_run(&mut self, catalog: &Catalog) {
-        let Some(shape) = catalog
-            .content
-            .shapes
-            .iter()
-            .find(|s| s.id == DEFAULT_SHAPE)
-        else {
-            return;
-        };
-        let mut game = Game::from_shape(shape);
-        game.tunables = self.game.tunables;
-        game.best_combo = self.run.best_combo;
-        for slot in 0..game.shells.len() {
-            game.load_shell(slot, catalog, STARTING_SHELL);
-        }
-        self.game = game;
-        self.run.seed = random_seed();
-        self.run.streak = 0;
-        self.run.next_replace_slot = 0;
-        self.run.equipped.clear();
-        self.run.lost_fade = 0.0;
-        self.run.phase = RunPhase::Playing;
-        self.run.transition = TransitionPhase::None;
-        self.open_first_clearing(catalog);
-        self.show_chamber_banner(catalog);
-        self.save_run();
+        let mode = self.run.rules.mode;
+        self.start_mode_run(mode, catalog);
     }
 
     fn transition_via(&mut self, index: usize, catalog: &Catalog) {
         let Some(arch) = self.run.archways.get(index).cloned() else {
             return;
         };
-        self.equip_reward(&arch.shell, arch.next_depth, catalog);
+        self.equip_reward(&arch.shell, arch.is_mod, arch.next_depth, catalog);
         self.run.streak += 1;
         self.run.best_streak = self.run.best_streak.max(self.run.streak);
         let loadout = self.loadout();
-        let plan = worldgen::generate(
+        let rules = self.run.rules;
+        let plan = worldgen::generate_with_rules(
             catalog,
             self.run.seed,
             arch.next_region,
             arch.next_depth,
             arch.risky,
             &loadout,
+            None,
+            &rules,
         );
         self.run.risky = arch.risky;
         self.apply_plan(plan, catalog);
         self.show_chamber_banner(catalog);
-        self.save_run();
+        if rules.saves_progress {
+            self.save_run();
+        }
     }
 
     fn check_archways(&mut self) {
@@ -473,6 +918,30 @@ impl Session {
         }
     }
 
+    /// Nothing in the courtyard or its hall can hurt for good, and the hall keeps itself
+    /// stocked.
+    fn tend_hub(&mut self, dt: f32, catalog: &Catalog, events: &mut Vec<Event>) {
+        events.retain(|e| !matches!(e, Event::RunLost | Event::PetalLost { .. }));
+        self.game.player.petals = self.game.player.max_petals;
+        self.toys.step(&mut self.game, catalog, dt);
+        if self.run.selected_seals.has(ChallengeSeal::PureKinetic) {
+            return;
+        }
+        let Some((slot, id)) = self.stands.step(&mut self.game, catalog) else {
+            return;
+        };
+        let name = catalog
+            .content
+            .shells
+            .iter()
+            .find(|s| s.id == id)
+            .map(|s| s.name.to_uppercase());
+        self.run.banner_title = name.unwrap_or_default();
+        self.run.banner_sub = "LOADED".into();
+        self.run.banner_timer = BANNER_SECS * 0.6;
+        events.push(Event::ShellSelected { slot });
+    }
+
     fn refill(&mut self, dt: f32, cleared: bool, catalog: &Catalog) {
         // Keep practice clearing refilling only if there are no active exit archways.
         if self.practice
@@ -487,6 +956,55 @@ impl Session {
 /// A new seed on every call, from the randomness the standard library keys its hashers with.
 pub fn random_seed() -> u64 {
     RandomState::new().hash_one(0u8)
+}
+
+/// Puts out the Practice Hall: targets, one of the things that hit back, and a stand for every
+/// shell.
+fn furnish_hall(game: &mut Game, catalog: &Catalog) -> (practice::Toys, practice::Stands) {
+    for (at, sway) in [
+        (Vec2::new(-41.0, 5.0), Vec2::ZERO),
+        (Vec2::new(-50.0, -1.0), Vec2::ZERO),
+        (Vec2::new(-50.0, 11.0), Vec2::ZERO),
+        (Vec2::new(-44.0, 12.5), Vec2::ZERO),
+        (Vec2::new(-33.0, 11.0), Vec2::new(0.0, 3.2)),
+        (Vec2::new(-43.0, -3.0), Vec2::new(3.5, 0.0)),
+    ] {
+        game.add_target(at, sway);
+    }
+    let toys = practice::Toys::place(
+        game,
+        catalog,
+        &[
+            ("stone_boulder", Vec2::new(-32.0, -2.0), Vec2::Y),
+            ("amber_crystal", Vec2::new(-55.0, -2.0), Vec2::Y),
+            ("amber_crystal", Vec2::new(-55.0, 11.0), Vec2::Y),
+            ("prism_mirror", Vec2::new(-55.0, 4.5), Vec2::X),
+            ("thermal_vent", Vec2::new(-30.5, 14.0), Vec2::NEG_X),
+        ],
+    );
+    // The starting shell first, then the rest as the catalog has them.
+    let mut shells: Vec<&str> = catalog
+        .content
+        .shells
+        .iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    shells.sort_by_key(|&id| id != STARTING_SHELL);
+    let spots = [
+        Vec2::new(-52.0, -7.0),
+        Vec2::new(-46.0, -7.0),
+        Vec2::new(-40.0, -7.0),
+        Vec2::new(-34.0, -7.0),
+        Vec2::new(-49.0, 15.0),
+        Vec2::new(-43.0, 15.0),
+        Vec2::new(-37.0, 15.0),
+    ];
+    let stands = shells
+        .into_iter()
+        .zip(spots)
+        .map(|(id, at)| (id.to_owned(), at))
+        .collect();
+    (toys, practice::Stands::new(stands))
 }
 
 fn ponds(shape: &ShapeDefinition) -> Vec<(Vec2, f32)> {
@@ -508,6 +1026,7 @@ impl Intent {
         self.0.fire = false;
         self.0.recall_released = false;
         self.0.dash = false;
+        self.0.cycle = 0;
         out
     }
 }
@@ -539,16 +1058,28 @@ fn step(
     if session.run.banner_timer > 0.0 {
         session.run.banner_timer = (session.run.banner_timer - dt).max(0.0);
     }
+    if session.run.drop_in > 0.0 {
+        session.run.drop_in = (session.run.drop_in - dt).max(0.0);
+    }
 
     match session.run.phase {
         RunPhase::Title { clock } => {
-            // Live animated title vista: skater gracefully carves a warm-up figure-8 loop
-            // with orbiting shells and billowing scarf while the courtyard breathes around them.
+            // Live animated title vista: skater gracefully carves a centered figure-8 loop
+            // inside the open courtyard without drifting into any wall.
             let next_c = clock + dt;
             session.run.phase = RunPhase::Title { clock: next_c };
-            let move_dir = Vec2::new((next_c * 0.85).cos() * 0.62, (next_c * 1.7).sin() * 0.34);
-            let aim = Some(move_dir.normalize_or(Vec2::NEG_Y));
+            let target = Vec2::new(
+                (next_c * 0.65).sin() * 6.2,
+                0.8 + (next_c * 1.3).sin() * 2.4,
+            );
             let game = &mut session.game;
+            let to_target = target - game.player.pos;
+            let move_dir = (to_target * 0.9).clamp_length_max(0.75);
+            let aim = if to_target.length_squared() > 0.04 {
+                Some(to_target.normalize())
+            } else {
+                Some(Vec2::NEG_Y)
+            };
             game.player.step(dt, move_dir, &game.arena);
             if let Some(a) = aim {
                 game.player.aim = a;
@@ -558,6 +1089,9 @@ fn step(
             return;
         }
         RunPhase::Launching { timer } => {
+            if timer == 0.0 {
+                session.run.drop_in = DROP_IN_SECS;
+            }
             let next_t = timer + dt;
             let launch = Input {
                 move_dir: Vec2::NEG_Y,
@@ -584,12 +1118,19 @@ fn step(
             intent.take();
             return;
         }
+        RunPhase::Victory { timer } => {
+            let next_t = timer + dt;
+            session.run.phase = RunPhase::Victory { timer: next_t };
+            intent.take();
+            return;
+        }
         RunPhase::Playing => {}
     }
 
     // Hades-style seamless exit sweep -> chamber swap -> entrance glide.
     match session.run.transition {
         TransitionPhase::Exiting { arch_index, timer } => {
+            session.game.combo_frozen = true;
             let next_t = timer + dt;
             // Glide softly north into the archway as the wipe closes.
             let glide = Input {
@@ -602,6 +1143,7 @@ fn step(
             if next_t >= EXIT_TRANSITION_SECS {
                 session.transition_via(arch_index, &content.0);
                 session.run.transition = TransitionPhase::Entering { timer: 0.0 };
+                session.run.drop_in = DROP_IN_SECS;
             } else {
                 session.run.transition = TransitionPhase::Exiting {
                     arch_index,
@@ -611,10 +1153,12 @@ fn step(
             return;
         }
         TransitionPhase::Entering { timer } => {
+            session.game.combo_frozen = true;
             let next_t = timer + dt;
             // Skate briskly forward through the south entrance archway as the curtain opens.
             if next_t >= ENTER_TRANSITION_SECS {
                 session.run.transition = TransitionPhase::None;
+                session.game.combo_frozen = false;
             } else {
                 session.run.transition = TransitionPhase::Entering { timer: next_t };
             }
@@ -627,9 +1171,44 @@ fn step(
             intent.take();
             return;
         }
-        TransitionPhase::None => {}
+        TransitionPhase::GateIn { timer } => {
+            let next_t = timer + dt;
+            intent.take();
+            // The courtyard carries on; only the skater is taken out of the player's hands.
+            let before = session.game.player.pos;
+            session.game.step(&Input::default(), dt, &mut events);
+            events.retain(|e| !matches!(e, Event::RunLost));
+            out.write_batch(events.drain(..).map(SimEvent));
+            if let Some(gate) = session.gate.clone() {
+                let t = (next_t / GATE_SLIDE_SECS).clamp(0.0, 1.0);
+                let ease = t * t * (3.0 - 2.0 * t);
+                let player = &mut session.game.player;
+                player.prev_pos = before;
+                player.pos = gate.from.lerp(gate.mouth, ease);
+                player.vel = Vec2::ZERO;
+                player.aim = gate.inward;
+            }
+            if next_t >= GATE_IN_SECS {
+                session.pass_gate(&content.0);
+            } else {
+                session.run.transition = TransitionPhase::GateIn { timer: next_t };
+            }
+            return;
+        }
+        TransitionPhase::GateOut { timer } => {
+            let next_t = timer + dt;
+            session.run.transition = if next_t >= GATE_OUT_SECS {
+                TransitionPhase::None
+            } else {
+                TransitionPhase::GateOut { timer: next_t }
+            };
+        }
+        TransitionPhase::None => {
+            session.game.combo_frozen = false;
+        }
     }
 
+    let is_demo = demo.is_some();
     let input = match demo {
         Some(mut demo) => {
             demo.0 += 1;
@@ -638,32 +1217,56 @@ fn step(
         None => intent.take(),
     };
     session.game.step(&input, dt, &mut events);
-    session.run.best_score = session.run.best_score.max(session.game.score);
-    session.run.best_combo = session.run.best_combo.max(session.game.best_combo);
+    if session.hub {
+        session.tend_hub(dt, &content.0, &mut events);
+    }
+    if session.live_run && !session.hub {
+        session.run.run_time += dt;
+        let hits = events
+            .iter()
+            .filter(|e| matches!(e, Event::PlayerHit { .. }))
+            .count() as u32;
+        session.run.damage_taken += hits;
+        session.run.best_score = session.run.best_score.max(session.game.score);
+        session.run.best_combo = session.run.best_combo.max(session.game.best_combo);
+    }
     if events.contains(&Event::RunLost) {
         session.run.lost_fade = dt.max(0.01);
         session.run.phase = RunPhase::Dying { timer: 0.0 };
+        if !is_demo {
+            session.queue_run_record(false);
+        }
     }
     let cleared = events.contains(&Event::RoomCleared);
-    if cleared {
-        session.run.banner_title = "CHAMBER CLEARED".into();
-        session.run.banner_sub = if session.run.archways.is_empty() {
-            "+SPEED".into()
+    if cleared && !session.hub {
+        if session.live_run && session.run.rules.is_finale_depth(session.run.depth) {
+            session.run.phase = RunPhase::Victory { timer: 0.0 };
+            session.run.banner_title = "ASCENT COMPLETE".into();
+            session.run.banner_sub = session.run.rules.mode.label().into();
+            session.run.banner_timer = BANNER_SECS;
+            if !is_demo {
+                session.queue_run_record(true);
+            }
         } else {
-            "GATES OPEN · +SPEED".into()
-        };
-        session.run.banner_timer = BANNER_SECS;
+            session.run.banner_title = "CHAMBER CLEARED".into();
+            session.run.banner_sub = if session.run.archways.is_empty() {
+                "+SPEED".into()
+            } else {
+                "GATES OPEN · +SPEED".into()
+            };
+            session.run.banner_timer = BANNER_SECS;
+        }
     }
-    session.refill(dt, cleared, &content.0);
-    session.check_archways();
+    if !session.hub {
+        session.refill(dt, cleared, &content.0);
+        session.check_archways();
+    }
     out.write_batch(events.drain(..).map(SimEvent));
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
-
-    use sim::tuning::shell as shell_tune;
 
     use super::*;
 
@@ -688,10 +1291,10 @@ mod tests {
     }
 
     #[test]
-    fn a_run_grows_from_one_shell_to_seven_and_starts_over_at_one() {
+    fn a_run_grows_from_two_shells_to_four_and_starts_over_at_two() {
         let catalog = catalog();
         let mut session = fresh(&catalog);
-        assert_eq!(session.game.shells.len(), 1);
+        assert_eq!(session.game.shells.len(), progression::ENDLESS_START_CLIP);
 
         for depth in 1..=14 {
             session.transition_via(0, &catalog);
@@ -702,22 +1305,39 @@ mod tests {
                 "depth {depth}"
             );
         }
-        assert_eq!(session.game.shells.len(), shell_tune::MAX_CLIP);
+        assert_eq!(session.game.shells.len(), progression::ENDLESS_MAX_CLIP);
 
         session.reset_run(&catalog);
         assert_eq!(session.run.depth, 0);
-        assert_eq!(session.game.shells.len(), 1);
+        assert_eq!(session.game.shells.len(), progression::ENDLESS_START_CLIP);
     }
 
     #[test]
-    fn a_shell_reward_fills_a_new_slot_and_otherwise_replaces_the_oldest() {
+    fn a_shell_reward_replaces_the_primed_slot_when_clip_is_full() {
         let catalog = catalog();
         let mut session = fresh(&catalog);
-        session.equip_reward("heavy_slug", 1, &catalog);
-        assert_eq!(clip(&session), ["heavy_slug"]);
+        session.game.primed = 1;
+        session.equip_reward("heavy_slug", false, 1, &catalog);
+        assert_eq!(clip(&session), [STARTING_SHELL, "heavy_slug"]);
 
-        session.equip_reward("prism_shell", 2, &catalog);
-        assert_eq!(clip(&session), ["heavy_slug", "prism_shell"]);
+        session.game.primed = 0;
+        session.equip_reward("prism_shell", false, 2, &catalog);
+        assert_eq!(clip(&session), ["prism_shell", "heavy_slug"]);
+    }
+
+    #[test]
+    fn a_shell_reward_fills_the_new_slot_when_clip_grows() {
+        let catalog = catalog();
+        let mut session = fresh(&catalog);
+        session.equip_reward("heavy_slug", false, 0, &catalog);
+        session.game.primed = 1;
+        session.equip_reward("prism_shell", false, 0, &catalog);
+        // Depth 6 unlocks slot 3, so the reward fills slot 2 without overwriting 0 or 1.
+        session.equip_reward("vortex_shell", false, 6, &catalog);
+        assert_eq!(
+            clip(&session),
+            ["heavy_slug", "prism_shell", "vortex_shell"]
+        );
     }
 
     fn offered(session: &Session) -> Vec<String> {
@@ -738,7 +1358,7 @@ mod tests {
         }
         let shown = session.run.archways[0].shell.clone();
         assert_ne!(shown, STARTING_SHELL);
-        // The clip grows on this very step, so the new slot is the one to fill.
+        // On depth 5 -> 6 the clip grows, so the reward fills the new last slot.
         session.transition_via(0, &catalog);
         assert_eq!(clip(&session).last(), Some(&shown));
     }
@@ -746,14 +1366,12 @@ mod tests {
     #[test]
     fn doors_lead_with_shells_the_run_has_not_equipped() {
         let catalog = catalog();
-        let shells = catalog.content.shells.len();
         let mut session = fresh(&catalog);
-        // The chambers before the first Warden.
         for _ in 0..4 {
             let doors = offered(&session);
             let unique: BTreeSet<&String> = doors.iter().collect();
             assert_eq!(unique.len(), doors.len(), "{doors:?}");
-            let fresh_shells = shells - session.run.equipped.len();
+            let fresh_shells = catalog.content.shells.len() - session.run.equipped.len();
             let new = doors
                 .iter()
                 .filter(|id| !session.run.equipped.contains(*id))
@@ -802,6 +1420,8 @@ mod tests {
             equipped: tried.map(String::from).to_vec(),
             risky: false,
             next_replace: 0,
+            seen_wardens: Vec::new(),
+            last_warden: None,
         };
         let session = Session::resume(save, &catalog).expect("resumes");
         // Vortex is the one shell this run has never had.
@@ -857,5 +1477,181 @@ mod tests {
         assert!(resumed.run.risky);
         assert_eq!(bodies(&resumed), bodies(&session));
         assert_eq!(offered(&resumed), offered(&session));
+    }
+
+    #[test]
+    fn hub_loads_courtyard_with_practice_post_and_exits_cleanly_to_run_or_save() {
+        let catalog = catalog();
+        let mut session = Session::new_hub(&catalog).expect("hub loads");
+        session.run.save_enabled = false;
+        assert!(session.in_hub());
+        assert_eq!(session.game.world.bodies().filter(|b| b.foe).count(), 0);
+        assert_eq!(session.game.player.aim, Vec2::NEG_Y);
+        // The Practice Post and the hall's six dummies.
+        let dummies = session
+            .game
+            .world
+            .bodies()
+            .filter(|b| &*b.kind == "practice_dummy")
+            .count();
+        assert_eq!(dummies, 7);
+        assert_eq!(session.shell_stands().len(), catalog.content.shells.len());
+        assert_eq!(session.shell_stands()[0].0, STARTING_SHELL);
+
+        // Starting a new run leaves the hub cleanly.
+        session.start_mode_run(GameMode::Endless, &catalog);
+        assert!(!session.in_hub());
+        assert_eq!(session.run.depth, 0);
+
+        // Advance once, snapshot, return to hub, then resume via Resume Gate path.
+        session.transition_via(0, &catalog);
+        let save = session.snapshot();
+        session.enter_hub(&catalog);
+        assert!(session.in_hub());
+        assert!(session.resume_saved_run(save, &catalog));
+        assert!(!session.in_hub());
+        assert_eq!(session.run.depth, 1);
+    }
+
+    #[test]
+    fn the_practice_hall_is_walked_into_only_once_it_is_open() {
+        let catalog = catalog();
+        let mut session = Session::new_hub(&catalog).expect("hub loads");
+        let walk_west = |session: &mut Session| {
+            session.game.player.pos = Vec2::new(-20.0, 6.5);
+            session.game.player.vel = Vec2::ZERO;
+            let input = Input {
+                move_dir: Vec2::NEG_X,
+                ..Input::default()
+            };
+            for _ in 0..240 {
+                session.game.step(&input, 1.0 / 120.0, &mut Vec::new());
+            }
+            session.game.player.pos.x
+        };
+        let shut = walk_west(&mut session);
+        assert!(shut > PRACTICE_HALL_X, "the grate holds: {shut}");
+
+        session.set_practice_open(true);
+        let open = walk_west(&mut session);
+        assert!(open < PRACTICE_HALL_X - 4.0, "through the door: {open}");
+        assert_eq!(session.run.transition, TransitionPhase::None);
+        assert!(session.in_hub());
+
+        // Shutting it again never leaves the skater locked in.
+        session.set_practice_open(false);
+        assert!(session.game.player.pos.x > PRACTICE_HALL_X);
+    }
+
+    #[test]
+    fn a_courtyard_door_is_walked_through_before_it_leads_anywhere() {
+        let catalog = catalog();
+        let mut session = Session::new_hub(&catalog).expect("hub loads");
+        session.run.save_enabled = false;
+        let entry = GateEntry {
+            destination: Destination::Run(GameMode::Blitz),
+            from: Vec2::new(0.6, -13.0),
+            mouth: Vec2::new(0.0, -14.2),
+            inward: Vec2::NEG_Y,
+        };
+        session.enter_gate(entry.clone());
+        session.enter_gate(entry);
+        assert!(session.in_hub());
+        assert_eq!(
+            session.run.transition,
+            TransitionPhase::GateIn { timer: 0.0 }
+        );
+
+        session.pass_gate(&catalog);
+        assert!(!session.in_hub());
+        assert_eq!(session.run.rules.mode, GameMode::Blitz);
+        assert_eq!(
+            session.run.transition,
+            TransitionPhase::GateOut { timer: 0.0 }
+        );
+        assert!(session.gate.is_none());
+    }
+
+    #[test]
+    fn a_demo_that_walks_through_a_door_is_still_not_ranked() {
+        let catalog = catalog();
+        let mut session = Session::new_hub(&catalog).expect("hub loads");
+        session.throwaway = true;
+        session.start_mode_run(GameMode::Endless, &catalog);
+        session.queue_run_record(false);
+        assert!(session.run.pending_record.is_none());
+
+        let save = session.snapshot();
+        assert!(session.resume_saved_run(save, &catalog));
+        assert!(session.throwaway);
+    }
+
+    #[test]
+    fn modes_and_seals_apply_clip_petals_mods_and_daily_seed() {
+        let catalog = catalog();
+        let mut session = fresh(&catalog);
+
+        session.run.selected_seals = SealSet::single(sim::modes::ChallengeSeal::GlassPetal);
+        session.start_mode_run(GameMode::Ascent, &catalog);
+        assert_eq!(session.game.shells.len(), 3);
+        assert_eq!(session.game.player.max_petals, 1);
+        assert_eq!(session.game.player.petals, 1);
+        assert!(!session.run.save_enabled);
+
+        session.equip_reward("wide_catch", true, 6, &catalog);
+        assert!(
+            session
+                .game
+                .mods
+                .iter()
+                .any(|m| m.id.as_ref() == "wide_catch")
+        );
+
+        session.run.selected_seals = SealSet::NONE;
+        session.start_mode_run(GameMode::Daily, &catalog);
+        let first_seed = session.run.seed;
+        session.start_mode_run(GameMode::Daily, &catalog);
+        assert_eq!(session.run.seed, first_seed);
+    }
+
+    #[test]
+    fn hub_seals_apply_and_revert_live_in_courtyard() {
+        let catalog = catalog();
+        let mut session = Session::new_hub(&catalog).expect("hub loads");
+        session.run.save_enabled = false;
+        let base_entities = session.game.world.entities.len();
+        assert_eq!(session.game.shells.len(), 2);
+        assert_eq!(session.game.player.max_petals, 3);
+
+        // Turn on OneShell, GlassPetal, RicochetOnly, Conductive, and BowlingAlley.
+        let mut seals = SealSet::NONE;
+        for seal in [
+            ChallengeSeal::OneShell,
+            ChallengeSeal::GlassPetal,
+            ChallengeSeal::RicochetOnly,
+            ChallengeSeal::Conductive,
+            ChallengeSeal::BowlingAlley,
+        ] {
+            seals.toggle(seal);
+        }
+        session.run.selected_seals = seals;
+        session.sync_hub_seals(&catalog);
+
+        assert_eq!(session.game.shells.len(), 1);
+        assert_eq!(session.game.player.max_petals, 1);
+        assert_eq!(session.game.player.petals, 1);
+        assert!(session.game.tunables.ricochet_only);
+        assert!(session.game.tunables.force_conductive);
+        assert_eq!(session.game.world.entities.len(), base_entities + 2);
+
+        // Clear seals -> courtyard reverts cleanly without losing the Practice Post.
+        session.run.selected_seals = SealSet::NONE;
+        session.sync_hub_seals(&catalog);
+        assert_eq!(session.game.shells.len(), 2);
+        assert_eq!(session.game.player.max_petals, 3);
+        assert_eq!(session.game.player.petals, 3);
+        assert!(!session.game.tunables.ricochet_only);
+        assert!(!session.game.tunables.force_conductive);
+        assert_eq!(session.game.world.entities.len(), base_entities);
     }
 }
