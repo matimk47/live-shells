@@ -187,13 +187,14 @@ impl Hooks for Tether {
     }
 }
 
-/// Throws two shards off its first bounce, making three with itself.
+/// Throws two shards off everything it bounces off or hits in flight.
 #[derive(Debug)]
 pub struct Prism {
     spread: f32,
     speed: f32,
     secs: f32,
-    split: bool,
+    /// The shell's age at its last split, so a blow reported twice splits once.
+    split_at: f32,
 }
 
 impl Prism {
@@ -202,21 +203,17 @@ impl Prism {
             spread: params.within("spread_deg", 1.0, 90.0).to_radians(),
             speed: params.positive("shard_speed"),
             secs: params.positive("shard_secs"),
-            split: false,
+            split_at: -1.0,
         })
     }
-}
 
-impl Hooks for Prism {
-    fn on_fire(&mut self, _cast: &mut Cast) {
-        self.split = false;
-    }
-
-    fn on_bounce(&mut self, cast: &mut Cast) {
-        if self.split {
+    fn split(&mut self, cast: &mut Cast) {
+        // A recall cuts through bodies; nothing is bounced off on the way back.
+        let returning = matches!(cast.shell.state, ShellState::Recalling | ShellState::Caught);
+        if returning || self.split_at == cast.shell.age {
             return;
         }
-        self.split = true;
+        self.split_at = cast.shell.age;
         let heading = cast.shell.vel.normalize_or_zero();
         for turn in [-self.spread, self.spread] {
             cast.world.shards.push(Shard::new(
@@ -227,6 +224,20 @@ impl Hooks for Prism {
                 cast.shell.stats.tags,
             ));
         }
+    }
+}
+
+impl Hooks for Prism {
+    fn on_fire(&mut self, _cast: &mut Cast) {
+        self.split_at = -1.0;
+    }
+
+    fn on_bounce(&mut self, cast: &mut Cast) {
+        self.split(cast);
+    }
+
+    fn on_hit(&mut self, cast: &mut Cast, _uid: u32) {
+        self.split(cast);
     }
 
     fn demo_behavior(&self, stage: &mut Stage) -> Input {
@@ -240,11 +251,13 @@ impl Hooks for Prism {
     }
 }
 
-/// Gathers loose things while it rests.
+/// Gathers loose things, more and more as it slows.
 #[derive(Debug)]
 pub struct Vortex {
     radius: f32,
     accel: f32,
+    /// How fast it left on this flight.
+    launch_speed: f32,
 }
 
 impl Vortex {
@@ -252,32 +265,55 @@ impl Vortex {
         Box::new(Self {
             radius: params.positive("pull_radius"),
             accel: params.positive("pull_accel"),
+            launch_speed: 0.0,
         })
     }
 }
 
 impl Hooks for Vortex {
+    fn on_fire(&mut self, cast: &mut Cast) {
+        self.launch_speed = cast.shell.vel.length();
+    }
+
     fn on_tick(&mut self, cast: &mut Cast, dt: f32) {
-        if cast.shell.state != ShellState::Sitting {
+        let strength = self.field_strength(cast.shell);
+        if strength <= 0.0 {
             return;
         }
         let center = cast.shell.pos;
+        let reach = self.radius * strength;
         let near: Vec<u32> = cast
             .world
             .bodies()
-            .filter(|b| b.solid() && b.pos.distance(center) <= self.radius)
+            .filter(|b| b.solid() && b.pos.distance(center) <= reach)
             .map(|b| b.uid)
             .collect();
         for uid in near {
-            cast.world.pull_toward(uid, center, self.accel * dt);
+            cast.world
+                .pull_toward(uid, center, self.accel * strength * dt);
+        }
+    }
+
+    /// The share of its launch speed the shell has lost; all of it once at rest.
+    fn field_strength(&self, shell: &Shell) -> f32 {
+        if !matches!(
+            shell.state,
+            ShellState::Launched | ShellState::Flying | ShellState::Sitting
+        ) {
+            0.0
+        } else if self.launch_speed > 0.0 {
+            (1.0 - shell.vel.length() / self.launch_speed).clamp(0.0, 1.0)
+        } else {
+            1.0
         }
     }
 
     fn marks(&self, shell: &Shell, _peers: &[Peer], _skater: Vec2, out: &mut Vec<Mark>) {
-        if shell.state == ShellState::Sitting {
+        let strength = self.field_strength(shell);
+        if strength > 0.0 {
             out.push(Mark::Ring {
                 center: shell.pos,
-                radius: self.radius,
+                radius: self.radius * strength,
                 ink: Ink::Field,
             });
         }

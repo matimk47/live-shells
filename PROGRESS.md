@@ -142,8 +142,9 @@ Chosen during Phase 1, open to change:
 Chosen during Phase 2, open to change:
 
 - Bouncing off a mirror costs a shell none of its bounces.
-- A "bounce" for Prism, Arc and Superheated means a wall or mirror, not a body.
-- Prism's three shards are the shell itself and two splinters, so no ammo is ever split away.
+- A "bounce" for Arc and Superheated means a wall or mirror, not a body.
+- Prism throws two splinters off every wall, mirror and body hit in flight (none on recall).
+  The shell itself flies on, so no ammo is ever split away.
 - Heavy Slug does 1 damage with a mass of 6, so a crab survives the first hit and is sent
   flying. It gets through the crab's armour.
 - Superheated Bounce adds a whole point of damage, enough to matter against 2 health.

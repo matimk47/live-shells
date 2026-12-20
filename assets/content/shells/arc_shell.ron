@@ -9,5 +9,5 @@
     mass: 1.0,
     max_bounces: 4,
     color: Some("#FFE45C"),
-    params: {"turn_per_speed": 0.11},
+    params: {"turn_per_speed": 0.17},
 )

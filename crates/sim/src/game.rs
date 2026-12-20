@@ -552,6 +552,11 @@ impl Game {
         path
     }
 
+    /// How strongly the shell in `index` is pulling on its surroundings, 0 to 1.
+    pub fn field_strength(&self, index: usize) -> f32 {
+        self.kits[index].hooks.field_strength(&self.shells[index])
+    }
+
     /// Everything to be drawn on the floor this frame.
     pub fn marks(&self) -> Vec<Mark> {
         let mut marks = Vec::new();

@@ -1,10 +1,10 @@
-// Gentle, and gathers loose things while it rests.
+// Slow and gentle, and gathers loose things more and more as it loses speed.
 (
     id: "vortex_shell",
     name: "Vortex",
     behavior_id: "vortex",
     tags: [bouncy, magnetic],
-    speed_scale: 0.9,
+    speed_scale: 0.65,
     damage: 0.5,
     mass: 0.8,
     max_bounces: 3,

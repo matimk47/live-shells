@@ -2,6 +2,15 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Orb tweaks: Vortex, Arc, Prism (2026-12-20)
+
+- Vortex launches at 0.65 speed (was 0.9). Its reach, pull, ring and lens now grow with the share
+  of speed it has lost, instead of switching on when it comes to rest.
+- Arc curves harder: `turn_per_speed` 0.11 to 0.17.
+- Prism throws two shards off every wall, mirror and body hit, not only its first bounce, and has
+  3 bounces (was 4).
+- The full gate passes with 242 tests. Not checked by eye.
+
 ## The interface in the game's own stone (2026-12-20)
 
 - The owner found the door names took up "like half the screen" and asked for a UI "closer to

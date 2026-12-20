@@ -478,22 +478,46 @@ fn wires(game: &Game) -> usize {
 }
 
 #[test]
-fn a_prism_shell_splits_once() {
+fn a_prism_shell_throws_two_shards_off_every_bounce() {
     let c = catalog();
     let mut game = room();
     game.load_shell(0, &c, "prism_shell");
+    // Without drag one shot lives to use every bounce it has.
+    game.tunables.flight_drag = 0.0;
     fire(&mut game, 1.0, -0.2);
-    let mut most = 0;
-    let mut total = 0;
+    let mut bounces = 0;
+    let mut thrown = 0;
     let mut before = 0;
-    for _ in 0..300 {
-        step(&mut game, Input::default());
+    for _ in 0..600 {
+        let events = step(&mut game, Input::default());
+        bounces += events
+            .iter()
+            .filter(|e| matches!(e, Event::Bounced { .. }))
+            .count();
         let now = game.world.shards.len();
-        total += now.saturating_sub(before);
+        thrown += now.saturating_sub(before);
         before = now;
-        most = most.max(now);
     }
-    assert_eq!((most, total), (2, 2));
+    assert!(bounces > 1, "{bounces}");
+    assert_eq!(thrown, 2 * bounces);
+}
+
+#[test]
+fn a_prism_shell_splits_off_what_it_hits() {
+    let c = catalog();
+    let mut game = room();
+    game.load_shell(0, &c, "prism_shell");
+    place(&mut game, &c, "stone_boulder", 4.0, 8.0);
+    fire(&mut game, 1.0, 0.0);
+    for _ in 0..60 {
+        step(&mut game, Input::default());
+        if !game.world.shards.is_empty() {
+            assert_eq!(game.shells[0].bounces, 0, "split before any wall");
+            assert_eq!(game.world.shards.len(), 2);
+            return;
+        }
+    }
+    panic!("no split");
 }
 
 #[test]

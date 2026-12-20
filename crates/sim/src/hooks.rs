@@ -53,6 +53,11 @@ pub trait Hooks: Debug + Send + Sync {
 
     fn marks(&self, _shell: &Shell, _peers: &[Peer], _skater: Vec2, _out: &mut Vec<Mark>) {}
 
+    /// How strongly this shell is pulling on its surroundings, 0 to 1.
+    fn field_strength(&self, _shell: &Shell) -> f32 {
+        0.0
+    }
+
     /// Drives a pedestal's small stage so the item shows what it does. Called once a step;
     /// returns what the stand-in skater does.
     fn demo_behavior(&self, pedestal: &mut Stage) -> Input;

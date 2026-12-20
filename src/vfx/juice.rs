@@ -6,7 +6,6 @@ use bevy::prelude::*;
 use sim::game::Event;
 use sim::shell::ShellState;
 
-use crate::GameContent;
 use crate::session::{Session, SimEvent};
 use crate::shading::{Film, Floor, FxMat, FxMode, RINGS, WARPS, make_fx_mat};
 use crate::style::Style;
@@ -361,7 +360,6 @@ fn tick_warps(
     real: Res<Time<Real>>,
     paused: Res<Paused>,
     session: Res<Session>,
-    content: Res<GameContent>,
     cam: Single<(&Camera, &GlobalTransform, &mut Film), With<Camera3d>>,
     mut pool: ResMut<WarpPool>,
 ) {
@@ -381,27 +379,19 @@ fn tick_warps(
     let mut slots = [Vec4::ZERO; WARPS];
     let mut count = 0usize;
 
-    // Live gravitational lensing pull around any active sitting Vortex shell!
+    // A lens around each pulling shell, deepening as its pull does.
     for (i, shell) in session.game.shells.iter().enumerate() {
         if count >= WARPS {
             break;
         }
-        if shell.state != ShellState::Sitting {
-            continue;
-        }
-        let is_vortex = session
-            .game
-            .kits
-            .get(i)
-            .and_then(|k| content.0.shell_def(&k.id))
-            .is_some_and(|d| d.behavior_id == "vortex");
-        if is_vortex
+        let pull = session.game.field_strength(i);
+        if pull > 0.0
             && let Ok(vp) =
                 camera.world_to_viewport(xform, Vec3::new(shell.pos.x, 0.5, shell.pos.y))
         {
             let uv = vp / size.max(Vec2::ONE);
             if uv.x > -0.18 && uv.x < 1.18 && uv.y > -0.18 && uv.y < 1.18 {
-                slots[count] = Vec4::new(uv.x, uv.y, 0.18, -0.022);
+                slots[count] = Vec4::new(uv.x, uv.y, 0.18 * pull, -0.022 * pull);
                 count += 1;
             }
         }
