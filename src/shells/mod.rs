@@ -223,6 +223,8 @@ pub(crate) fn suspension(time: f32) -> f32 {
 }
 
 fn animate(
+    skater_time: Res<Time<crate::player::SkaterClock>>,
+    mirror: crate::ui::Mirror,
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
     session: Res<Session>,
@@ -241,7 +243,11 @@ fn animate(
     let ease = 1.0 - (-ORBIT_EASE * time.delta_secs()).exp();
     let night_boost = 1.0 + (1.0 - day_cycle.daylight) * 0.95;
     // The clip goes into a courtyard door with the skater.
-    let held = (1.0 - gate_sink(session.run.transition) * 1.6).max(0.0);
+    let held = if mirror.open(&session) {
+        0.
+    } else {
+        (1.0 - gate_sink(session.run.transition) * 1.6).max(0.0)
+    };
 
     let mut placed = vec![Vec2::ZERO; game.shells.len()];
     for (mut view, mut transform) in &mut views {
@@ -277,7 +283,7 @@ fn animate(
             }
         };
         let height = match shell.state {
-            ShellState::Idle if is_next => HOVER + suspension(elapsed),
+            ShellState::Idle if is_next => HOVER + suspension(skater_time.elapsed_secs()),
             ShellState::Sitting => HOVER + (elapsed * 3.0 + view.index as f32).sin() * 0.08,
             _ => HOVER,
         };
@@ -342,6 +348,7 @@ fn animate(
     for (shadow, mut transform) in &mut shadows {
         if let Some(position) = placed.get(shadow.index) {
             transform.translation = Vec3::new(position.x, 0.02, position.y);
+            transform.scale = Vec3::splat(held);
         }
     }
 }

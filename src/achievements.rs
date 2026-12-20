@@ -4,6 +4,7 @@
 use sim::modes::{ChallengeSeal, GameMode, SealSet};
 
 use crate::persistence::ProfileData;
+use crate::wardrobe::Piece;
 
 /// A number kept for each profile across sessions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +131,7 @@ impl Category {
     pub fn label(self) -> &'static str {
         match self {
             Self::Journey => "JOURNEY",
-            Self::Wardens => "WARDENS",
+            Self::Wardens => "BOSSES",
             Self::Shellcraft => "SHELLS",
             Self::Arena => "ARENA",
             Self::Mastery => "MASTERY",
@@ -142,6 +143,7 @@ impl Category {
 /// Something in the courtyard that an achievement unseals.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reward {
+    Apparel(Piece),
     PracticeHall,
     Gate(GameMode),
     Seal(ChallengeSeal),
@@ -150,9 +152,10 @@ pub enum Reward {
 impl Reward {
     pub fn label(self) -> String {
         match self {
+            Self::Apparel(piece) => format!("UNLOCKED · {}", piece.name().to_uppercase()),
             Self::PracticeHall => "PRACTICE HALL OPENED".into(),
-            Self::Gate(mode) => format!("{} GATE UNSEALED", mode.short_label()),
-            Self::Seal(seal) => format!("SEAL UNSEALED · {}", seal.label().to_uppercase()),
+            Self::Gate(mode) => format!("{} DOOR OPENED", mode.short_label()),
+            Self::Seal(seal) => format!("NEW CHALLENGE · {}", seal.label().to_uppercase()),
         }
     }
 }
@@ -261,7 +264,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         10,
     )
     .unseals(Reward::Gate(GameMode::Ascent))
-    .repairs("ascent_gate", "ASCENT GATE RECONSTRUCTED"),
+    .repairs("ascent_gate", "ASCENT DOOR REBUILT"),
     entry(
         Journey,
         "reach_15",
@@ -307,7 +310,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Journey,
         "risk_5",
         "Dare",
-        "Clear 5 Risk chambers",
+        "Clear 5 chambers behind a harder door",
         Stat::RiskChambers,
         5,
     )
@@ -316,7 +319,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Wardens,
         "first_warden",
         "Warden Breaker",
-        "Defeat a Warden",
+        "Defeat a boss",
         Stat::Wardens,
         1,
     )
@@ -326,7 +329,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Wardens,
         "wardens_10",
         "Warden's Bane",
-        "Defeat 10 Wardens",
+        "Defeat 10 bosses",
         Stat::Wardens,
         10,
     ),
@@ -334,7 +337,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Wardens,
         "wardens_30",
         "Sanctum Sovereign",
-        "Defeat 30 Wardens",
+        "Defeat 30 bosses",
         Stat::Wardens,
         30,
     ),
@@ -366,7 +369,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Wardens,
         "flawless_warden",
         "Not a Scratch",
-        "Defeat a Warden without being hit",
+        "Defeat a boss without being hit",
         Stat::FlawlessWardens,
         1,
     ),
@@ -374,7 +377,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Shellcraft,
         "first_perfect",
         "Gold Spark",
-        "Make a Perfect Catch",
+        "Perfect Catch: dash as a shell returns",
         Stat::Perfects,
         1,
     ),
@@ -408,7 +411,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Shellcraft,
         "skewer_2",
         "Two Birds",
-        "Drop 2 foes with one recall",
+        "Defeat 2 enemies with one recall",
         Stat::Skewer2,
         1,
     ),
@@ -416,7 +419,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Shellcraft,
         "grand_skewer",
         "Triple Skewer",
-        "Drop 3 foes with one recall",
+        "Defeat 3 enemies with one recall",
         Stat::Skewer3,
         1,
     ),
@@ -424,7 +427,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Shellcraft,
         "skewer_4",
         "Grand Skewer",
-        "Drop 4 foes with one recall",
+        "Defeat 4 enemies with one recall",
         Stat::Skewer4,
         1,
     ),
@@ -432,7 +435,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Shellcraft,
         "close_calls_5",
         "Slipstream",
-        "Dash past danger 5 times",
+        "Dash past a shot or laser 5 times",
         Stat::CloseCalls,
         5,
     ),
@@ -440,7 +443,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Shellcraft,
         "close_calls_50",
         "Untouchable",
-        "Dash past danger 50 times",
+        "Dash past a shot or laser 50 times",
         Stat::CloseCalls,
         50,
     ),
@@ -448,7 +451,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Shellcraft,
         "carry_5",
         "Sampler",
-        "Carry 5 different shells",
+        "Try 5 kinds of shell",
         Stat::ShellsCarried,
         5,
     )
@@ -457,7 +460,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Shellcraft,
         "carry_all",
         "Full Rack",
-        "Carry all 7 shells",
+        "Try all 7 kinds of shell",
         Stat::ShellsCarried,
         7,
     ),
@@ -465,7 +468,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Arena,
         "boulder_1",
         "Rolling Stone",
-        "Crush a foe with a boulder",
+        "Crush an enemy with a boulder",
         Stat::Boulders,
         1,
     ),
@@ -473,7 +476,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Arena,
         "boulder_10",
         "Quarryman",
-        "Crush 10 foes with boulders",
+        "Crush 10 enemies with boulders",
         Stat::Boulders,
         10,
     )
@@ -482,7 +485,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Arena,
         "punt_1",
         "Mind the Gap",
-        "Knock something into a chasm",
+        "Knock something into a pit",
         Stat::Punts,
         1,
     ),
@@ -490,7 +493,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Arena,
         "punt_15",
         "Cliffhanger",
-        "Knock 15 things into chasms",
+        "Knock 15 things into pits",
         Stat::Punts,
         15,
     ),
@@ -498,7 +501,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Arena,
         "chain_master",
         "Chain Reaction",
-        "Set off 2 blasts in a row",
+        "Make one blast set off another",
         Stat::Chains,
         1,
     ),
@@ -506,7 +509,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Arena,
         "chain_10",
         "Powder Trail",
-        "Set off 10 chain blasts",
+        "Set off 10 chain reactions",
         Stat::Chains,
         10,
     )
@@ -548,7 +551,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Mastery,
         "combo_10",
         "Momentum",
-        "Reach a x10 combo",
+        "Reach a ×10 combo",
         Stat::Combo,
         10,
     )
@@ -557,7 +560,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Mastery,
         "combo_25",
         "Flow State",
-        "Reach a x25 combo",
+        "Reach a ×25 combo",
         Stat::Combo,
         25,
     ),
@@ -565,7 +568,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Mastery,
         "combo_50",
         "Unbroken",
-        "Reach a x50 combo",
+        "Reach a ×50 combo",
         Stat::Combo,
         50,
     ),
@@ -614,7 +617,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Mastery,
         "kills_100",
         "Sweeper",
-        "Destroy 100 foes",
+        "Defeat 100 enemies",
         Stat::Kills,
         100,
     ),
@@ -622,7 +625,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Mastery,
         "kills_1000",
         "Legion's End",
-        "Destroy 1,000 foes",
+        "Defeat 1,000 enemies",
         Stat::Kills,
         1_000,
     ),
@@ -630,7 +633,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Challenges,
         "win_daily",
         "Sundial",
-        "Finish a Daily Courtyard",
+        "Finish a Daily run",
         Stat::Win(GameMode::Daily),
         1,
     ),
@@ -646,7 +649,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Challenges,
         "win_gauntlet",
         "Gauntlet Thrown",
-        "Finish the Warden Gauntlet",
+        "Finish the Boss Gauntlet",
         Stat::Win(GameMode::Gauntlet),
         1,
     ),
@@ -662,7 +665,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Challenges,
         "seal_pure_kinetic",
         "Back to Basics",
-        "Clear 5 chambers under Pure Kinetic",
+        "Clear 5 chambers with Basic Shells on",
         Stat::SealChambers(ChallengeSeal::PureKinetic),
         5,
     ),
@@ -670,7 +673,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Challenges,
         "seal_one_shell",
         "Single Round",
-        "Clear 5 chambers under One Shell",
+        "Clear 5 chambers with One Shell on",
         Stat::SealChambers(ChallengeSeal::OneShell),
         5,
     ),
@@ -678,7 +681,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Challenges,
         "seal_glass_petal",
         "Porcelain",
-        "Clear 5 chambers under Glass Petal",
+        "Clear 5 chambers with One Hit on",
         Stat::SealChambers(ChallengeSeal::GlassPetal),
         5,
     ),
@@ -686,7 +689,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Challenges,
         "seal_all_risk",
         "High Stakes",
-        "Clear 5 chambers under All Risk",
+        "Clear 5 chambers with Extra Enemies on",
         Stat::SealChambers(ChallengeSeal::AllRisk),
         5,
     ),
@@ -694,7 +697,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Challenges,
         "seal_ricochet_only",
         "Angles",
-        "Clear 5 chambers under Ricochet Only",
+        "Clear 5 chambers with Bank Shots on",
         Stat::SealChambers(ChallengeSeal::RicochetOnly),
         5,
     ),
@@ -702,7 +705,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Challenges,
         "seal_locked_loadout",
         "Loyalty",
-        "Clear 5 chambers under Locked Loadout",
+        "Clear 5 chambers with No Swapping on",
         Stat::SealChambers(ChallengeSeal::LockedLoadout),
         5,
     ),
@@ -710,7 +713,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Challenges,
         "seal_bowling_alley",
         "Strike",
-        "Clear 5 chambers under Bowling Alley",
+        "Clear 5 chambers with Bowling Alley on",
         Stat::SealChambers(ChallengeSeal::BowlingAlley),
         5,
     ),
@@ -718,7 +721,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Challenges,
         "seal_conductive",
         "Live Wire",
-        "Clear 5 chambers under Conductive",
+        "Clear 5 chambers with Shock Shells on",
         Stat::SealChambers(ChallengeSeal::Conductive),
         5,
     ),
@@ -726,10 +729,64 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         Challenges,
         "three_seals",
         "Triple Vow",
-        "Clear a chamber under 3 seals",
+        "Clear a chamber with 3 challenges on",
         Stat::SealStack,
         3,
     ),
+    entry(
+        Journey,
+        "branching_out",
+        "Branching Out",
+        "Clear 8 chambers in all",
+        Stat::Chambers,
+        8,
+    )
+    .unseals(Reward::Apparel(Piece::Antlers)),
+    entry(
+        Wardens,
+        "sun_regent",
+        "Sun Regent",
+        "Defeat 5 bosses",
+        Stat::Wardens,
+        5,
+    )
+    .unseals(Reward::Apparel(Piece::Crown)),
+    entry(
+        Mastery,
+        "light_as_air",
+        "Light as Air",
+        "Clear 8 chambers without a hit",
+        Stat::Unscathed,
+        8,
+    )
+    .unseals(Reward::Apparel(Piece::Wings)),
+    entry(
+        Shellcraft,
+        "cut_glass",
+        "Cut Glass",
+        "Make 15 Perfect Catches",
+        Stat::Perfects,
+        15,
+    )
+    .unseals(Reward::Apparel(Piece::Spines)),
+    entry(
+        Mastery,
+        "talon_strike",
+        "Talon Strike",
+        "Defeat 40 enemies",
+        Stat::Kills,
+        40,
+    )
+    .unseals(Reward::Apparel(Piece::Talons)),
+    entry(
+        Arena,
+        "flight_school",
+        "Flight School",
+        "Bounce shells 150 times",
+        Stat::Bounces,
+        150,
+    )
+    .unseals(Reward::Apparel(Piece::Fins)),
 ];
 
 /// Unlocks everything the profile's stats now meet, and returns what is new.
@@ -764,10 +821,15 @@ pub fn backfill(profile: &mut ProfileData) -> bool {
         }
     }
     grant(profile);
+    for i in 0..profile.outfit.0.len() {
+        if !has(profile, Reward::Apparel(profile.outfit.0[i])) {
+            profile.outfit.0[i] = Piece::Plain;
+        }
+    }
     *profile != before
 }
 
-fn holder(reward: Reward) -> Option<&'static Achievement> {
+pub(crate) fn holder(reward: Reward) -> Option<&'static Achievement> {
     ACHIEVEMENTS.iter().find(|a| a.reward == Some(reward))
 }
 

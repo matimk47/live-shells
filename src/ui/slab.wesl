@@ -13,6 +13,7 @@ struct Slab {
     // Corner cut, bevel width, depth of the edge below, inlay inset: all in UI pixels.
     cut: vec4<f32>,
     // x: physical pixels to a UI pixel. y: how strong the crease across the face is.
+    // z: charged gem outline width in UI pixels.
     tune: vec4<f32>,
 }
 
@@ -96,6 +97,15 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
         if p.x < cut - half.x {
             color = mix(slab.side, slab.shade, 0.6);
         }
+    }
+    // Trace the full silhouette, including the lower edge. A dark inner
+    // line separates the gold from shells that are already yellow.
+    if slab.tune.z > 0.0 {
+        let inset = -whole - slab.tune.z * scale;
+        let rim = 1.0 - smoothstep(-0.5, 0.5, inset);
+        let core = smoothstep(-0.5, 0.5, inset - 0.7 * scale);
+        let inner = mix(slab.side.rgb, color.rgb, core);
+        color = vec4<f32>(mix(inner, slab.inlay.rgb, rim), color.a);
     }
     return vec4<f32>(color.rgb, color.a * cover);
 }

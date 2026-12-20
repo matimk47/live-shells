@@ -8,14 +8,76 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 
 use crate::GameContent;
+use crate::mesh::{Model, arc, profile};
 use crate::session::Session;
 use crate::shading::{EditionMat, FxMat, FxMode, Surface, make_edition_mat, make_fx_mat};
 use crate::style::Style;
 use crate::vfx::ParticleStore;
 
-/// Gate height stays compact above the 1.45 m rim wall so it never blends into colonnades.
-const POST_HEIGHT: f32 = 1.85;
-const LINTEL_Y: f32 = 1.98;
+// The portal shader rounds the upper half of the opening above this joint.
+pub(crate) const SPRING: f32 = 1.05;
+const RISE: f32 = SPRING / 1.56;
+pub(crate) const COURT_HEIGHT: f32 = 1.36;
+
+fn upright() -> Transform {
+    Transform::from_rotation(Quat::from_rotation_x(PI * 0.5)).with_scale(Vec3::new(1., 1., RISE))
+}
+
+pub(crate) fn arch_trim() -> Mesh {
+    arc(18, PI * 0.5, 1.57, 1.66, 0.07).transformed_by(upright())
+}
+
+/// Nine cut stones on a recessed bed. The taller courtyard gates use the
+/// same opening as the reward gates so the veil fits both silhouettes.
+pub(crate) fn stone_arch(style: &Style, sealed: bool) -> Model {
+    let mut model = Model::default();
+    let trim = if sealed { &style.slate } else { &style.brass };
+    for x in [-1.89, 1.89] {
+        let foot = Vec3::new(x, 0., 0.);
+        model.add(
+            &style.wall_top,
+            profile(8, &[(0., 0.54), (0.16, 0.54), (0.26, 0.42)]),
+            foot,
+        );
+        model.add(
+            &style.wall,
+            profile(8, &[(0.26, 0.4), (0.84, 0.34), (0.94, 0.46)]),
+            foot,
+        );
+        model.add(trim, profile(8, &[(0.94, 0.47), (SPRING, 0.47)]), foot);
+    }
+    let joint = Vec3::Y * SPRING;
+    model.add(
+        &style.slate,
+        arc(18, PI * 0.5, 1.61, 2.12, 0.72).transformed_by(upright()),
+        joint,
+    );
+    for i in -4i32..=4 {
+        let key = i == 0;
+        let paint = if key {
+            trim
+        } else if i % 2 == 0 {
+            &style.wall_alt
+        } else {
+            &style.wall_top
+        };
+        let turn = Transform::from_rotation(Quat::from_rotation_y(i as f32 * PI / 9.));
+        let stone = arc(
+            2,
+            PI / 18. - 0.008,
+            1.56,
+            if key { 2.46 } else { 2.22 },
+            if key { 1.06 } else { 0.88 },
+        );
+        model.add(
+            paint,
+            stone.transformed_by(turn).transformed_by(upright()),
+            joint,
+        );
+    }
+    model
+}
+
 const ORB_BASE_Y: f32 = 1.05;
 /// Pull the gate forward inside the north wall face so the whole silhouette is visible.
 pub const INSIDE_OFFSET_Z: f32 = 0.55;
@@ -141,11 +203,13 @@ fn rebuild(
         state.layout = Some(session.layout);
         state.open = open;
 
-        let post_mesh = meshes.add(Cuboid::new(0.56, POST_HEIGHT, 0.68));
-        let plinth_mesh = meshes.add(Cuboid::new(0.84, 0.22, 0.96));
-        let lintel_mesh = meshes.add(Cuboid::new(4.35, 0.30, 0.78));
-        let inlay_mesh = meshes.add(Cuboid::new(3.6, 0.10, 0.10));
-        let portal_mesh = meshes.add(Rectangle::new(3.18, 1.72));
+        let masonry: Vec<_> = stone_arch(&style, false)
+            .0
+            .into_iter()
+            .map(|(paint, mesh)| (paint, meshes.add(mesh)))
+            .collect();
+        let inlay_mesh = meshes.add(arch_trim());
+        let portal_mesh = meshes.add(Rectangle::new(3.18, SPRING * 2.));
         let runner_mesh = meshes.add(Cuboid::new(3.1, 0.04, 2.35));
         let chevron_mesh = meshes.add(Cuboid::new(1.55, 0.05, 0.24));
         let halo_mesh = meshes.add(
@@ -167,25 +231,13 @@ fn rebuild(
                 ))
                 .id();
 
-            // Low squat sanctuary gateposts + plinth feet clearly inside the wall line.
-            for sx in [-1.85_f32, 1.85] {
+            for (paint, mesh) in &masonry {
                 commands.entity(root).with_child((
-                    Mesh3d(post_mesh.clone()),
-                    MeshMaterial3d(style.wall.clone()),
-                    Transform::from_xyz(sx, POST_HEIGHT * 0.5, 0.0),
-                ));
-                commands.entity(root).with_child((
-                    Mesh3d(plinth_mesh.clone()),
-                    MeshMaterial3d(style.wall_top.clone()),
-                    Transform::from_xyz(sx, 0.11, 0.08),
+                    Mesh3d(mesh.clone()),
+                    MeshMaterial3d(paint.clone()),
+                    Transform::default(),
                 ));
             }
-            // Compact low cap lintel.
-            commands.entity(root).with_child((
-                Mesh3d(lintel_mesh.clone()),
-                MeshMaterial3d(style.wall_top.clone()),
-                Transform::from_xyz(0.0, LINTEL_Y, 0.0),
-            ));
 
             // The parts that change between the locked look and the open one. Lighting spawns
             // both, and each open part retires its locked twin as it arrives.
@@ -202,7 +254,7 @@ fn rebuild(
                 // A twin on its way out sits a hair back, so that the two never flicker.
                 let sunk = if lighting && !lit { 0.006 } else { 0.0 };
 
-                // Glowing front inlay strip along the lintel face.
+                // Glowing front inlay strip around the arch.
                 let inlay_mat = surfaces.add(StandardMaterial {
                     base_color: if lit {
                         theme_color
@@ -218,7 +270,7 @@ fn rebuild(
                         ChildOf(root),
                         Mesh3d(inlay_mesh.clone()),
                         MeshMaterial3d(inlay_mat),
-                        Transform::from_xyz(0.0, LINTEL_Y, 0.40 - sunk),
+                        Transform::from_xyz(0.0, SPRING, 0.54 - sunk),
                         NotShadowCaster,
                     ))
                     .id();
@@ -353,7 +405,7 @@ fn rebuild(
                         ChildOf(root),
                         Mesh3d(portal_mesh.clone()),
                         MeshMaterial3d(veil),
-                        Transform::from_xyz(0.0, 0.92, 0.08),
+                        Transform::from_xyz(0.0, SPRING, 0.08),
                         NotShadowCaster,
                     ))
                     .id();
@@ -375,7 +427,7 @@ fn rebuild(
                         };
                     let grow = |axes, pivot, rest| Motion::Grow { axes, pivot, rest };
                     let [inlay, runner, left, right, orb] = [0, 1, 2, 3, 4].map(|k| lit_parts[k]);
-                    let strip = grow(Vec3::X, Vec3::ZERO, Vec3::new(0.0, LINTEL_Y, 0.40));
+                    let strip = grow(Vec3::X, Vec3::ZERO, Vec3::new(0.0, SPRING, 0.54));
                     bring_in(inlay, STRIP_AT, 0.25, strip, Some(locked[0]), None);
                     // Unrolls from the gate into the room.
                     let floor = grow(
@@ -388,11 +440,11 @@ fn rebuild(
                         let arm = grow(Vec3::X, Vec3::ZERO, Vec3::new(sx, 0.032, 1.55));
                         bring_in(part, FLOOR_AT + 0.25, 0.25, arm, Some(old), None);
                     }
-                    // Pours down from the lintel.
+                    // Pours down from the keystone.
                     let pour = grow(
                         Vec3::Y,
-                        Vec3::new(0.0, 0.86, 0.0),
-                        Vec3::new(0.0, 0.92, 0.08),
+                        Vec3::new(0.0, SPRING, 0.0),
+                        Vec3::new(0.0, SPRING, 0.08),
                     );
                     let foot = Vec2::new(arch.pos.x, arch.pos.y + INSIDE_OFFSET_Z + 0.3);
                     bring_in(veil, VEIL_AT, 0.35, pour, None, Some((foot, theme_color)));

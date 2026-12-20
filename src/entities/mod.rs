@@ -1,6 +1,7 @@
 //! Views of everything in the sim's world: hazards, enemies and dummies, their projectiles and
 //! the markings they put on the floor.
 
+mod death;
 mod models;
 
 pub use models::rock;
@@ -44,6 +45,7 @@ struct BodyView {
     flash_left: f32,
     flashing: bool,
     has_shields: bool,
+    foe_radius: Option<f32>,
     /// Where it was drawn last, for rolling and hopping.
     last: Vec2,
 }
@@ -136,7 +138,10 @@ struct ShotMaterials {
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, flyer_meshes)
-        .add_systems(Update, (sync, animate, pulse_affordances).chain())
+        .add_systems(
+            Update,
+            (death::advance, sync, animate, pulse_affordances).chain(),
+        )
         .add_systems(Update, (flyers, lasers, marks));
 }
 
@@ -150,14 +155,22 @@ fn sync(
     mut materials: ResMut<Assets<Surface>>,
     mut editions: ResMut<Assets<EditionMat>>,
     mut fx_mats: ResMut<Assets<FxMat>>,
-    views: Query<(Entity, &BodyView)>,
+    views: Query<(Entity, &BodyView, &Transform)>,
+    mut deaths: death::Deaths,
     mut layout: Local<Option<u32>>,
 ) {
     let world = &session.game.world;
     let rebuild = *layout != Some(session.layout);
     *layout = Some(session.layout);
     let mut shown = HashSet::new();
-    for (entity, view) in &views {
+    let kills = deaths.read();
+    for (entity, view, root) in &views {
+        if !rebuild
+            && let Some(radius) = view.foe_radius
+            && let Some(&pos) = kills.get(&view.uid)
+        {
+            deaths.spawn(&mut commands, &session, view, root, pos, radius);
+        }
         let same = !rebuild
             && world
                 .get(view.uid)
@@ -229,6 +242,7 @@ fn sync(
                     flash_left: 0.0,
                     flashing: false,
                     has_shields: false,
+                    foe_radius: body.foe.then_some(body.radius),
                     last: body.pos,
                 },
                 Transform::from_xyz(body.pos.x, 0.0, body.pos.y),

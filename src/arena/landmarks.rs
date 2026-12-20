@@ -1,18 +1,15 @@
 //! The fixed things a room is laid out around: what stands where the sim has a pillar, what a
-//! wall is built as, and the paving let into the floor.
+//! wall is built as, and the details along it.
 //!
 //! The collision faces are the sim's, so whatever is drawn fills its circle or capsule at the
 //! height shells travel.
 
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
-use bevy::asset::RenderAssetUsages;
-use bevy::light::NotShadowCaster;
-use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
-use sim::arena::{Arena, WALL_HALF_THICKNESS};
-use sim::collision::point_in_polygon;
-use sim::content::{Inlay, PillarLook, Tone, WallLook};
+use sim::arena::WALL_HALF_THICKNESS;
+
+use sim::content::{PillarLook, WallLook};
 
 use super::{
     ArenaLight, ArenaPart, BEVEL, Builder, PILLAR_HEIGHT, capsule, courses, faceted,
@@ -21,11 +18,6 @@ use super::{
 use crate::entities::rock;
 use crate::mesh::scatter;
 use crate::style::Style;
-
-/// Width of the joint left between two flags.
-const JOINT: f32 = 0.08;
-/// About how long a flag is.
-const FLAG: f32 = 1.15;
 
 fn v(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x, y, z)
@@ -729,161 +721,5 @@ fn counter(build: &mut Builder, [a, b]: [Vec2; 2], seed: u32, style: &Style) {
                     .with_rotation(Quat::from_rotation_y(scatter(roll + 1) * PI)),
             ),
         }
-    }
-}
-
-/// Flat faces gathered into one mesh per colour.
-#[derive(Default)]
-struct Sheet {
-    positions: Vec<[f32; 3]>,
-    indices: Vec<u32>,
-}
-
-impl Sheet {
-    /// A four-cornered flag lying face up, corners given in order round it.
-    fn flag(&mut self, corners: [Vec2; 4], height: f32) {
-        let first = self.positions.len() as u32;
-        self.positions.extend(corners.map(|p| [p.x, height, p.y]));
-        // Seen from above, floor coordinates run clockwise when their winding is positive.
-        let turned = (corners[1] - corners[0]).perp_dot(corners[2] - corners[0]) > 0.0;
-        let order: [u32; 6] = if turned {
-            [0, 2, 1, 0, 3, 2]
-        } else {
-            [0, 1, 2, 0, 2, 3]
-        };
-        self.indices.extend(order.map(|i| first + i));
-    }
-
-    fn mesh(self) -> Mesh {
-        let normals = vec![[0.0, 1.0, 0.0]; self.positions.len()];
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.positions)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_indices(Indices::U32(self.indices))
-    }
-}
-
-/// Lays a room's floor designs, leaving out whatever would cover water or hang over the edge.
-pub(super) fn inlays(
-    build: &mut Builder,
-    designs: &[Inlay],
-    arena: &Arena,
-    water: &[(Vec2, f32)],
-    style: &Style,
-) {
-    let mut sheets: [Sheet; 4] = Default::default();
-    let dry = |corners: &[Vec2; 4]| {
-        corners.iter().all(|&p| {
-            point_in_polygon(p, &arena.boundary)
-                && water.iter().all(|&(c, r)| p.distance(c) > r + 0.2)
-        })
-    };
-    for (order, design) in designs.iter().enumerate() {
-        // Later designs lie a hair higher, and brass lies over stone.
-        let height = |tone: Tone| {
-            let tier = match tone {
-                Tone::Paving => 0.006,
-                Tone::Dark => 0.009,
-                Tone::Brass => 0.013,
-            };
-            tier + order as f32 * 0.0002
-        };
-        let sheet = |tone: Tone, roll: u32| match tone {
-            Tone::Paving => usize::from(scatter(roll) > 0.62),
-            Tone::Dark => 2,
-            Tone::Brass => 3,
-        };
-        match *design {
-            Inlay::Strip {
-                center,
-                half,
-                rotation_deg,
-                tone,
-            } => {
-                let (center, half) = (Vec2::from(center), Vec2::from(half));
-                let turn = Vec2::from_angle(rotation_deg.to_radians());
-                let joint = if tone == Tone::Brass { 0.0 } else { JOINT };
-                let count = (half * 2.0 / FLAG).round().max(Vec2::ONE);
-                let size = half * 2.0 / count;
-                for i in 0..count.x as u32 {
-                    for j in 0..count.y as u32 {
-                        let low = -half + size * Vec2::new(i as f32, j as f32);
-                        // A brass line is narrower than any joint, so it keeps its whole width.
-                        let inset = Vec2::splat(joint / 2.0).min(size * 0.2);
-                        let (low, high) = (low + inset, low + size - inset);
-                        let corners = [
-                            low,
-                            Vec2::new(high.x, low.y),
-                            high,
-                            Vec2::new(low.x, high.y),
-                        ]
-                        .map(|p| center + turn.rotate(p));
-                        if dry(&corners) {
-                            let roll = order as u32 * 977 + i * 61 + j * 7;
-                            sheets[sheet(tone, roll)].flag(corners, height(tone));
-                        }
-                    }
-                }
-            }
-            Inlay::Ring {
-                center,
-                radius,
-                width,
-                tone,
-            } => {
-                let center = Vec2::from(center);
-                let brass = tone == Tone::Brass;
-                let bands = (width / 1.0).ceil().max(1.0) as u32;
-                let deep = width / bands as f32;
-                for band in 0..bands {
-                    let inner = radius - width / 2.0 + deep * band as f32;
-                    let outer = inner + deep;
-                    let step = if brass { 0.7 } else { FLAG };
-                    let count = (TAU * radius / step).ceil().max(8.0) as u32;
-                    let gap = if brass { 0.0 } else { JOINT / radius };
-                    let inset = if brass {
-                        0.0
-                    } else {
-                        (JOINT / 2.0).min(deep * 0.2)
-                    };
-                    for i in 0..count {
-                        let offset = band as f32 * 0.5;
-                        let from = (i as f32 + offset) / count as f32 * TAU + gap / 2.0;
-                        let to = (i as f32 + 1.0 + offset) / count as f32 * TAU - gap / 2.0;
-                        let point = |angle: f32, r: f32| center + Vec2::from_angle(angle) * r;
-                        let corners = [
-                            point(from, inner + inset),
-                            point(to, inner + inset),
-                            point(to, outer - inset),
-                            point(from, outer - inset),
-                        ];
-                        if dry(&corners) {
-                            let roll = order as u32 * 977 + band * 131 + i * 7;
-                            sheets[sheet(tone, roll)].flag(corners, height(tone));
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let paints = [
-        &style.paving,
-        &style.paving_alt,
-        &style.paving_dark,
-        &style.brass,
-    ];
-    for (sheet, paint) in sheets.into_iter().zip(paints) {
-        if sheet.indices.is_empty() {
-            continue;
-        }
-        build.commands.spawn((
-            ArenaPart,
-            Mesh3d(build.meshes.add(sheet.mesh())),
-            MeshMaterial3d(paint.clone()),
-            NotShadowCaster,
-        ));
     }
 }

@@ -26,6 +26,8 @@ mod style;
 mod tricks;
 mod ui;
 mod vfx;
+mod wake;
+mod wardrobe;
 
 use std::path::{Path, PathBuf};
 
@@ -349,6 +351,7 @@ fn main() -> AppExit {
         hub::plugin,
         tricks::plugin,
         online_boards::plugin,
+        wake::plugin,
     ));
     if !args.demo {
         settings::remember(&mut app);

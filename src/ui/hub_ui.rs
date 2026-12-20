@@ -14,7 +14,7 @@ use crate::profiles::ProfileStore;
 use crate::session::{RunPhase, Session, TransitionPhase};
 use crate::ui::{
     LoadoutOpen, Panel, Paused, SCRIM_BG, TEXT_ACCENT, TEXT_BRASS, TEXT_DARK, TEXT_IVORY,
-    TEXT_MUTED, UiFonts,
+    TEXT_MUTED, UiFonts, format_multiplier,
 };
 
 /// A seal's requirement on the sandstone of the row in hand.
@@ -263,7 +263,12 @@ fn update_active_seals_badge(
         **root_vis = Visibility::Hidden;
         return;
     }
-    let next = format!("SEALS · {}", session.run.selected_seals.label());
+    let seals = session.run.selected_seals;
+    let next = format!(
+        "{} · SCORE {}",
+        seals.label(),
+        format_multiplier(seals.score_percent())
+    );
     if text.0 != next {
         text.0 = next;
     }
@@ -286,7 +291,7 @@ fn update_prompt(
         HubFocus::None => None,
         HubFocus::ProfileMirror => Some("PROFILE MIRROR"),
         HubFocus::Leaderboard => Some("LEADERBOARD"),
-        HubFocus::SealsAltar => Some("CHALLENGE SEALS"),
+        HubFocus::SealsAltar => Some("CHALLENGES"),
         HubFocus::Gallery => Some("ACHIEVEMENTS"),
     };
     let Some(station) = station.filter(|_| in_courtyard(&session, &paused, &loadout, *panel))
@@ -309,8 +314,8 @@ fn update_prompt(
 
 fn seals_hint_text(device: InputDevice) -> &'static str {
     match device {
-        InputDevice::Gamepad => "A  Toggle · X  Clear all · B  Close",
-        InputDevice::Kbm => "ENTER  Toggle · C  Clear all · ESC  Close",
+        InputDevice::Gamepad => "A  On / off · X  All off · B  Close",
+        InputDevice::Kbm => "ENTER  On / off · C  All off · ESC  Close",
     }
 }
 
@@ -427,12 +432,12 @@ fn sync_seals_overlay(
     }
 
     if existing.is_empty() {
-        let (root, frame) = panel_frame(&mut commands, &art.kit, &fonts, 560.0, "CHALLENGE SEALS");
+        let (root, frame) = panel_frame(&mut commands, &art.kit, &fonts, 560.0, "CHALLENGES");
         commands.entity(root).insert(SealsOverlay);
         let sub = kit::text(
             &mut commands,
             &fonts.ui,
-            "Combine modifiers for your next run",
+            "Extra rules for your next run. Each one raises your score.",
             12.5,
             TEXT_BRASS,
         );
@@ -495,13 +500,19 @@ fn sync_seals_overlay(
                 &fonts.display,
                 15.0,
             );
-            line(&mut commands, SealText::Desc, seal.desc(), &fonts.ui, 12.0);
+            line(
+                &mut commands,
+                SealText::Desc,
+                &format!("{} · +{}% score", seal.desc(), seal.bonus_percent()),
+                &fonts.ui,
+                12.0,
+            );
             if !open {
                 let needed = achievements::requirement(Reward::Seal(seal));
                 line(
                     &mut commands,
                     SealText::Needed,
-                    &format!("To unseal: {}", needed.hint(profiles.active())),
+                    &format!("To unlock: {}", needed.hint(profiles.active())),
                     &fonts.ui,
                     12.0,
                 );

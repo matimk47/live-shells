@@ -148,6 +148,7 @@ struct Rig {
     layout: u32,
     /// How far into the courtyard's wider view the camera is, from 0 to 1.
     hub_pull: f32,
+    portrait: f32,
 }
 
 /// Demo only: frame the whole room from above, to review how it is laid out.
@@ -297,6 +298,8 @@ fn sync_pixel_mode(
 }
 
 fn follow(
+    mirror: crate::ui::Mirror,
+    real: Res<Time<Real>>,
     time: Res<Time>,
     fixed: Res<Time<Fixed>>,
     session: Res<Session>,
@@ -426,7 +429,23 @@ fn follow(
     } else {
         (rig.focus, distance)
     };
-    let target = Vec3::new(focus.x, 0.0, focus.y) + shake.offset;
+    // Virtual time stops in the mirror. Ease the lens on real time instead.
+    let goal = f32::from(mirror.open(&session));
+    rig.portrait += (goal - rig.portrait) * (1. - (-12. * real.delta_secs()).exp());
+    if !session.in_hub() || (goal - rig.portrait).abs() < 0.001 {
+        rig.portrait = goal;
+    }
+    let blend = rig.portrait;
+    let pitch = pitch + (0.32 - pitch) * blend;
+    let close = 5.4;
+    // Leave the right side for the controls.
+    let portrait = Vec3::new(
+        player_pos.x + close * (fov * 0.5).tan() * aspect * 0.46,
+        1.1,
+        player_pos.y,
+    );
+    let target = (Vec3::new(focus.x, 0.0, focus.y) + shake.offset).lerp(portrait, blend);
+    let distance = distance + (close - distance) * blend;
     rig.target = target;
     *transform =
         Transform::from_translation(target + Vec3::new(0.0, pitch.sin(), pitch.cos()) * distance)

@@ -41,16 +41,16 @@ pub enum TrickKind {
 impl TrickKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::DoubleSkewer => "DOUBLE SKEWER",
-            Self::TripleSkewer => "TRIPLE SKEWER",
-            Self::GrandSkewer => "GRAND SKEWER",
+            Self::DoubleSkewer => "DOUBLE KILL",
+            Self::TripleSkewer => "TRIPLE KILL",
+            Self::GrandSkewer => "MULTI KILL",
             Self::CloseCall => "CLOSE CALL",
             Self::PerfectCatch => "PERFECT CATCH",
-            Self::BoulderCrush => "BOULDER CRUSH",
-            Self::CliffPunt => "CLIFF PUNT",
-            Self::ReflectKill => "REFLECT KILL",
-            Self::ChainBlast => "CHAIN BLAST",
-            Self::Unscathed => "UNSCATHED",
+            Self::BoulderCrush => "CRUSHED",
+            Self::CliffPunt => "INTO THE PIT",
+            Self::ReflectKill => "DEFLECTED KILL",
+            Self::ChainBlast => "CHAIN REACTION",
+            Self::Unscathed => "NO DAMAGE",
         }
     }
 

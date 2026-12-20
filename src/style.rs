@@ -83,8 +83,7 @@ pub struct Style {
     pub deep: Handle<Surface>,
     /// A fire that burns whatever the hour.
     pub fire: Handle<Surface>,
-    /// Laid flags, a second tone of them, and darker inlay.
-    pub paving: Handle<Surface>,
+    /// Two tones of cut stone for the courtyard compass.
     pub paving_alt: Handle<Surface>,
     pub paving_dark: Handle<Surface>,
     pub contact_shadow: Handle<StandardMaterial>,
@@ -505,7 +504,6 @@ fn create(
         leaf: new(),
         deep: new(),
         fire: new(),
-        paving: new(),
         paving_alt: new(),
         paving_dark: new(),
         contact_shadow,
@@ -735,13 +733,6 @@ fn recolor(
         mix(now.water, now.shadow, 0.42),
         0.12,
         0.3,
-        0.0,
-    );
-    set(
-        &style.paving,
-        mix(now.ground, now.wall_top, 0.34),
-        0.0,
-        0.92,
         0.0,
     );
     set(

@@ -39,13 +39,31 @@ pub enum BoardFetchStatus {
 enum WorkerResult {
     Fetched {
         mode: String,
-        challenge: String,
         result: Result<Vec<LeaderboardEntry>, &'static str>,
     },
     Uploaded {
         ok: bool,
         index: usize,
     },
+    Claimed(Option<NameReply>),
+}
+
+/// A profile asking the board to know it by a nickname.
+pub struct NameClaim {
+    pub key: String,
+    pub uid: String,
+    pub nickname: String,
+    /// The id its runs were sent under before profiles had one of their own.
+    pub legacy_id: String,
+    /// Those runs, as (mode, seed, score), so the board can hand them over.
+    pub runs: Vec<(String, u64, u64)>,
+}
+
+/// The board's answer: `given` differs from `asked` when another player holds that name.
+pub struct NameReply {
+    pub uid: String,
+    pub asked: String,
+    pub given: String,
 }
 
 #[derive(Resource)]
@@ -53,9 +71,11 @@ pub struct LeaderboardService {
     api_url: Option<String>,
     hmac_secret: String,
     pub pending: Vec<LeaderboardEntry>,
-    cache: HashMap<(String, String), Vec<LeaderboardEntry>>,
-    status: HashMap<(String, String), BoardFetchStatus>,
+    cache: HashMap<String, Vec<LeaderboardEntry>>,
+    status: HashMap<String, BoardFetchStatus>,
     uploading: bool,
+    claiming: bool,
+    claimed: Option<Option<NameReply>>,
     retry_timer: f32,
     tx: Sender<WorkerResult>,
     rx: Mutex<Receiver<WorkerResult>>,
@@ -90,27 +110,76 @@ impl LeaderboardService {
             cache: HashMap::new(),
             status: HashMap::new(),
             uploading: false,
+            claiming: false,
+            claimed: None,
             retry_timer: 1.5,
             tx,
             rx: Mutex::new(rx),
         }
     }
 
-    pub fn cached(&self, mode: &str, challenge: &str, limit: usize) -> Vec<LeaderboardEntry> {
+    /// The mode's board as last fetched. Runs with challenges are on it with the rest.
+    pub fn cached(&self, mode: &str, limit: usize) -> Vec<LeaderboardEntry> {
         self.cache
-            .get(&(mode.to_owned(), challenge.to_owned()))
+            .get(mode)
             .map(|v| v.iter().take(limit).cloned().collect())
             .unwrap_or_default()
     }
 
-    pub fn status_for(&self, mode: &str, challenge: &str) -> BoardFetchStatus {
+    pub fn status_for(&self, mode: &str) -> BoardFetchStatus {
         if self.api_url.is_none() {
             return BoardFetchStatus::Offline("NOT CONFIGURED");
         }
         self.status
-            .get(&(mode.to_owned(), challenge.to_owned()))
+            .get(mode)
             .cloned()
             .unwrap_or(BoardFetchStatus::Idle)
+    }
+
+    /// Whether a name claim can be sent now.
+    pub fn can_claim(&self) -> bool {
+        self.api_url.is_some() && !self.claiming
+    }
+
+    pub fn claim_name(&mut self, claim: NameClaim) {
+        let Some(base_url) = self.api_url.clone() else {
+            return;
+        };
+        self.claiming = true;
+        let secret = self.hmac_secret.clone();
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let payload = encode_claim_json(&claim, &secret);
+            let reply = run_curl_post(&format!("{base_url}/v1/players"), &payload)
+                .ok()
+                .and_then(|body| json_str(&body, "nickname"))
+                .map(|given| NameReply {
+                    uid: claim.uid,
+                    asked: claim.nickname,
+                    given,
+                });
+            let _ = tx.send(WorkerResult::Claimed(reply));
+        });
+    }
+
+    /// The answer to the last claim, once: `Some(None)` when it did not get through.
+    pub fn take_claim_reply(&mut self) -> Option<Option<NameReply>> {
+        self.claimed.take()
+    }
+
+    /// Puts runs queued under a device-only id under the profile's own.
+    pub fn adopt_pending(&mut self, legacy_id: &str, uid: &str, key: &str) {
+        let mut changed = false;
+        for entry in &mut self.pending {
+            if entry.profile_id == legacy_id && entry.profile_key.is_empty() {
+                entry.profile_id = uid.to_owned();
+                entry.profile_key = key.to_owned();
+                changed = true;
+            }
+        }
+        if changed {
+            save_pending_scores(&self.pending);
+        }
     }
 
     /// Saves a run locally in `pending_scores.dat` and immediately tries uploading if configured.
@@ -144,20 +213,19 @@ impl LeaderboardService {
         });
     }
 
-    /// Fetches the top scores for `(mode, challenge)` on a background thread if not in flight.
-    pub fn request_fetch(&mut self, mode: &str, challenge: &str) {
+    /// Fetches the top scores for a mode on a background thread if not in flight.
+    pub fn request_fetch(&mut self, mode: &str) {
         let Some(base_url) = self.api_url.clone() else {
             return;
         };
-        let key = (mode.to_owned(), challenge.to_owned());
+        let key = mode.to_owned();
         if matches!(self.status.get(&key), Some(BoardFetchStatus::Loading)) {
             return;
         }
         self.status.insert(key.clone(), BoardFetchStatus::Loading);
         let url = format!(
-            "{base_url}/v1/scores?mode={}&challenge={}&limit={MAX_FETCH_LIMIT}",
-            url_encode(mode),
-            url_encode(challenge)
+            "{base_url}/v1/scores?mode={}&limit={MAX_FETCH_LIMIT}",
+            url_encode(mode)
         );
         let tx = self.tx.clone();
         thread::spawn(move || {
@@ -165,11 +233,7 @@ impl LeaderboardService {
                 Ok(body) => parse_scores_json(&body),
                 Err(msg) => Err(msg),
             };
-            let _ = tx.send(WorkerResult::Fetched {
-                mode: key.0,
-                challenge: key.1,
-                result,
-            });
+            let _ = tx.send(WorkerResult::Fetched { mode: key, result });
         });
     }
 
@@ -182,22 +246,19 @@ impl LeaderboardService {
             .unwrap_or_default();
         for msg in messages {
             match msg {
-                WorkerResult::Fetched {
-                    mode,
-                    challenge,
-                    result,
-                } => {
-                    let key = (mode, challenge);
-                    match result {
-                        Ok(entries) => {
-                            let n = entries.len();
-                            self.cache.insert(key.clone(), entries);
-                            self.status.insert(key, BoardFetchStatus::Online(n));
-                        }
-                        Err(err) => {
-                            self.status.insert(key, BoardFetchStatus::Offline(err));
-                        }
+                WorkerResult::Fetched { mode, result } => match result {
+                    Ok(entries) => {
+                        let n = entries.len();
+                        self.cache.insert(mode.clone(), entries);
+                        self.status.insert(mode, BoardFetchStatus::Online(n));
                     }
+                    Err(err) => {
+                        self.status.insert(mode, BoardFetchStatus::Offline(err));
+                    }
+                },
+                WorkerResult::Claimed(reply) => {
+                    self.claiming = false;
+                    self.claimed = Some(reply);
                 }
                 WorkerResult::Uploaded { ok, index } => {
                     self.uploading = false;
@@ -232,8 +293,21 @@ fn poll_service(time: Res<Time<Real>>, mut service: ResMut<LeaderboardService>) 
     service.poll(time.delta_secs());
 }
 
+/// `curl`, without the console window Windows would open for it: the game has none to share.
+fn curl() -> Command {
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut command = Command::new("curl");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 fn run_curl_get(url: &str) -> Result<String, &'static str> {
-    let out = Command::new("curl")
+    let out = curl()
         .args(["-fsSL", "--max-time", CURL_TIMEOUT_SECS, url])
         .output()
         .map_err(|_| "CURL UNAVAILABLE")?;
@@ -243,8 +317,8 @@ fn run_curl_get(url: &str) -> Result<String, &'static str> {
     String::from_utf8(out.stdout).map_err(|_| "BAD RESPONSE")
 }
 
-fn run_curl_post(url: &str, json: &str) -> Result<(), &'static str> {
-    let out = Command::new("curl")
+fn run_curl_post(url: &str, json: &str) -> Result<String, &'static str> {
+    let out = curl()
         .args([
             "-fsSL",
             "--max-time",
@@ -259,11 +333,10 @@ fn run_curl_post(url: &str, json: &str) -> Result<(), &'static str> {
         ])
         .output()
         .map_err(|_| "CURL UNAVAILABLE")?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err("UPLOAD FAILED")
+    if !out.status.success() {
+        return Err("UPLOAD FAILED");
     }
+    String::from_utf8(out.stdout).map_err(|_| "BAD RESPONSE")
 }
 
 fn url_encode(raw: &str) -> String {
@@ -320,8 +393,14 @@ pub fn encode_submission_json(entry: &LeaderboardEntry, secret: &str) -> String 
         .iter()
         .map(|s| format!("\"{}\"", json_escape(s)))
         .collect();
+    // Runs queued by an older version have no key.
+    let key = if entry.profile_key.is_empty() {
+        String::new()
+    } else {
+        format!("\"profile_key\":\"{}\",", json_escape(&entry.profile_key))
+    };
     format!(
-        "{{\"version\":\"{}\",\"mode\":\"{}\",\"challenge\":\"{}\",\"profile_id\":\"{}\",\"nickname\":\"{}\",\"score\":{},\"depth\":{},\"best_combo\":{},\"duration_secs\":{},\"seed\":\"{}\",\"shells\":[{}],\"sig\":\"{}\"}}",
+        "{{{key}\"version\":\"{}\",\"mode\":\"{}\",\"challenge\":\"{}\",\"profile_id\":\"{}\",\"nickname\":\"{}\",\"score\":{},\"depth\":{},\"best_combo\":{},\"duration_secs\":{},\"seed\":\"{}\",\"shells\":[{}],\"sig\":\"{}\"}}",
         json_escape(GAME_VERSION),
         json_escape(&entry.mode),
         json_escape(&entry.challenge),
@@ -335,6 +414,58 @@ pub fn encode_submission_json(entry: &LeaderboardEntry, secret: &str) -> String 
         shells.join(","),
         sig
     )
+}
+
+pub fn encode_claim_json(claim: &NameClaim, secret: &str) -> String {
+    let signed = format!("{GAME_VERSION}|{}|{}", claim.key, claim.nickname);
+    let sig = hmac_sha256_hex(secret.as_bytes(), signed.as_bytes());
+    let runs: Vec<String> = claim
+        .runs
+        .iter()
+        .map(|(mode, seed, score)| {
+            format!(
+                "{{\"mode\":\"{}\",\"seed\":\"{seed}\",\"score\":{score}}}",
+                json_escape(mode)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"version\":\"{GAME_VERSION}\",\"key\":\"{}\",\"nickname\":\"{}\",\"legacy_id\":\"{}\",\"runs\":[{}],\"sig\":\"{sig}\"}}",
+        json_escape(&claim.key),
+        json_escape(&claim.nickname),
+        json_escape(&claim.legacy_id),
+        runs.join(",")
+    )
+}
+
+/// The string value of `"name"` in a flat JSON object.
+fn json_str(obj: &str, name: &str) -> Option<String> {
+    let key = format!("\"{name}\"");
+    let after_key = obj.find(&key)? + key.len();
+    let rest = obj[after_key..]
+        .trim_start()
+        .strip_prefix(':')?
+        .trim_start();
+    let quoted = rest.strip_prefix('"')?;
+    let mut out = String::new();
+    let mut esc = false;
+    for ch in quoted.chars() {
+        if esc {
+            match ch {
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                other => out.push(other),
+            }
+            esc = false;
+        } else if ch == '\\' {
+            esc = true;
+        } else if ch == '"' {
+            return Some(out);
+        } else {
+            out.push(ch);
+        }
+    }
+    None
 }
 
 /// Minimal parser for `{"entries":[{...}, ...]}` returned by `GET /v1/scores`.
@@ -390,39 +521,7 @@ pub fn parse_scores_json(body: &str) -> Result<Vec<LeaderboardEntry>, &'static s
 }
 
 fn parse_entry_object(obj: &str) -> Option<LeaderboardEntry> {
-    let str_field = |name: &str| -> Option<String> {
-        let key = format!("\"{name}\"");
-        let after_key = obj.find(&key)? + key.len();
-        let rest = obj[after_key..]
-            .trim_start()
-            .strip_prefix(':')?
-            .trim_start();
-        if let Some(quoted) = rest.strip_prefix('"') {
-            let mut out = String::new();
-            let mut esc = false;
-            for ch in quoted.chars() {
-                if esc {
-                    match ch {
-                        '"' => out.push('"'),
-                        '\\' => out.push('\\'),
-                        'n' => out.push('\n'),
-                        't' => out.push('\t'),
-                        other => out.push(other),
-                    }
-                    esc = false;
-                } else if ch == '\\' {
-                    esc = true;
-                } else if ch == '"' {
-                    return Some(out);
-                } else {
-                    out.push(ch);
-                }
-            }
-            None
-        } else {
-            None
-        }
-    };
+    let str_field = |name: &str| json_str(obj, name);
     let num_field = |name: &str| -> Option<u64> {
         let key = format!("\"{name}\"");
         let after_key = obj.find(&key)? + key.len();
@@ -439,6 +538,7 @@ fn parse_entry_object(obj: &str) -> Option<LeaderboardEntry> {
         mode: str_field("mode").unwrap_or_default(),
         challenge: str_field("challenge").unwrap_or_default(),
         profile_id: str_field("profile_id").unwrap_or_default(),
+        profile_key: String::new(),
         nickname: str_field("nickname")?,
         score: num_field("score")?,
         depth: num_field("depth").unwrap_or(0) as u32,
@@ -531,6 +631,14 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     digest
 }
 
+/// The public id behind a profile's private key; the Worker derives it the same way.
+pub fn public_id(key: &str) -> String {
+    sha256(key.as_bytes())[..16]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
 /// Pure-Rust HMAC-SHA256 returned as lowercase hex.
 pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
     let mut k = [0u8; 64];
@@ -582,6 +690,7 @@ mod tests {
             mode: "ascent".into(),
             challenge: "GP".into(),
             profile_id: "p1".into(),
+            profile_key: String::new(),
             nickname: "Saltwalker".into(),
             score: 42_500,
             depth: 20,

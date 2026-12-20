@@ -23,6 +23,7 @@ pub const WARPS: usize = 6;
 /// Most wall segments and pillars the floor shades itself against.
 pub const EDGES: usize = 64;
 pub const POSTS: usize = 16;
+pub const INLAYS: usize = 64;
 
 /// Physically based surface material shared across ruins, constructs, skater and shells.
 pub type Surface = StandardMaterial;
@@ -201,7 +202,7 @@ pub struct GroundUniform {
     pub moss: Vec4,
     /// rgb: glow colour, a: strength, which rises towards night.
     pub glow: Vec4,
-    /// x: number of edges, y: number of posts.
+    /// Edge, post and inlay counts, then whether the hub compass replaces the medallion.
     pub counts: Vec4,
     /// Centre x and z, radius.
     pub ponds: [Vec4; PONDS],
@@ -211,6 +212,10 @@ pub struct GroundUniform {
     pub edges: [Vec4; EDGES],
     /// Pillars: centre x and z, radius.
     pub posts: [Vec4; POSTS],
+    /// Centre and half extents, or centre, radius and half width for a ring.
+    pub designs: [Vec4; INLAYS],
+    /// Strip direction, ring flag and tone (paving, dark, brass).
+    pub cuts: [Vec4; INLAYS],
 }
 
 // Arrays this long have no derived default.
@@ -228,6 +233,8 @@ impl Default for GroundUniform {
             rings: [Vec4::ZERO; RINGS],
             edges: [Vec4::ZERO; EDGES],
             posts: [Vec4::ZERO; POSTS],
+            designs: [Vec4::ZERO; INLAYS],
+            cuts: [Vec4::ZERO; INLAYS],
         }
     }
 }

@@ -286,8 +286,8 @@ impl ProfileFinish {
             Self::Silver => "Silver Foil",
             Self::Gold => "Gold Foil",
             Self::Holographic => "Holographic",
-            Self::Polychrome => "Polychrome",
-            Self::Negative => "Negative",
+            Self::Polychrome => "Rainbow",
+            Self::Negative => "Inverted",
         }
     }
 
@@ -338,10 +338,16 @@ pub fn sanitize_nickname(raw: &str) -> String {
 /// Per-profile metadata: nickname, cosmetics, progression, and lifetime stats.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProfileData {
+    /// Names this profile's folder on this device; other devices have the same ones.
     pub id: String,
+    /// Random and private. It proves to the leaderboard that a rename comes from the owner.
+    pub key: String,
     pub nickname: String,
+    /// The nickname the online leaderboard last confirmed, or empty.
+    pub claimed_name: String,
     pub cloak_color: [u8; 3],
     pub finish: ProfileFinish,
+    pub outfit: crate::wardrobe::Outfit,
     pub achievements: BTreeSet<String>,
     pub hub_repairs: BTreeSet<String>,
     pub best_depth: u32,
@@ -361,9 +367,12 @@ impl ProfileData {
         let (_, cloak_color) = CLOAK_PRESETS[color_idx % CLOAK_PRESETS.len()];
         Self {
             id: id.into(),
+            key: String::new(),
+            claimed_name: String::new(),
             nickname: sanitize_nickname(nickname),
             cloak_color,
             finish: ProfileFinish::Matte,
+            outfit: Default::default(),
             achievements: BTreeSet::new(),
             hub_repairs: BTreeSet::new(),
             best_depth: 0,
@@ -377,14 +386,25 @@ impl ProfileData {
         }
     }
 
+    /// The id the leaderboard knows this profile by, on every device and under every name.
+    pub fn uid(&self) -> String {
+        crate::online_boards::public_id(&self.key)
+    }
+
     pub fn encode(&self) -> String {
         let mut out = String::new();
         out.push_str("version=1\n");
         out.push_str(&format!("id={}\n", self.id));
+        out.push_str(&format!("key={}\n", self.key));
+        out.push_str(&format!("claimed={}\n", self.claimed_name));
         out.push_str(&format!("nickname={}\n", sanitize_nickname(&self.nickname)));
         out.push_str(&format!(
             "cloak={},{},{}\n",
             self.cloak_color[0], self.cloak_color[1], self.cloak_color[2]
+        ));
+        out.push_str(&format!(
+            "outfit={}\n",
+            self.outfit.0.map(|p| p.name()).join(",")
         ));
         out.push_str(&format!("finish={}\n", self.finish.as_str()));
         out.push_str(&format!(
@@ -451,6 +471,8 @@ impl ProfileData {
                     }
                 }
                 "nickname" => profile.nickname = sanitize_nickname(val),
+                "key" => profile.key = val.trim().to_owned(),
+                "claimed" => profile.claimed_name = val.trim().to_owned(),
                 "cloak" => {
                     let parts: Vec<u8> = val
                         .split(',')
@@ -460,6 +482,7 @@ impl ProfileData {
                         profile.cloak_color = [parts[0], parts[1], parts[2]];
                     }
                 }
+                "outfit" => profile.outfit = crate::wardrobe::Outfit::decode(val),
                 "finish" => profile.finish = ProfileFinish::parse(val),
                 "achievements" => profile.achievements = list(val).into_iter().collect(),
                 "hub_repairs" => profile.hub_repairs = list(val).into_iter().collect(),
@@ -576,7 +599,7 @@ pub fn load_or_migrate_profiles() -> (ProfilesIndex, Vec<ProfileData>) {
             return (ProfilesIndex { active, ids }, profiles);
         }
     }
-    let mut default = ProfileData::new("p1", "Skater", 0);
+    let mut default = ProfileData::new("p1", &crate::profiles::random_callsign(), 0);
     if let Some(legacy) = save_path()
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| RunSave::decode(&t))
@@ -601,7 +624,10 @@ pub fn load_or_migrate_profiles() -> (ProfilesIndex, Vec<ProfileData>) {
 pub struct LeaderboardEntry {
     pub mode: String,
     pub challenge: String,
+    /// The player's public id, the same however often they rename.
     pub profile_id: String,
+    /// The private key behind `profile_id`, only on runs waiting to upload.
+    pub profile_key: String,
     pub nickname: String,
     pub score: u64,
     pub depth: u32,
@@ -613,7 +639,7 @@ pub struct LeaderboardEntry {
 
 impl LeaderboardEntry {
     fn encode_line(&self) -> String {
-        format!(
+        let mut line = format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.mode.replace('|', ""),
             self.challenge.replace('|', ""),
@@ -625,18 +651,24 @@ impl LeaderboardEntry {
             self.duration_secs,
             self.seed,
             self.shells.join(","),
-        )
+        );
+        if !self.profile_key.is_empty() {
+            line.push('|');
+            line.push_str(&self.profile_key);
+        }
+        line
     }
 
     fn decode_line(line: &str) -> Option<Self> {
         let parts: Vec<&str> = line.split('|').collect();
-        if parts.len() != 10 {
+        if !(10..=11).contains(&parts.len()) {
             return None;
         }
         Some(Self {
             mode: parts[0].to_owned(),
             challenge: parts[1].to_owned(),
             profile_id: parts[2].to_owned(),
+            profile_key: parts.get(10).map_or_else(String::new, |&k| k.to_owned()),
             nickname: sanitize_nickname(parts[3]),
             score: parts[4].parse().ok()?,
             depth: parts[5].parse().ok()?,
@@ -647,6 +679,9 @@ impl LeaderboardEntry {
         })
     }
 }
+
+/// Lines one player may hold on a board. The Worker applies the same cap.
+pub const PLAYER_PLACES: usize = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Leaderboards {
@@ -663,10 +698,17 @@ impl Leaderboards {
         }
     }
 
-    pub fn top(&self, mode: &str, challenge: &str, limit: usize) -> Vec<&LeaderboardEntry> {
+    /// The mode's best runs, challenges and all, at most `PLAYER_PLACES` for any one player.
+    pub fn top(&self, mode: &str, limit: usize) -> Vec<&LeaderboardEntry> {
+        let mut places: BTreeMap<&str, usize> = BTreeMap::new();
         self.entries
             .iter()
-            .filter(|e| e.mode == mode && e.challenge == challenge)
+            .filter(|e| e.mode == mode)
+            .filter(|e| {
+                let taken = places.entry(&e.profile_id).or_default();
+                *taken += 1;
+                *taken <= PLAYER_PLACES
+            })
             .take(limit)
             .collect()
     }
@@ -872,6 +914,7 @@ mod tests {
 
         let mut p = ProfileData::new("p7", "Sun Walker", 2);
         p.finish = ProfileFinish::Gold;
+        p.outfit = crate::wardrobe::Outfit::decode("Sun Hat,Guard Plates,Long Blades");
         p.achievements.insert("triple_skewer".into());
         p.hub_repairs.insert("fountain".into());
         p.best_depth = 14;
@@ -898,6 +941,7 @@ mod tests {
             mode: "endless".into(),
             challenge: "standard".into(),
             profile_id: "p1".into(),
+            profile_key: String::new(),
             nickname: "One".into(),
             score: 1_500,
             depth: 4,
@@ -910,6 +954,7 @@ mod tests {
             mode: "endless".into(),
             challenge: "standard".into(),
             profile_id: "p2".into(),
+            profile_key: String::new(),
             nickname: "Two".into(),
             score: 4_200,
             depth: 9,
@@ -919,9 +964,20 @@ mod tests {
             shells: vec!["prism_shell".into(), "tether_shell".into()],
         });
         let decoded = Leaderboards::decode(&boards.encode());
-        let top = decoded.top("endless", "standard", 10);
+        let top = decoded.top("endless", 10);
         assert_eq!(top.len(), 2);
         assert_eq!(top[0].nickname, "Two");
         assert_eq!(top[1].nickname, "One");
+
+        // Runs with challenges share the board, and one player holds three lines at most.
+        for score in [5_000, 6_000, 7_000, 8_000] {
+            boards.record(LeaderboardEntry {
+                challenge: "GP".into(),
+                score,
+                ..boards.entries[0].clone()
+            });
+        }
+        let top: Vec<u64> = boards.top("endless", 10).iter().map(|e| e.score).collect();
+        assert_eq!(top, [8_000, 7_000, 6_000, 1_500]);
     }
 }

@@ -480,7 +480,8 @@ impl Gesture {
 }
 
 pub(super) fn animate(
-    time: Res<Time>,
+    mirror: crate::ui::Mirror,
+    time: Res<Time<super::SkaterClock>>,
     session: Res<Session>,
     mut events: MessageReader<SimEvent>,
     mut gesture: Local<Gesture>,
@@ -502,10 +503,11 @@ pub(super) fn animate(
     {
         gesture.begin(Motion::Idle);
     }
-    let preview = game.recall_held && game.shells.iter().any(|s| s.can_recall());
+    let dressing = mirror.open(&session);
+    let preview = !dressing && game.recall_held && game.shells.iter().any(|s| s.can_recall());
     gesture.preview += (f32::from(preview) - gesture.preview) * (1.0 - (-dt * 18.0).exp());
     gesture.age += dt;
-    let slot = game.next_shell();
+    let slot = if dressing { None } else { game.next_shell() };
     let spread = slot.map_or(0.0, |i| {
         let mass = game.shells[i].stats.mass;
         (crate::shells::visual_scale(mass) - 1.0).max(0.0) * 0.35

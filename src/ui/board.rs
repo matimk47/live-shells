@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
-use sim::modes::GameMode;
+use sim::modes::{GameMode, SealSet};
 
 use super::hub_ui::{close_pressed, panel_frame};
 use super::kit::{self, Kit, Slab};
@@ -14,7 +14,8 @@ use crate::persistence::LeaderboardEntry;
 use crate::profiles::ProfileStore;
 use crate::session::Session;
 use crate::ui::{
-    Panel, TEXT_ACCENT, TEXT_BRASS, TEXT_DARK, TEXT_IVORY, TEXT_MUTED, UiFonts, format_score,
+    Panel, TEXT_ACCENT, TEXT_BRASS, TEXT_DARK, TEXT_IVORY, TEXT_MUTED, UiFonts, format_multiplier,
+    format_score,
 };
 
 /// Rows of the board on screen; your own is added below if it falls further down.
@@ -33,6 +34,7 @@ struct Drawn {
     global: bool,
     status: BoardFetchStatus,
     profile: String,
+    revision: u64,
     records: usize,
     waiting: usize,
     device: InputDevice,
@@ -55,9 +57,9 @@ fn mode_at(index: usize) -> GameMode {
     GameMode::ALL[index % GameMode::ALL.len()]
 }
 
-fn fetch(state: &BoardState, session: &Session, online: &mut LeaderboardService) {
+fn fetch(state: &BoardState, online: &mut LeaderboardService) {
     if state.global {
-        online.request_fetch(mode_at(state.mode).id(), &session.run.selected_seals.key());
+        online.request_fetch(mode_at(state.mode).id());
     }
 }
 
@@ -82,7 +84,7 @@ fn handle_input(
         state.global = true;
         state.drawn = None;
         online.flush_pending();
-        fetch(&state, &session, &mut online);
+        fetch(&state, &mut online);
         return;
     }
     if close_pressed(&keys, &pads) {
@@ -120,7 +122,7 @@ fn handle_input(
         changed = true;
     }
     if changed {
-        fetch(&state, &session, &mut online);
+        fetch(&state, &mut online);
     }
 }
 
@@ -128,12 +130,29 @@ fn handle_input(
 fn reached(mode: GameMode, entry: &LeaderboardEntry) -> String {
     if mode.max_chambers().is_some_and(|max| entry.depth >= max) {
         format!(
-            "DONE · {}:{:02}",
+            "Finished · {}:{:02}",
             entry.duration_secs / 60,
             entry.duration_secs % 60
         )
     } else {
         format!("Chamber {}", entry.depth + 1)
+    }
+}
+
+/// The name column: the player, and what their challenge seals multiplied the score by.
+fn player(profiles: &ProfileStore, entry: &LeaderboardEntry) -> String {
+    // A player on this device shows the name they have now, not the one they had then.
+    let name = profiles
+        .name_of(&entry.profile_id)
+        .unwrap_or(&entry.nickname);
+    let seals = SealSet::from_key(&entry.challenge);
+    if seals.is_empty() {
+        name.to_owned()
+    } else {
+        format!(
+            "{name} · challenges {}",
+            format_multiplier(seals.score_percent())
+        )
     }
 }
 
@@ -221,7 +240,6 @@ fn tab(
 fn sync_overlay(
     mut commands: Commands,
     panel: Res<Panel>,
-    session: Res<Session>,
     profiles: Res<ProfileStore>,
     online: Res<LeaderboardService>,
     device: Res<InputDevice>,
@@ -237,13 +255,13 @@ fn sync_overlay(
         return;
     }
     let mode = mode_at(state.mode);
-    let challenge = session.run.selected_seals.key();
-    let status = online.status_for(mode.id(), &challenge);
+    let status = online.status_for(mode.id());
     let next = Drawn {
         mode: state.mode,
         global: state.global,
         status: status.clone(),
         profile: profiles.active().id.clone(),
+        revision: profiles.revision,
         records: profiles.boards.entries.len(),
         waiting: online.pending.len(),
         device: *device,
@@ -257,9 +275,9 @@ fn sync_overlay(
     }
 
     // The global board, or this device's while it cannot be had.
-    let active = &profiles.active().id;
-    let local = profiles.boards.top(mode.id(), &challenge, usize::MAX);
-    let shared = online.cached(mode.id(), &challenge, 50);
+    let active = &profiles.active().uid();
+    let local = profiles.boards.top(mode.id(), usize::MAX);
+    let shared = online.cached(mode.id(), 50);
     let show_global = state.global && !shared.is_empty();
     let listed: Vec<&LeaderboardEntry> = if show_global {
         shared.iter().collect()
@@ -268,18 +286,14 @@ fn sync_overlay(
     } else {
         local.clone()
     };
-    // Profile ids repeat between machines, so global rows are matched by the run itself.
+    // Runs sent before profiles had ids of their own are matched by the run itself.
     let mine: HashSet<(u64, u64)> = local
         .iter()
         .filter(|e| e.profile_id == *active)
         .map(|e| (e.seed, e.score))
         .collect();
     let is_mine = |e: &LeaderboardEntry| {
-        if show_global {
-            mine.contains(&(e.seed, e.score))
-        } else {
-            e.profile_id == *active
-        }
+        e.profile_id == *active || (show_global && mine.contains(&(e.seed, e.score)))
     };
     let my_rank = listed.iter().position(|e| is_mine(e));
     let my_best = local
@@ -310,11 +324,10 @@ fn sync_overlay(
         );
         commands.entity(button).observe(
             move |_: On<PointerClick>,
-                  session: Res<Session>,
                   mut online: ResMut<LeaderboardService>,
                   mut state: ResMut<BoardState>| {
                 state.global = global;
-                fetch(&state, &session, &mut online);
+                fetch(&state, &mut online);
             },
         );
         commands.entity(scopes).add_child(button);
@@ -340,27 +353,15 @@ fn sync_overlay(
         );
         commands.entity(button).observe(
             move |_: On<PointerClick>,
-                  session: Res<Session>,
                   mut online: ResMut<LeaderboardService>,
                   mut state: ResMut<BoardState>| {
                 state.mode = i;
-                fetch(&state, &session, &mut online);
+                fetch(&state, &mut online);
             },
         );
         commands.entity(modes).add_child(button);
     }
     commands.entity(frame).add_child(modes);
-    if !session.run.selected_seals.is_empty() {
-        let seals = kit::text(
-            &mut commands,
-            &fonts.ui,
-            &format!("WITH SEALS · {}", session.run.selected_seals.label()),
-            12.0,
-            TEXT_ACCENT,
-        );
-        commands.entity(frame).add_child(seals);
-    }
-
     // Your best.
     let card = commands
         .spawn((
@@ -393,13 +394,13 @@ fn sync_overlay(
         })
         .id();
     let (standing, detail) = match my_best {
-        None => ("No run of yours here yet".to_owned(), String::new()),
+        None => ("You have no runs here yet".to_owned(), String::new()),
         Some(e) => (
             my_rank.map_or_else(
                 || "Not on this board".to_owned(),
                 |i| format!("Rank {} of {}", i + 1, listed.len()),
             ),
-            format!("{} · best combo x{}", reached(mode, e), e.best_combo.max(1)),
+            format!("{} · best combo ×{}", reached(mode, e), e.best_combo.max(1)),
         ),
     };
     let standing = kit::text(&mut commands, &fonts.ui, &standing, 17.0, TEXT_ACCENT);
@@ -451,7 +452,7 @@ fn sync_overlay(
                 &fonts,
                 [
                     &(i + 1).to_string(),
-                    &entry.nickname,
+                    &player(&profiles, entry),
                     &format_score(entry.score),
                     &reached(mode, entry),
                 ],
@@ -466,11 +467,12 @@ fn sync_overlay(
     let note = match (state.global, &status) {
         (true, BoardFetchStatus::Loading) => Some("Fetching the global board…".to_owned()),
         (true, BoardFetchStatus::Offline(_)) => {
-            Some("Offline · showing runs from this device".to_owned())
+            Some("Can't reach the online board · showing this device".to_owned())
         }
-        _ if !online.pending.is_empty() => {
-            Some(format!("{} runs waiting to upload", online.pending.len()))
-        }
+        _ if !online.pending.is_empty() => Some(match online.pending.len() {
+            1 => "1 run waiting to upload".to_owned(),
+            n => format!("{n} runs waiting to upload"),
+        }),
         _ => None,
     };
     if let Some(note) = note {

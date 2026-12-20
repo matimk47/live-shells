@@ -2,6 +2,47 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## 2026-12-20 — Leaderboards, wording and desktop fixes
+
+- Profiles got unique ids and names, boards merged challenge runs with score bonuses and a cap of
+  three lines per player. Deployed the Worker and released this as 0.3.0.
+- Player-facing text was rewritten in plain words: no "seals", "skewers" or "opener".
+- The press that opens the mirror no longer acts in it; `curl` opens no window on Windows.
+- A Wayland idle inhibitor stops the screen locking during gamepad play. `winit` has none.
+
+## 2026-12-20 — Mirror animation
+
+- Kept the skater, scarf and cloak finish moving while the mirror pauses gameplay.
+- Separated wardrobe edits from courtyard rebuilds so changing a look leaves the doors in place.
+
+## 2026-12-20 — Mirror wardrobe
+
+- Added a live, rotatable courtyard portrait with three independent apparel slots saved per profile.
+- Three styles are available immediately and six more come from achievements, including credit for prior progress.
+
+## 2026-12-20 — Enemy death animations
+
+- Enemies tumble from their last pose into the existing dust burst. Their meshes and paints are reused without keeping threats or collision alive.
+
+## 2026-12-20 — Perfect catch outline
+
+- Charged gems keep their shell colour inside a gold rim in the clip and loadout.
+
+## 2026-12-20 — Softer flagstones
+
+- Varied course heights, enlarged the stones and softened mortar, bevels and inlays across rooms.
+
+## 2026-12-20 — Courtyard stations and paving
+
+- Tilted the profile mirror, built a winners’ podium for scores and reshaped the practice stands.
+- Hid distant door arrows inside the hall and compacted the F1 practice readout.
+- Moved strip and ring inlays into the ground shader so stone joints, wear and growth continue through them.
+
+## 2026-12-20 — Sanctum Courtyard
+
+- Added a split-stone compass, station landings, stepped lanterns and twin faceted basins.
+- Courtyard and chamber doors share a keyed stone arch and a fitted portal veil. Locked mode gates have grilles and open gates have illuminated approach arrows.
+
 ## Orb tweaks: Vortex, Arc, Prism (2026-12-20)
 
 - Vortex launches at 0.65 speed (was 0.9). Its reach, pull, ring and lens now grow with the share

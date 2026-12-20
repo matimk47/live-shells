@@ -1,5 +1,6 @@
 //! Cloaked skater, spring scarf, shield petals, aim pointer and dash ring.
 
+mod apparel;
 mod hands;
 
 use std::f32::consts::FRAC_PI_2;
@@ -39,20 +40,45 @@ struct Scarf {
     mesh: Handle<Mesh>,
     ready: bool,
     last_layout: Option<u32>,
+    last_back: Vec3,
+    in_mirror: bool,
+}
+
+// Only the skater keeps moving in the mirror. Accumulate deltas so switching
+// between real time and game time never jumps to a different animation phase.
+#[derive(Default)]
+pub(crate) struct SkaterClock;
+
+pub(crate) fn tick_skater(
+    mirror: crate::ui::Mirror,
+    session: Res<Session>,
+    game: Res<Time>,
+    real: Res<Time<Real>>,
+    mut clock: ResMut<Time<SkaterClock>>,
+) {
+    clock.advance_by(if mirror.open(&session) {
+        real.delta()
+    } else {
+        game.delta()
+    });
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Startup, spawn).add_systems(
-        Update,
-        (
-            follow,
-            scarf.after(follow).after(hands::animate),
-            hands::animate,
-            ground_marks,
-            studs,
-            petals,
-        ),
-    );
+    app.init_resource::<Time<SkaterClock>>()
+        .add_systems(PreUpdate, tick_skater)
+        .add_systems(Startup, spawn)
+        .add_systems(
+            Update,
+            (
+                follow,
+                scarf.after(follow).after(hands::animate),
+                hands::animate,
+                apparel::dress,
+                ground_marks,
+                studs,
+                petals,
+            ),
+        );
 }
 
 /// An ivory travelling coat on twin runners.
@@ -231,11 +257,14 @@ fn spawn(mut commands: Commands, style: Res<Style>, mut meshes: ResMut<Assets<Me
         mesh: scarf_mesh,
         ready: false,
         last_layout: None,
+        last_back: Vec3::Z,
+        in_mirror: false,
     });
 }
 
 fn follow(
-    time: Res<Time>,
+    mirror: crate::ui::Mirror,
+    time: Res<Time<SkaterClock>>,
     fixed: Res<Time<Fixed>>,
     session: Res<Session>,
     view: Single<(&mut Transform, &mut Visibility), With<PlayerView>>,
@@ -290,6 +319,11 @@ fn follow(
     transform.rotate_local_x(pitch_lean);
     transform.rotate_local_z(roll_lean);
 
+    if mirror.open(&session) {
+        transform.rotation = Quat::from_rotation_y(std::f32::consts::PI + 0.36 + mirror.turn());
+        *visibility = Visibility::Inherited;
+        return;
+    }
     // Blinks while recovering from a hit; a shimmer shows its own ring instead.
     let hidden =
         player.invuln > 0.0 && player.shimmer <= 0.0 && (time.elapsed_secs() * 12.0).sin() < -0.3;
@@ -301,7 +335,8 @@ fn follow(
 }
 
 fn scarf(
-    time: Res<Time>,
+    mirror: crate::ui::Mirror,
+    time: Res<Time<SkaterClock>>,
     skater: Single<&Transform, With<PlayerView>>,
     torso: Single<&Transform, With<hands::Rig>>,
     session: Res<Session>,
@@ -318,6 +353,7 @@ fn scarf(
     let dt = time.delta_secs().min(0.033);
 
     // A skater shrunk into a door takes the scarf along.
+    let dressing = mirror.open(&session);
     if !scarf.ready || scarf.last_layout != Some(session.layout) || skater.scale.x < 0.7 {
         scarf.ready = true;
         scarf.last_layout = Some(session.layout);
@@ -325,12 +361,29 @@ fn scarf(
             scarf.nodes[i] = anchor + back * (i as f32 * SCARF_STEP);
             scarf.vel[i] = Vec3::ZERO;
         }
+    } else if dressing || scarf.in_mirror {
+        // Carry the existing folds and momentum around the collar, including
+        // the abrupt change from aiming to facing the mirror and back.
+        let old = scarf.last_back;
+        let turn = Quat::from_rotation_y(old.cross(back).y.atan2(old.dot(back)));
+        let collar = scarf.nodes[0];
+        for i in 2..SCARF_NODES {
+            scarf.nodes[i] = anchor + turn * (scarf.nodes[i] - collar);
+            scarf.vel[i] = turn * scarf.vel[i];
+        }
     }
+    scarf.in_mirror = dressing;
+    scarf.last_back = back;
 
     scarf.nodes[0] = anchor;
     scarf.nodes[1] = anchor + back * SCARF_STEP;
 
-    let wind_dir = Vec3::new(0.65, 0.0, 0.76);
+    // A cross breeze lets the loose end read beside the shoulders.
+    let wind_dir = if dressing {
+        back.cross(Vec3::Y) * 1.65
+    } else {
+        Vec3::new(0.65, 0.0, 0.76)
+    };
     for i in 2..SCARF_NODES {
         let wave = (elapsed * 7.2 - i as f32 * 0.8).sin() * 1.3;
         let gust = Vec3::new(
@@ -421,6 +474,7 @@ fn studs(
 }
 
 fn ground_marks(
+    mirror: crate::ui::Mirror,
     fixed: Res<Time<Fixed>>,
     session: Res<Session>,
     style: Res<Style>,
@@ -428,7 +482,7 @@ fn ground_marks(
 ) {
     const HEIGHT: f32 = 0.04;
     let game = &session.game;
-    if gate_sink(session.run.transition) > 0.0 {
+    if mirror.open(&session) || gate_sink(session.run.transition) > 0.0 {
         return;
     }
     let pos = game
@@ -500,6 +554,7 @@ fn ground_marks(
 }
 
 fn petals(
+    mirror: crate::ui::Mirror,
     time: Res<Time>,
     session: Res<Session>,
     mut query: Query<(&ShieldPetal, &mut Transform, &mut Visibility)>,
@@ -521,7 +576,7 @@ fn petals(
     let count = alive.max(1) as f32;
     let orbit_r = 1.05 + pop_t * 0.42;
     let base_scale = Vec3::new(0.7, 1.65, 0.35);
-    let gone = gate_sink(session.run.transition) > 0.3;
+    let gone = mirror.open(&session) || gate_sink(session.run.transition) > 0.3;
     for (petal, mut at, mut vis) in &mut query {
         if petal.0 < alive && !gone {
             *vis = Visibility::Visible;

@@ -20,8 +20,10 @@
     exits: [],
     inlays: [
         // Central compass ring.
+        Ring(center: (0.0, 0.0), radius: 2.56, width: 3.1),
+        Ring(center: (0.0, 0.0), radius: 6.4, width: 1.8),
         Ring(center: (0.0, 0.0), radius: 5.2, width: 0.22, tone: Brass),
-        Ring(center: (0.0, 0.0), radius: 4.6, width: 0.32, tone: Dark),
+        Ring(center: (0.0, 0.0), radius: 4.19, width: 0.12, tone: Dark),
         // North grand axis to the Normal Run Gate.
         Strip(center: (0.0, -9.8), half: (2.4, 5.2)),
         Strip(center: (-2.7, -9.8), half: (0.12, 5.2), tone: Brass),
@@ -34,6 +36,14 @@
         Strip(center: (-11.6, 0.0), half: (6.4, 1.8)),
         // East axis to the Mode Gates.
         Strip(center: (11.6, 0.0), half: (6.4, 1.8)),
+        // Paired basins and the three station landings.
+        Ring(center: (-7.4, -4.8), radius: 2.45, width: 0.62, tone: Dark),
+        Ring(center: (7.4, -4.8), radius: 2.45, width: 0.62, tone: Dark),
+        Strip(center: (-15.4, -6.2), half: (4.4, 1.65)),
+        Strip(center: (-15.4, -4.45), half: (4.4, 0.07), tone: Brass),
+        Ring(center: (-18.0, 0.0), radius: 2.3, width: 0.32, tone: Dark),
+        Ring(center: (0.0, 13.4), radius: 2.7, width: 0.42, tone: Dark),
+        Ring(center: (0.0, 13.4), radius: 3.0, width: 0.1, tone: Brass),
         // The Challenge Seal braziers' quiet corner.
         Ring(center: (15.8, 10.2), radius: 2.5, width: 0.16, tone: Brass),
         // The way into the Practice Hall, and the ring the dummies stand on.
@@ -52,7 +62,7 @@
         (kind: Pot, at: (5.3, -17.0)),
         (kind: Bench, at: (-11.5, 16.2), turn_deg: 0.0),
         (kind: Bench, at: (11.5, 16.2), turn_deg: 0.0),
-        (kind: Crate, at: (17.2, 13.4), turn_deg: 12.0),
-        (kind: Barrel, at: (16.0, 14.0)),
+        (kind: Planter, at: (17.2, 13.4), turn_deg: 12.0),
+        (kind: Amphora, at: (16.0, 14.0)),
     ],
 )

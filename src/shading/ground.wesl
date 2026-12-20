@@ -21,7 +21,7 @@ struct Ground {
     moss: vec4<f32>,
     // rgb: glow colour, a: strength, which rises towards night.
     glow: vec4<f32>,
-    // x: number of edges, y: number of posts.
+    // Edge, post and inlay counts, then hub compass flag.
     counts: vec4<f32>,
     // Centre x and z, radius.
     ponds: array<vec4<f32>, 4>,
@@ -31,14 +31,16 @@ struct Ground {
     edges: array<vec4<f32>, 64>,
     // Pillars: centre x and z, radius.
     posts: array<vec4<f32>, 16>,
+    designs: array<vec4<f32>, 64>,
+    cuts: array<vec4<f32>, 64>,
 }
 
 @group(constants::MATERIAL_BIND_GROUP) @binding(100) var<uniform> ground: Ground;
 
 const RING_LIFE: f32 = 0.9;
 const TAU: f32 = 6.2831853;
-const ROW: f32 = 1.7;
-const WIDE: f32 = 2.5;
+const ROW: f32 = 2.15;
+const WIDE: f32 = 3.05;
 
 // Integer bit-mix hash: uniform across GPUs and free of sine-precision artefacts.
 fn hash22(cell: vec2<f32>) -> vec2<f32> {
@@ -85,33 +87,44 @@ struct Flag {
     local: vec2<f32>,
 }
 
-fn joint(column: f32, row: f32) -> f32 {
-    return (column + (hash22(vec2<f32>(column, row)).x - 0.5) * 0.62) * WIDE;
+// Adjacent courses share each boundary. With offsets below half a cell,
+// the containing interval is always the nominal one or its immediate neighbour.
+fn joint(index: f32, seed: f32, spacing: f32, spread: f32) -> f32 {
+    return (index + (hash22(vec2<f32>(index, seed)).x - 0.5) * spread) * spacing;
 }
 
-// Rows of stones of uneven width, some split into two courses, all cut slightly crooked.
+// Cell index and its two limits.
+fn interval(at: f32, seed: f32, spacing: f32, spread: f32) -> vec3<f32> {
+    var index = floor(at / spacing);
+    var low = joint(index, seed, spacing, spread);
+    var high = joint(index + 1.0, seed, spacing, spread);
+    if at < low {
+        index -= 1.0;
+        high = low;
+        low = joint(index, seed, spacing, spread);
+    } else if at >= high {
+        index += 1.0;
+        low = high;
+        high = joint(index + 1.0, seed, spacing, spread);
+    }
+    return vec3<f32>(index, low, high);
+}
+
 fn paving(p: vec2<f32>) -> Flag {
     let wobble = vec2<f32>(noise(p * 1.1 + 3.1), noise(p * 1.1 + 17.7)) - 0.5;
-    let q = p + wobble * 0.13;
-    let row = floor(q.y / ROW);
+    let q = p + wobble * 0.10;
+    let course = interval(q.y, 751.0, ROW, 0.42);
+    let row = course.x;
+    var bottom = course.y;
+    var top = course.z;
     let x = q.x + hash22(vec2<f32>(row, 7.0)).x * WIDE;
-    var column = floor(x / WIDE);
-    var left = joint(column, row);
-    var right = joint(column + 1.0, row);
-    if x < left {
-        column -= 1.0;
-        right = left;
-        left = joint(column, row);
-    } else if x >= right {
-        column += 1.0;
-        left = right;
-        right = joint(column + 1.0, row);
-    }
-    var bottom = row * ROW;
-    var top = bottom + ROW;
+    let slab = interval(x, row, WIDE, 0.62);
+    let column = slab.x;
+    let left = slab.y;
+    let right = slab.z;
     var id = vec2<f32>(column, row * 3.0);
-    if hash22(vec2<f32>(column * 5.0 + 1.0, row * 9.0 + 2.0)).y < 0.3 {
-        let mid = bottom + ROW * (0.42 + hash22(vec2<f32>(row, column)).y * 0.16);
+    if top - bottom > ROW && hash22(vec2<f32>(column * 5.0 + 1.0, row * 9.0 + 2.0)).y < 0.35 {
+        let mid = bottom + (top - bottom) * (0.42 + hash22(vec2<f32>(row, column)).y * 0.16);
         if q.y < mid {
             top = mid;
             id.y += 1.0;
@@ -123,7 +136,7 @@ fn paving(p: vec2<f32>) -> Flag {
     let across = select(vec2<f32>(x - left, -1.0), vec2<f32>(right - x, 1.0), right - x < x - left);
     let along = select(vec2<f32>(q.y - bottom, -1.0), vec2<f32>(top - q.y, 1.0), top - q.y < q.y - bottom);
     // Edges and corners are cut flat, so each chamfer is one facet.
-    let corner = (across.x + along.x - 0.2) * 0.7071;
+    let corner = (across.x + along.x - 0.14) * 0.7071;
     let d = min(min(across.x, along.x), corner);
     var dir = select(vec2<f32>(0.0, along.y), vec2<f32>(across.y, 0.0), across.x < along.x);
     if corner < min(across.x, along.x) {
@@ -239,7 +252,7 @@ fn medallion(p: vec2<f32>, time: f32, s: ptr<function, SurfaceSample>) {
 
     (*s).color *= mix(1.0, 0.82, disc);
     let brass = max(line_mask(ring_d, 0.045), max(line_mask(star_d, 0.04), line_mask(spoke_d, 0.03)));
-    (*s).color = mix((*s).color, ground.trim.rgb * 0.8, brass * 0.85);
+    (*s).color = mix((*s).color, ground.trim.rgb * 0.8, brass * 0.58);
     (*s).roughness = mix((*s).roughness, 0.7, brass);
 
     // The runes light up one after another, slowly, round the ring.
@@ -251,39 +264,71 @@ fn medallion(p: vec2<f32>, time: f32, s: ptr<function, SurfaceSample>) {
     (*s).emit += ground.glow.rgb * ground.glow.a * 0.25 * line_mask(abs(r - 6.0), 0.03);
 }
 
+// Signed distance to the nearest edge of each union. Crossing two paths
+// of one tone leaves a continuous surface instead of a seam at the overlap.
+fn inlay_distances(p: vec2<f32>) -> vec3<f32> {
+    var distances = vec3<f32>(100.0);
+    for (var i = 0; i < i32(ground.counts.z); i++) {
+        let design = ground.designs[i];
+        let cut = ground.cuts[i];
+        let delta = p - design.xy;
+        var d: f32;
+        if cut.z > 0.5 {
+            d = abs(length(delta) - design.z) - design.w;
+        } else {
+            let local = vec2<f32>(dot(delta, cut.xy), dot(delta, vec2<f32>(-cut.y, cut.x)));
+            let sides = abs(local) - design.zw;
+            d = max(sides.x, sides.y);
+        }
+        let tone = i32(cut.w);
+        distances[tone] = min(distances[tone], d);
+    }
+    return distances;
+}
+
 fn flagstones(p: vec2<f32>, base: vec3<f32>, time: f32) -> SurfaceSample {
     let flag = paving(p);
     let r = hash22(flag.id);
 
     // One of four tones to a stone, warmer or cooler now and then.
-    var color = base * (0.84 + floor(r.x * 4.0) * 0.1);
-    color *= mix(vec3<f32>(1.0), vec3<f32>(1.12, 1.0, 0.88), step(0.8, r.y));
-    color *= mix(vec3<f32>(1.0), vec3<f32>(0.88, 0.96, 1.12), step(r.y, 0.18));
+    var color = base * (0.91 + floor(r.x * 4.0) * 0.05);
+    color *= mix(vec3<f32>(1.0), vec3<f32>(1.055, 1.0, 0.945), step(0.8, r.y));
+    color *= mix(vec3<f32>(1.0), vec3<f32>(0.945, 0.98, 1.055), step(r.y, 0.18));
     // Whole stones weathered together in broad patches.
     let weather = fbm(flag.centre * 0.085);
-    color *= mix(vec3<f32>(1.0), vec3<f32>(0.74, 0.76, 0.88), step(0.58, weather));
-    color *= mix(1.0, 1.14, step(weather, 0.38));
+    color *= mix(vec3<f32>(1.0), vec3<f32>(0.86, 0.87, 0.93), step(0.58, weather));
+    color *= mix(1.0, 1.07, step(weather, 0.38));
 
     let aa = max(fwidth(p.x), fwidth(p.y));
+    // Change the stone before cracks, bevels, mortar and moss are applied.
+    // Recess the cut edge and keep the warm trim narrow even at a distance.
+    let cuts = inlay_distances(p);
+    let fill = vec3<f32>(1.0) - smoothstep(vec3<f32>(-aa), vec3<f32>(aa), cuts);
+    color *= mix(vec3<f32>(1.0), vec3<f32>(1.21, 1.18, 1.15), fill.x);
+    color *= mix(vec3<f32>(1.0), vec3<f32>(0.69, 0.72, 0.78), fill.y);
+    color = mix(color, ground.trim.rgb * (0.78 + r.x * 0.18), fill.z * 0.66);
+    let groove = min(abs(cuts.x), min(abs(cuts.y), abs(cuts.z)));
+    color *= 0.87 + 0.13 * smoothstep(0.0, 0.045 + aa, groove);
+
     let tilt = (r - 0.5) * 0.09;
     var slope = tilt;
     // A few stones are split across, the two halves settled at different angles.
-    if fract(r.x * 13.0) < ground.marks.y * 0.45 {
+    if fract(r.x * 13.0) < ground.marks.y * 0.3 {
         let turn = fract(r.y * 17.0) * TAU;
         let line = dot(flag.local, vec2<f32>(cos(turn), sin(turn))) + (fract(r.x * 29.0) - 0.5) * 0.4;
         slope += vec2<f32>(cos(turn), sin(turn)) * select(-0.09, 0.09, line > 0.0);
-        color *= 1.0 - (1.0 - smoothstep(0.01, 0.012 + aa, abs(line))) * 0.35;
+        color *= 1.0 - (1.0 - smoothstep(0.01, 0.012 + aa, abs(line))) * 0.21;
     }
 
     // The chamfer round each stone.
-    let chamfer = 1.0 - smoothstep(0.11 - aa * 0.5, 0.11 + aa * 0.5, flag.d);
-    let lean = mix(slope, flag.dir * 0.85, chamfer);
+    let chamfer = 1.0 - smoothstep(0.085 - aa * 0.5, 0.085 + aa * 0.5, flag.d);
+    let lean = mix(slope, flag.dir * 0.38, chamfer);
     var normal = normalize(vec3<f32>(lean.x, 1.0, lean.y));
-    color *= 1.0 - chamfer * 0.08;
+    color *= 1.0 - chamfer * 0.04;
 
     let gap = 1.0 - smoothstep(0.03 - aa * 0.5, 0.03 + aa * 0.5, flag.d);
     let mortar = base * ground.shade.rgb * 1.1;
-    color = mix(color, mortar, gap);
+    color = mix(color, mortar, gap * 0.56);
 
     // Growth in angular patches: each little facet is all moss or none.
     let tuft = facets(p * 3.2, 0.0);
@@ -312,7 +357,9 @@ fn evaluate_floor(p: vec2<f32>, base: vec3<f32>, time: f32) -> SurfaceSample {
 
     let near = clearance(p);
     var s = flagstones(p, base, time);
-    medallion(p, time, &s);
+    if ground.counts.w < 0.5 {
+        medallion(p, time, &s);
+    }
 
     if shore > 0.0 {
         // A damp rim of darker stone round each pool.

@@ -11,6 +11,8 @@ use bevy::text::LetterSpacing;
 use sim::shell::ShellState;
 
 use super::kit::{self, Art, GEM_GOLD, Kit, Legend, Slab, SlabMaterial};
+use sim::content::Tag;
+
 use crate::GameContent;
 use crate::input::InputDevice;
 use crate::sandbox::Sandbox;
@@ -71,8 +73,10 @@ struct LoadoutFooter;
 
 fn footer_legend(device: InputDevice) -> &'static str {
     match device {
-        InputDevice::Gamepad => "A + D-PAD  Reorder · X  Opener · Y / B  Close",
-        InputDevice::Kbm => "DRAG  Reorder · RIGHT CLICK / F  Opener · TAB / ESC  Close",
+        InputDevice::Gamepad => "A + D-PAD  Move shell · X  Shoot this first · Y / B  Close",
+        InputDevice::Kbm => {
+            "DRAG  Move shell · RIGHT CLICK / F  Shoot this first · TAB / ESC  Close"
+        }
     }
 }
 
@@ -346,9 +350,9 @@ fn sync_loadout(
     for (role, mut text, mut color) in &mut roles {
         let i = role.0;
         let (label, col) = if carried(i) {
-            ("SWAP", GEM_GOLD)
+            ("MOVING", GEM_GOLD)
         } else if i == game.opener {
-            ("OPENER", if lit(i) { BRASS_ON_STONE } else { TEXT_BRASS })
+            ("FIRST", if lit(i) { BRASS_ON_STONE } else { TEXT_BRASS })
         } else if game.up_next() == Some(i) {
             ("NEXT", if lit(i) { TEAL_ON_STONE } else { TEXT_ACCENT })
         } else {
@@ -369,13 +373,13 @@ fn sync_loadout(
             (Inspector::Title, _) => name.clone(),
             (Inspector::Desc, _) => summary.to_owned(),
             (Inspector::Stats, Some(def)) => format!(
-                "DMG {:.1}   ·   SPD {:.2}×   ·   MASS {:.1}   ·   BOUNCES {}",
+                "Damage {:.1}   ·   Speed {:.2}×   ·   Weight {:.1}   ·   Bounces {}",
                 def.damage, def.speed_scale, def.mass, def.max_bounces
             ),
             (Inspector::Tags, Some(def)) => def
                 .tags
                 .iter()
-                .map(|t| format!("{t:?}").to_uppercase())
+                .map(|&t| tag_name(t))
                 .collect::<Vec<_>>()
                 .join("  ·  "),
             _ => continue,
@@ -386,16 +390,29 @@ fn sync_loadout(
     }
 }
 
+fn tag_name(tag: Tag) -> &'static str {
+    match tag {
+        Tag::Bouncy => "BOUNCES",
+        Tag::Conductive => "CARRIES SHOCK",
+        Tag::Breakable => "BREAKABLE",
+        Tag::Explosive => "EXPLODES",
+        Tag::Movable => "CAN BE PUSHED",
+        Tag::Heavy => "HEAVY",
+        Tag::Magnetic => "PULLS THINGS",
+        Tag::Reflector => "REFLECTS",
+    }
+}
+
 fn shell_description(behavior_id: &str) -> &'static str {
     match behavior_id {
-        "kinetic_standard" => "Clean, crisp ricochet built for reliable bank shots and skewers.",
-        "heavy_slug" => "Massive knockback slug that bowls boulders and shoves shielded foes.",
-        "tether" => "Strings a conductive cutting wire to a paired shell; drag it back on recall.",
-        "prism" => "Throws two light shards off every bounce and hit to sweep tight corridors.",
-        "vortex" => "A slow orb whose pull on loose foes and hazards builds as it loses speed.",
-        "arc" => "Curves sideways with your skate momentum to bend shots around cover.",
-        "curved" | "curved_recall" => "Recalls in a wide sweeping arc following your movement.",
-        _ => "Special shell behavior loaded from content.",
+        "kinetic_standard" => "A plain shell that bounces true. Good for trick shots off walls.",
+        "heavy_slug" => "Slow and heavy. Sends boulders rolling and shoves shielded enemies.",
+        "tether" => "Strings a wire to another shell. Recall either one to cut through enemies.",
+        "prism" => "Throws off two small shards every time it bounces or hits something.",
+        "vortex" => "A slow orb that pulls loose things in, harder the slower it gets.",
+        "arc" => "Curves the way you were moving, so you can shoot around cover.",
+        "curved" | "curved_recall" => "Swings back in a wide arc, out to the side you are moving.",
+        _ => "A special shell.",
     }
 }
 
@@ -449,12 +466,12 @@ fn spawn_loadout(
             art.slab(Slab::Panel),
         ))
         .id();
-    kit::heading(commands, &art.kit, fonts, panel, "CLIP LOADOUT", 26.0);
+    kit::heading(commands, &art.kit, fonts, panel, "YOUR SHELLS", 26.0);
 
     let slot_count = kit::text(
         commands,
         &fonts.ui,
-        &format!("{count} of {cap} slots filled"),
+        &format!("{count} of {cap} shell slots filled"),
         12.5,
         TEXT_BRASS,
     );
@@ -474,13 +491,9 @@ fn spawn_loadout(
         let shell = &game.shells[i];
         let def = content.0.shell_def(&kit.id);
         let name = def.map_or_else(|| kit.id.to_string(), |d| d.name.clone());
-        let color = if shell.supercharged {
-            GEM_GOLD
-        } else {
-            kit.color
-                .map(|[r, g, b]| Color::srgb_u8(r, g, b))
-                .unwrap_or(TEXT_ACCENT)
-        };
+        let color = kit
+            .color
+            .map_or(TEXT_ACCENT, |[r, g, b]| Color::srgb_u8(r, g, b));
         let slot_index = i;
         let card = commands
             .spawn((
@@ -577,7 +590,12 @@ fn spawn_loadout(
             slot: i,
             rest: TEXT_MUTED,
         });
-        let gem = art.gem(commands, color, 36.0);
+        let gem = if shell.supercharged {
+            let material = art.kit.own_gem(&mut art.materials, color, 36.0, true);
+            commands.spawn((kit::gem_node(36.0), material)).id()
+        } else {
+            art.gem(commands, color, 36.0)
+        };
         let name_node = kit::text(commands, &fonts.display, &name, 13.0, TEXT_IVORY);
         commands.entity(name_node).insert((
             SlotInk {

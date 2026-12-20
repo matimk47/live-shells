@@ -311,7 +311,7 @@ fn place_plates(
             let at = pixel.to_window(viewport, size) / unit;
             let inside = at.cmpge(Vec2::ZERO).all() && at.cmple(screen).all();
             let held = at.clamp(low, high);
-            if !plate.pin && !inside {
+            if !inside && (!plate.pin || skater.x < crate::session::PRACTICE_HALL_X) {
                 continue;
             }
             // Only a door that is really out of view gets an arrow.

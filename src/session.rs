@@ -317,8 +317,8 @@ impl Session {
         self.run.drop_in = DROP_IN_SECS;
         self.run.phase = RunPhase::Playing;
         self.run.transition = TransitionPhase::None;
-        self.run.banner_title = "SANCTUM COURTYARD".into();
-        self.run.banner_sub = "HOME".into();
+        self.run.banner_title = "COURTYARD".into();
+        self.run.banner_sub = "WALK THROUGH A DOOR TO PLAY".into();
         self.run.banner_timer = BANNER_SECS;
         self.sync_hub_seals(catalog);
         self.layout += 1;
@@ -396,6 +396,7 @@ impl Session {
         let rules = RunRules::for_mode(GameMode::Endless, seals);
         self.game.tunables.ricochet_only = rules.ricochet_only;
         self.game.tunables.force_conductive = rules.all_conductive;
+        self.game.tunables.score_percent = seals.score_percent();
 
         let target_clip = rules.clip_size(0);
         let old_clip = self.game.shells.len();
@@ -454,6 +455,7 @@ impl Session {
         game.tunables.combo_decay_secs = rules.combo_decay_secs;
         game.tunables.ricochet_only = rules.ricochet_only;
         game.tunables.force_conductive = rules.all_conductive;
+        game.tunables.score_percent = rules.seals.score_percent();
         game.best_combo = self.run.best_combo;
         game.player.max_petals = rules.max_petals;
         game.player.petals = rules.max_petals;
@@ -521,6 +523,10 @@ impl Session {
         *self = resumed;
         self.throwaway = throwaway;
         self.game.tunables = keep_tunables;
+        // A saved run has no seals, whichever are lit in the courtyard.
+        self.game.tunables.ricochet_only = self.run.rules.ricochet_only;
+        self.game.tunables.force_conductive = self.run.rules.all_conductive;
+        self.game.tunables.score_percent = self.run.rules.seals.score_percent();
         self.layout = next_layout;
         true
     }
@@ -649,12 +655,12 @@ impl Session {
         self.run.banner_title = name;
         let chamber = if self.run.is_warden {
             if let Some(total) = self.run.rules.max_chambers {
-                format!("WARDEN {} / {}", self.run.depth + 1, total)
+                format!("BOSS {} OF {}", self.run.depth + 1, total)
             } else {
-                "SANCTUM WARDEN".into()
+                "BOSS FIGHT".into()
             }
         } else if let Some(total) = self.run.rules.max_chambers {
-            format!("CHAMBER {} / {}", self.run.depth + 1, total)
+            format!("CHAMBER {} OF {}", self.run.depth + 1, total)
         } else {
             format!("CHAMBER {}", self.run.depth + 1)
         };
@@ -678,6 +684,7 @@ impl Session {
         game.tunables.combo_decay_secs = self.run.rules.combo_decay_secs;
         game.tunables.ricochet_only = self.run.rules.ricochet_only;
         game.tunables.force_conductive = self.run.rules.all_conductive;
+        game.tunables.score_percent = self.run.rules.seals.score_percent();
         game.player.max_petals = self.run.rules.max_petals;
         game.player.petals = self.game.player.petals.clamp(1, game.player.max_petals);
         game.score = self.game.score;
@@ -937,7 +944,7 @@ impl Session {
             .find(|s| s.id == id)
             .map(|s| s.name.to_uppercase());
         self.run.banner_title = name.unwrap_or_default();
-        self.run.banner_sub = "LOADED".into();
+        self.run.banner_sub = "SELECTED".into();
         self.run.banner_timer = BANNER_SECS * 0.6;
         events.push(Event::ShellSelected { slot });
     }
@@ -1241,7 +1248,7 @@ fn step(
     if cleared && !session.hub {
         if session.live_run && session.run.rules.is_finale_depth(session.run.depth) {
             session.run.phase = RunPhase::Victory { timer: 0.0 };
-            session.run.banner_title = "ASCENT COMPLETE".into();
+            session.run.banner_title = "RUN COMPLETE".into();
             session.run.banner_sub = session.run.rules.mode.label().into();
             session.run.banner_timer = BANNER_SECS;
             if !is_demo {
@@ -1250,9 +1257,9 @@ fn step(
         } else {
             session.run.banner_title = "CHAMBER CLEARED".into();
             session.run.banner_sub = if session.run.archways.is_empty() {
-                "+SPEED".into()
+                "YOU SKATE FASTER".into()
             } else {
-                "GATES OPEN · +SPEED".into()
+                "PICK A DOOR · YOU SKATE FASTER".into()
             };
             session.run.banner_timer = BANNER_SECS;
         }

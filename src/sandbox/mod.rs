@@ -262,6 +262,7 @@ fn describe(body: &Body) -> String {
 }
 
 fn readout(
+    fonts: Res<crate::ui::UiFonts>,
     mut commands: Commands,
     sandbox: Res<Sandbox>,
     session: Res<Session>,
@@ -286,11 +287,13 @@ fn readout(
         .map_or("?", |r| r.name.as_str());
     let ids = spawnables(&content);
     let controls = match *device {
-        InputDevice::Gamepad => "D-pad pick  LB act  X clear  Y clip  R3 reset  View leave",
-        InputDevice::Kbm => "Arrows pick  T act  C clear  K clip  R reset  F1 leave",
+        InputDevice::Gamepad => {
+            "D-pad: choose  LB: use  X: clear  Y: your shells  R3: reset  View: leave"
+        }
+        InputDevice::Kbm => "Arrows: choose  T: use  C: clear  K: your shells  R: reset  F1: leave",
     };
     let mut lines = vec![
-        format!("SANDBOX  |  {region}  |  aim: {:?}", *source),
+        format!("PRACTICE ROOM  |  aiming with: {:?}", *source),
         controls.into(),
     ];
     for (i, row) in ROWS.into_iter().enumerate() {
@@ -305,9 +308,9 @@ fn readout(
                 format!("mod: < {} > {on}", d.name)
             }),
             Row::Pedestals => format!("pedestals: < {:?} >", sandbox.show),
-            Row::Clip => format!("clip: {}", game.shells.len()),
+            Row::Clip => format!("shells: {}", game.shells.len()),
             Row::Region => format!("region: {region}"),
-            Row::Drag => format!("flight drag: {:.1}", game.tunables.flight_drag),
+            Row::Drag => format!("shell slowdown: {:.1}", game.tunables.flight_drag),
             Row::RecallSpeed => format!("recall speed: {:.0}", game.tunables.recall_end_speed),
             Row::Assist => format!("aim assist: {:.1}", game.tunables.assist_strength),
         };
@@ -320,7 +323,7 @@ fn readout(
         .zip(&game.kits)
         .map(|(s, k)| format!("{} {:?}", k.id, s.state))
         .collect();
-    lines.push(format!("clip: {}", clip.join("  |  ")));
+    lines.push(format!("shells: {}", clip.join("  |  ")));
 
     let point = focus(&session, *source, &pointer);
     let looked_at = game
@@ -357,14 +360,17 @@ fn readout(
         Readout,
         Text::new(body),
         TextFont {
-            font_size: FontSize::Px(14.0),
+            font: fonts.ui.clone().into(),
+            font_size: FontSize::Px(12.0),
             ..default()
         },
-        TextColor(Color::WHITE),
-        BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.55)),
+        TextColor(crate::ui::TEXT_IVORY),
+        BackgroundColor(crate::ui::SCRIM_BG),
         Node {
             position_type: PositionType::Absolute,
             // Bottom left, clear of the pedestals along the back.
+            width: Val::Percent(38.),
+            max_width: px(360),
             bottom: px(8),
             left: px(8),
             padding: UiRect::all(px(8)),

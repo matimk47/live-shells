@@ -13,7 +13,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use sim::arena::{Arena, SPIKE_ARM_SECS, SpikePhase, WALL_HALF_THICKNESS};
 use sim::collision::{point_in_polygon, triangulate};
-use sim::content::{PatchKind, WallKind};
+use sim::content::{Inlay, PatchKind, Tone, WallKind};
 
 use crate::GameContent;
 use crate::entities::rock;
@@ -1209,6 +1209,42 @@ fn rebuild(
         }
         uniform.marks.z = session.water.len().min(PONDS) as f32;
 
+        // Pack once per room. The floor shades these cuts on its own stones.
+        let count = session.inlays.len().min(uniform.designs.len());
+        if count < session.inlays.len() {
+            warn!("Floor inlay budget exceeded, drawing the first {count}");
+        }
+        uniform.counts.z = count as f32;
+        uniform.counts.w = f32::from(session.in_hub());
+        for (i, design) in session.inlays.iter().take(count).enumerate() {
+            let (shape, axis, ring, tone) = match *design {
+                Inlay::Strip {
+                    center: (x, z),
+                    half: (w, h),
+                    rotation_deg,
+                    tone,
+                } => (
+                    Vec4::new(x, z, w, h),
+                    Vec2::from_angle(rotation_deg.to_radians()),
+                    0.,
+                    tone,
+                ),
+                Inlay::Ring {
+                    center: (x, z),
+                    radius,
+                    width,
+                    tone,
+                } => (Vec4::new(x, z, radius, width * 0.5), Vec2::ZERO, 1., tone),
+            };
+            let finish = match tone {
+                Tone::Paving => 0.,
+                Tone::Dark => 1.,
+                Tone::Brass => 2.,
+            };
+            uniform.designs[i] = shape;
+            uniform.cuts[i] = Vec4::new(axis.x, axis.y, ring, finish);
+        }
+
         // What the floor gathers shade and growth against.
         let arena = &session.game.arena;
         let standing = arena.walls.iter().filter(|w| w.alive).map(|w| w.seg);
@@ -1462,7 +1498,7 @@ fn rebuild(
         let look = arena.pillar_looks.get(index).copied().unwrap_or_default();
         landmarks::landmark(&mut build, look, center, radius, &style);
     }
-    landmarks::inlays(&mut build, &session.inlays, arena, &session.water, &style);
+
     // Flat stepping stones and bronze drain rims around every shallow basin.
     for (p, &(center, radius)) in session.water.iter().enumerate() {
         for i in 0..9 {

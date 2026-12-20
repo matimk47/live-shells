@@ -96,7 +96,7 @@ pub enum Panel {
 #[derive(Resource, Clone)]
 pub(super) struct UiFonts {
     display: Handle<Font>,
-    ui: Handle<Font>,
+    pub(super) ui: Handle<Font>,
 }
 
 fn load_fonts(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
@@ -130,6 +130,7 @@ enum MenuRow {
     Nickname,
     RandomName,
     CloakColor,
+    Apparel(crate::wardrobe::Slot),
     ShaderFinish,
     NewProfile,
     DeleteProfile,
@@ -140,25 +141,26 @@ impl MenuRow {
     fn title(self) -> &'static str {
         match self {
             Self::Resume => "Resume",
-            Self::Master => "Master Volume",
-            Self::Ambient => "Ambient Volume",
-            Self::Sfx => "SFX Volume",
+            Self::Master => "Volume",
+            Self::Ambient => "Music Volume",
+            Self::Sfx => "Effects Volume",
             Self::Video => "Video Options",
             Self::Profile => "Profile",
             Self::Achievements => "Achievements",
             Self::Leaderboard => "Leaderboard",
-            Self::Hub => "Courtyard",
+            Self::Hub => "Back to Courtyard",
             Self::Restart => "Restart Run",
             Self::Quit => "Quit",
-            Self::PixelMode => "Pixel Mode",
+            Self::PixelMode => "Pixelated Look",
             Self::Retro => "8-Bit Mode",
-            Self::Screenshake => "Screenshake",
-            Self::FrameCap => "Frame Cap",
-            Self::ActiveProfile => "Active Profile",
+            Self::Screenshake => "Screen Shake",
+            Self::FrameCap => "FPS Limit",
+            Self::ActiveProfile => "Switch Profile",
             Self::Nickname => "Nickname",
-            Self::RandomName => "Random Callsign",
+            Self::RandomName => "Random Name",
+            Self::Apparel(slot) => slot.label(),
             Self::CloakColor => "Cloak Color",
-            Self::ShaderFinish => "Shader Finish",
+            Self::ShaderFinish => "Cloak Finish",
             Self::NewProfile => "New Profile",
             Self::DeleteProfile => "Delete Profile",
             Self::Back => "Back",
@@ -197,6 +199,9 @@ impl MenuPage {
                 ActiveProfile,
                 Nickname,
                 RandomName,
+                Apparel(crate::wardrobe::Slot::Head),
+                Apparel(crate::wardrobe::Slot::Shoulders),
+                Apparel(crate::wardrobe::Slot::Skates),
                 CloakColor,
                 ShaderFinish,
                 NewProfile,
@@ -224,10 +229,15 @@ struct MenuState {
     page: MenuPage,
     /// True when opened directly from the world (e.g. Profile Mirror) rather than from Pause.
     standalone: bool,
+    mirror_turn: f32,
     focus: usize,
     clicked: Option<usize>,
     /// The panel has to be built again, for another page.
     redraw: bool,
+    /// Opened this frame: the press that did it is not also a choice inside.
+    just_opened: bool,
+    /// E opens the mirror as well as turning it, so it turns nothing until it is let go.
+    opened_with_e: bool,
     stick_y_held: i8,
     stick_x_held: i8,
     stick_timer_y: f32,
@@ -238,7 +248,27 @@ struct MenuState {
     submitted: bool,
 }
 
+#[derive(SystemParam)]
+pub(crate) struct Mirror<'w> {
+    paused: Res<'w, Paused>,
+    menu: Res<'w, MenuState>,
+}
+
+impl Mirror<'_> {
+    pub fn turn(&self) -> f32 {
+        self.menu.mirror_turn
+    }
+
+    pub fn open(&self, session: &Session) -> bool {
+        self.paused.0 && self.menu.preview(session)
+    }
+}
+
 impl MenuState {
+    fn preview(&self, session: &Session) -> bool {
+        self.page == MenuPage::Profile && session.in_hub()
+    }
+
     /// Shows `page` with the focus on `row`.
     fn turn_to(&mut self, page: MenuPage, row: MenuRow) {
         self.page = page;
@@ -602,6 +632,11 @@ fn update_transition_and_banner(
     gem.scale = Vec2::splat(alpha);
 }
 
+/// A score multiplier as it is written: 115 is "×1.15".
+fn format_multiplier(percent: u32) -> String {
+    format!("×{}.{:02}", percent / 100, percent % 100)
+}
+
 pub(super) fn format_score(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
@@ -616,9 +651,9 @@ pub(super) fn format_score(n: u64) -> String {
 
 fn footer_line(session: &Session) -> String {
     format!(
-        "Depth {} · Best {}    Score {} · Best {} · ×{}",
-        session.run.depth,
-        session.run.best_depth,
+        "Chamber {} · Furthest {}    Score {} · Best {} · Best combo ×{}",
+        session.run.depth + 1,
+        session.run.best_depth.max(session.run.depth) + 1,
         format_score(session.game.score),
         format_score(session.run.best_score.max(session.game.score)),
         session.run.best_combo.max(session.game.best_combo).max(1),
@@ -990,7 +1025,9 @@ fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art) {
                 },
             ))
             .id();
-        let material = art.kit.own_gem(&mut art.materials, GEM_TEAL, CLIP_READY);
+        let material = art
+            .kit
+            .own_gem(&mut art.materials, GEM_TEAL, CLIP_READY, false);
         let gem = commands
             .spawn((ClipCore(i), kit::gem_node(CLIP_READY), material))
             .id();
@@ -1069,13 +1106,9 @@ fn update_clip_hud(
             shell.state,
             sim::shell::ShellState::Idle | sim::shell::ShellState::Caught
         );
-        let base = if shell.supercharged && ready {
-            GEM_GOLD
-        } else {
-            game.kits[slot.0]
-                .color
-                .map_or(GEM_TEAL, |[r, g, b]| Color::srgb_u8(r, g, b))
-        };
+        let base = game.kits[slot.0]
+            .color
+            .map_or(GEM_TEAL, |[r, g, b]| Color::srgb_u8(r, g, b));
         let (size, color) = if next == Some(slot.0) {
             (CLIP_NEXT, base)
         } else if ready {
@@ -1089,7 +1122,13 @@ fn update_clip_hud(
             node.width = shape.width;
             node.height = shape.height;
         }
-        art.kit.repaint(&mut art.materials, material, color, size);
+        art.kit.repaint(
+            &mut art.materials,
+            material,
+            color,
+            size,
+            ready && shell.supercharged,
+        );
     }
 }
 
@@ -1283,22 +1322,22 @@ fn spawn_title_overlay(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art
 fn title_keybinds(device: InputDevice) -> [(&'static str, &'static str); 7] {
     match device {
         InputDevice::Gamepad => [
-            ("L-STICK", "skate"),
+            ("L-STICK", "move"),
             ("R-STICK", "aim"),
-            ("RT", "fire"),
+            ("RT", "shoot"),
             ("HOLD LT", "recall"),
             ("A", "dash"),
-            ("LB / RB", "cycle"),
-            ("Y", "clip"),
+            ("LB / RB", "switch shell"),
+            ("Y", "your shells"),
         ],
         InputDevice::Kbm => [
-            ("WASD", "skate"),
+            ("WASD", "move"),
             ("MOUSE", "aim"),
-            ("LEFT CLICK", "fire"),
+            ("LEFT CLICK", "shoot"),
             ("HOLD RIGHT", "recall"),
             ("SPACE", "dash"),
-            ("Q / E", "cycle"),
-            ("TAB", "clip"),
+            ("Q / E", "switch shell"),
+            ("TAB", "your shells"),
         ],
     }
 }
@@ -1312,8 +1351,8 @@ fn title_prompt_text(device: InputDevice) -> &'static str {
 
 fn death_prompt_text(device: InputDevice) -> &'static str {
     match device {
-        InputDevice::Gamepad => "A  retry · B  courtyard",
-        InputDevice::Kbm => "ENTER  retry · ESC  courtyard",
+        InputDevice::Gamepad => "A  Try again · B  Back to courtyard",
+        InputDevice::Kbm => "ENTER  Try again · ESC  Back to courtyard",
     }
 }
 
@@ -1349,7 +1388,7 @@ fn spawn_death_overlay(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art
     let title = commands
         .spawn((
             DeathTitle,
-            Text::new("FALLEN"),
+            Text::new("YOU FELL"),
             LetterSpacing::Px(8.0),
             TextFont {
                 font: fonts.display.clone().into(),
@@ -1546,13 +1585,13 @@ fn handle_title_and_death_input(
         RunPhase::Dying { timer } => {
             **title_vis = Visibility::Hidden;
             **end.death_vis = Visibility::Visible;
-            if end.death_title.0.0 != "FALLEN" {
-                end.death_title.0.0 = "FALLEN".into();
+            if end.death_title.0.0 != "YOU FELL" {
+                end.death_title.0.0 = "YOU FELL".into();
             }
             end.death_title.1.0 = TEXT_IVORY;
             end.mark(GEM_ROSE, Color::srgb_u8(0xC4, 0x4A, 0x66));
             let stats = format!(
-                "{}   ·   BEST {}",
+                "SCORE {}   ·   BEST {}",
                 format_score(session.game.score),
                 format_score(session.run.best_score.max(session.game.score)),
             );
@@ -1590,7 +1629,7 @@ fn handle_title_and_death_input(
                 format!("   ·   {}", seals.label())
             };
             let stats = format!(
-                "{}   ·   {}   ·   {:02}:{:02}   ·   {} HITS{}",
+                "{}   ·   SCORE {}   ·   TIME {:02}:{:02}   ·   TIMES HIT {}{}",
                 session.run.rules.mode.short_label(),
                 format_score(session.game.score),
                 secs / 60,
@@ -1675,6 +1714,7 @@ fn row_value(
                 .map_or(1, |i| i + 1),
             profiles.profiles.len()
         ),
+        MenuRow::Apparel(slot) => profiles.active().outfit.0[slot as usize].name().into(),
         MenuRow::CloakColor => profiles.cloak_color_name().into(),
         MenuRow::ShaderFinish => profiles.active().finish.label().into(),
         MenuRow::DeleteProfile => {
@@ -1768,6 +1808,7 @@ fn apply_adjust(
         | MenuRow::ActiveProfile
         | MenuRow::Nickname
         | MenuRow::RandomName
+        | MenuRow::Apparel(_)
         | MenuRow::CloakColor
         | MenuRow::ShaderFinish
         | MenuRow::NewProfile
@@ -1922,6 +1963,7 @@ fn spawn_overlay(
     fonts: &UiFonts,
     art: &mut Art,
 ) {
+    let preview = menu.preview(session);
     let root = commands
         .spawn((
             Overlay,
@@ -1930,11 +1972,20 @@ fn spawn_overlay(
                 position_type: PositionType::Absolute,
                 width: percent(100),
                 height: percent(100),
-                justify_content: JustifyContent::Center,
+                justify_content: if preview {
+                    JustifyContent::FlexEnd
+                } else {
+                    JustifyContent::Center
+                },
+                padding: if preview {
+                    UiRect::right(percent(3))
+                } else {
+                    default()
+                },
                 align_items: AlignItems::Center,
                 ..default()
             },
-            BackgroundColor(SCRIM_BG),
+            BackgroundColor(if preview { Color::NONE } else { SCRIM_BG }),
         ))
         .id();
 
@@ -1942,6 +1993,7 @@ fn spawn_overlay(
         .spawn((
             Node {
                 width: px(400),
+                max_width: if preview { percent(55) } else { percent(100) },
                 flex_direction: FlexDirection::Column,
                 padding: Slab::Panel.pad(24.0, 18.0).with_top(px(32)),
                 row_gap: px(3),
@@ -2067,7 +2119,18 @@ fn spawn_overlay(
         .id();
     commands.entity(panel).add_child(footer);
     // Last, so that it is drawn over the rows it sits above.
-    kit::heading(commands, &art.kit, fonts, panel, menu.page.heading(), 26.0);
+    kit::heading(
+        commands,
+        &art.kit,
+        fonts,
+        panel,
+        if preview {
+            "PROFILE MIRROR"
+        } else {
+            menu.page.heading()
+        },
+        26.0,
+    );
 }
 
 #[derive(SystemParam)]
@@ -2141,9 +2204,20 @@ fn toggle(
     if staged.is_some() {
         commands.remove_resource::<StagedMenu>();
     }
-    menu.focus = 0;
+    menu.mirror_turn = 0.;
+    menu.focus = if menu.preview(&session) {
+        menu.page
+            .rows()
+            .iter()
+            .position(|row| matches!(row, MenuRow::Apparel(_)))
+            .unwrap_or(0)
+    } else {
+        0
+    };
     menu.clicked = None;
     menu.redraw = false;
+    menu.just_opened = true;
+    menu.opened_with_e = keys.pressed(KeyCode::KeyE);
     menu.stick_y_held = 0;
     menu.stick_x_held = 0;
     menu.stick_timer_y = 0.0;
@@ -2261,10 +2335,25 @@ fn navigate(
     if !paused.0 || loadout.0 || *panel != Panel::None {
         return;
     }
+    if std::mem::take(&mut menu.just_opened) {
+        return;
+    }
     let dt = real.delta_secs().min(0.05);
 
     // The frame cap box has the keyboard while it is being typed in.
     let typing = menu.draft.is_some();
+    if !typing && menu.preview(&session) {
+        let left = keys.pressed(KeyCode::KeyQ)
+            || pads
+                .iter()
+                .any(|pad| pad.pressed(GamepadButton::LeftTrigger));
+        menu.opened_with_e &= keys.pressed(KeyCode::KeyE);
+        let right = (keys.pressed(KeyCode::KeyE) && !menu.opened_with_e)
+            || pads
+                .iter()
+                .any(|pad| pad.pressed(GamepadButton::RightTrigger));
+        menu.mirror_turn += (f32::from(right) - f32::from(left)) * dt * 2.8;
+    }
     let key = |code| !typing && keys.just_pressed(code);
 
     let dpad_up = key(KeyCode::ArrowUp)
@@ -2332,6 +2421,7 @@ fn navigate(
         match row {
             MenuRow::FrameCap => *settings.cap = step_cap(*settings.cap, dir),
             MenuRow::ActiveProfile => settings.profiles.switch_by_delta(dir as isize),
+            MenuRow::Apparel(slot) => settings.profiles.cycle_apparel(slot, dir as isize),
             MenuRow::CloakColor => settings.profiles.cycle_cloak_color(dir as isize),
             MenuRow::ShaderFinish => settings.profiles.cycle_finish(dir as isize),
             _ => apply_adjust(
@@ -2428,6 +2518,7 @@ fn activate_row(
         }
         MenuRow::ActiveProfile => profiles.switch_by_delta(1),
         MenuRow::RandomName => profiles.random_nickname(),
+        MenuRow::Apparel(slot) => profiles.cycle_apparel(slot, 1),
         MenuRow::CloakColor => profiles.cycle_cloak_color(1),
         MenuRow::ShaderFinish => profiles.cycle_finish(1),
         MenuRow::NewProfile => profiles.create_profile(None),
@@ -2536,7 +2627,22 @@ fn sync_overlay(
         };
     }
     for mut line in &mut footer {
-        let next = footer_line(&session);
+        let mut next = if let Some(MenuRow::Apparel(slot)) = menu.page.rows().get(menu.focus) {
+            slot.hints(profiles.active())
+        } else if menu.preview(&session) {
+            "Choose a look · Changes save automatically".into()
+        } else {
+            footer_line(&session)
+        };
+        // Why a name is not the one asked for matters more than the standing line.
+        if menu.page == MenuPage::Profile
+            && let Some(notice) = &profiles.notice
+        {
+            next.clone_from(notice);
+        }
+        if menu.preview(&session) {
+            next.push_str("\nQ / E  or  LB / RB   ·   Rotate");
+        }
         if line.0 != next {
             line.0 = next;
         }
@@ -2738,6 +2844,88 @@ mod tests {
 
         tap(&mut app, KeyCode::Escape, Key::Escape);
         assert!(!app.world().resource::<Paused>().0);
+    }
+
+    #[test]
+    fn only_the_mirror_keeps_the_skater_clock_running_while_paused() {
+        use crate::player::{SkaterClock, tick_skater};
+        let (mut app, _, _) = cap_input_app(None);
+        let mut hub = Session::new_hub(&app.world().resource::<GameContent>().0).unwrap();
+        hub.run.phase = RunPhase::Playing;
+        let dt = std::time::Duration::from_millis(16);
+        app.insert_resource(hub)
+            .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(dt))
+            .init_resource::<Time<SkaterClock>>()
+            .add_systems(PreUpdate, tick_skater);
+        app.world_mut().resource_mut::<Time<Virtual>>().pause();
+        app.update();
+        assert!(
+            app.world()
+                .resource::<Time<SkaterClock>>()
+                .delta()
+                .is_zero()
+        );
+        app.world_mut()
+            .resource_mut::<MenuState>()
+            .turn_to(MenuPage::Profile, MenuRow::CloakColor);
+        app.update();
+        assert!(app.world().resource::<Time>().delta().is_zero());
+        assert_eq!(app.world().resource::<Time<SkaterClock>>().delta(), dt);
+    }
+
+    #[test]
+    fn mirror_cycles_each_slot_and_skips_locked_styles() {
+        use crate::wardrobe::{Piece, Slot};
+        let (mut app, window, _) = cap_input_app(None);
+        let mut hub = Session::new_hub(&app.world().resource::<GameContent>().0).unwrap();
+        hub.run.phase = RunPhase::Playing;
+        app.insert_resource(hub)
+            .insert_resource(ProfileStore::memory());
+        app.world_mut()
+            .resource_mut::<MenuState>()
+            .turn_to(MenuPage::Profile, MenuRow::Apparel(Slot::Head));
+        app.update();
+        let tap = |app: &mut App, code, logical| key_tap(app, window, code, logical, None);
+        let revision = app.world().resource::<ProfileStore>().revision;
+        for _ in Slot::ALL {
+            tap(&mut app, KeyCode::ArrowLeft, Key::ArrowLeft);
+            tap(&mut app, KeyCode::ArrowDown, Key::ArrowDown);
+        }
+        // Color and finish follow the three apparel rows. None should rebuild the hub.
+        tap(&mut app, KeyCode::ArrowRight, Key::ArrowRight);
+        tap(&mut app, KeyCode::ArrowDown, Key::ArrowDown);
+        tap(&mut app, KeyCode::ArrowRight, Key::ArrowRight);
+        assert_eq!(app.world().resource::<ProfileStore>().revision, revision);
+        let profile = app.world().resource::<ProfileStore>().active();
+        assert_eq!(
+            profile.outfit.0,
+            [Piece::Sunhat, Piece::Guards, Piece::Blades]
+        );
+    }
+
+    #[test]
+    fn the_press_that_opens_the_mirror_chooses_nothing_inside_it() {
+        use bevy::input::ButtonState;
+        let (mut app, window, _) = cap_input_app(None);
+        let mut hub = Session::new_hub(&app.world().resource::<GameContent>().0).unwrap();
+        hub.run.phase = RunPhase::Playing;
+        app.insert_resource(hub)
+            .insert_resource(ProfileStore::memory());
+        app.world_mut().resource_mut::<Paused>().0 = false;
+        app.world_mut()
+            .insert_resource(StagedMenu(MenuPage::Profile));
+        let profiles = app.world().resource::<ProfileStore>().active().clone();
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::Enter,
+            logical_key: Key::Enter,
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window,
+        });
+        app.update();
+        assert!(app.world().resource::<Paused>().0);
+        assert_eq!(app.world().resource::<ProfileStore>().active(), &profiles);
     }
 
     #[test]

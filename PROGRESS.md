@@ -14,6 +14,12 @@ The current state only. Read the section you need. Past work is in [HISTORY.md](
 
 ## What works
 
+- The courtyard compass points north to the Endless door. Its gates share the chamber exits’ stone arch, stretched taller in the hub to frame the floating gems.
+- Variable-height courses share subdued joints. The floor shader draws up to 64 strip or ring inlays per room. The hub compass replaces the default floor medallion.
+- A gold outline on a clip or loadout gem marks a perfect catch without replacing the shell colour.
+- The courtyard Profile Mirror previews headwear, shoulders and skates. Hold Q/E or LB/RB to rotate. Each slot shows progress toward its locked styles.
+- The mirror animates the skater on real time while gameplay stays paused. Outfit changes leave courtyard doors intact.
+- Defeated enemies tumble briefly after the hit. The animation pauses with play and clears on room changes.
 - Hover-skate movement, dash, aim with gentle assist; gamepad and keyboard/mouse.
 - An orbiting clip of 1 to 7 shells: ricochets, settling, recall with preview rays, Perfect Catch.
 - Swept collision against outlines (concave too), angled walls, pillars and bodies.
@@ -34,6 +40,9 @@ The current state only. Read the section you need. Past work is in [HISTORY.md](
 - From [DESIGN_V2.md](DESIGN_V2.md): the courtyard hub and its doors, the Practice Hall, run
   modes and Challenge Seals, the loadout screen, trick pop-ups, achievements, profiles and
   leaderboards (the worker is in `backend/`).
+- Each mode has one board, challenge runs included. A player has at most three lines on it,
+  under their current name. Names are unique.
+- On Wayland the screen stays awake while the game window is up (`src/wake.rs`).
 
 ## Running
 
@@ -103,6 +112,11 @@ Agreed with the owner:
 - Doors offer only shells, after a Warden too; the spec has Wardens offer a frame mod. The
   three mods are still in the content and the practice room, but a run cannot get one.
 
+- Challenge Seals are called Challenges on screen. Each adds 5 to 15% to the score, and the
+  bonuses add up (`ChallengeSeal::bonus_percent`).
+- A profile has a private random key; the leaderboard knows it by the key's hash. The board
+  numbers a taken name, and the game adopts what it gives back.
+
 Chosen with the new rooms, open to change:
 
 - The spec's example shapes (`canyon_bend`, `twin_islands`, `pillar_ring`) are gone, replaced by
@@ -163,6 +177,7 @@ Gotchas:
 
 ## Open items
 
+- The screen is not kept awake on Windows, macOS, X11 or GNOME.
 - The "Reflect kill" callout fires when a shell is turned away by armour, which is not a shot
   reflected back into a foe.
 - Shooting a door's pedestal does not equip its item. The spec allows it "while passing", but a

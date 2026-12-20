@@ -130,7 +130,7 @@ fn linear(color: Color) -> Vec4 {
 }
 
 /// A gem of one colour: its four faces are that colour under more and less light.
-fn facets(color: Color, size: f32) -> SlabUniform {
+fn facets(color: Color, size: f32, charged: bool) -> SlabUniform {
     let base = color.to_srgba();
     let toward = |to: f32, by: f32| {
         linear(Color::srgba(
@@ -147,9 +147,22 @@ fn facets(color: Color, size: f32) -> SlabUniform {
         lit: toward(1.0, shine),
         shade: toward(0.0, 0.42),
         side: toward(0.0, 0.66),
-        inlay: Vec4::ZERO,
+        inlay: if charged {
+            linear(GEM_GOLD)
+        } else {
+            Vec4::ZERO
+        },
         cut: Vec4::new(size, size, gem_depth(size), 0.0),
-        tune: Vec4::new(1.0, 0.0, 0.0, 0.0),
+        tune: Vec4::new(
+            1.0,
+            0.0,
+            if charged {
+                (size * 0.075).min(2.0)
+            } else {
+                0.0
+            },
+            0.0,
+        ),
     }
 }
 
@@ -205,7 +218,7 @@ impl Kit {
         let key = (u32::from_be_bytes(key.0), key.1);
         let scale = self.scale;
         let handle = self.gems.entry(key).or_insert_with(|| {
-            let mut data = facets(color, size);
+            let mut data = facets(color, size, false);
             data.tune.x = scale;
             materials.add(SlabMaterial { data })
         });
@@ -218,8 +231,9 @@ impl Kit {
         materials: &mut Assets<SlabMaterial>,
         color: Color,
         size: f32,
+        charged: bool,
     ) -> MaterialNode<SlabMaterial> {
-        let mut data = facets(color, size);
+        let mut data = facets(color, size, charged);
         data.tune.x = self.scale;
         MaterialNode(materials.add(SlabMaterial { data }))
     }
@@ -231,12 +245,13 @@ impl Kit {
         node: &MaterialNode<SlabMaterial>,
         color: Color,
         size: f32,
+        charged: bool,
     ) {
-        let mut wanted = facets(color, size);
+        let mut wanted = facets(color, size, charged);
         wanted.tune.x = self.scale;
-        let changed = materials
-            .get(&node.0)
-            .is_some_and(|m| m.data.face != wanted.face || m.data.cut != wanted.cut);
+        let changed = materials.get(&node.0).is_some_and(|m| {
+            m.data.face != wanted.face || m.data.cut != wanted.cut || m.data.inlay != wanted.inlay
+        });
         if changed && let Some(mut material) = materials.get_mut(&node.0) {
             material.data = wanted;
         }
@@ -490,4 +505,30 @@ pub fn plugin(app: &mut App) {
         .init_resource::<Kit>()
         .add_systems(PreStartup, cut_stone)
         .add_systems(PostUpdate, scale_stone);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn charge_alone_toggles_the_outline_without_recolouring_the_gem() {
+        let kit = Kit::default();
+        let mut materials = Assets::default();
+        let gem = kit.own_gem(&mut materials, GEM_TEAL, 19.0, false);
+        for charged in [true, false] {
+            kit.repaint(&mut materials, &gem, GEM_TEAL, 19.0, charged);
+            let data = &materials.get(&gem.0).unwrap().data;
+            assert_eq!(data.face, linear(GEM_TEAL));
+            assert_eq!(data.tune.z > 0.0, charged);
+            assert_eq!(
+                data.inlay,
+                if charged {
+                    linear(GEM_GOLD)
+                } else {
+                    Vec4::ZERO
+                }
+            );
+        }
+    }
 }

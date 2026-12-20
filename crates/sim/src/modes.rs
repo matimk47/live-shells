@@ -54,9 +54,9 @@ impl GameMode {
         match self {
             Self::Endless => "ENDLESS",
             Self::Ascent => "20-CHAMBER ASCENT",
-            Self::Gauntlet => "WARDEN GAUNTLET",
+            Self::Gauntlet => "BOSS GAUNTLET",
             Self::Blitz => "BLITZ",
-            Self::Daily => "DAILY COURTYARD",
+            Self::Daily => "DAILY RUN",
         }
     }
 
@@ -123,29 +123,38 @@ impl ChallengeSeal {
         }
     }
 
+    /// What the seal adds to every point scored, in percent.
+    pub fn bonus_percent(self) -> u32 {
+        match self {
+            Self::GlassPetal | Self::RicochetOnly | Self::OneShell => 15,
+            Self::PureKinetic | Self::AllRisk => 10,
+            Self::LockedLoadout | Self::BowlingAlley | Self::Conductive => 5,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
-            Self::PureKinetic => "Pure Kinetic",
+            Self::PureKinetic => "Basic Shells",
             Self::OneShell => "One Shell",
-            Self::GlassPetal => "Glass Petal",
-            Self::AllRisk => "All Risk",
-            Self::RicochetOnly => "Ricochet Only",
-            Self::LockedLoadout => "Locked Loadout",
+            Self::GlassPetal => "One Hit",
+            Self::AllRisk => "Extra Enemies",
+            Self::RicochetOnly => "Bank Shots",
+            Self::LockedLoadout => "No Swapping",
             Self::BowlingAlley => "Bowling Alley",
-            Self::Conductive => "Conductive",
+            Self::Conductive => "Shock Shells",
         }
     }
 
     pub fn desc(self) -> &'static str {
         match self {
-            Self::PureKinetic => "Kinetic shells only",
-            Self::OneShell => "Clip locked to 1 slot",
-            Self::GlassPetal => "Start and cap at 1 petal",
-            Self::AllRisk => "Every chamber is Risk",
-            Self::RicochetOnly => "Only banked shots hurt foes",
-            Self::LockedLoadout => "Doors keep your current clip",
-            Self::BowlingAlley => "Extra heavy movable boulders",
-            Self::Conductive => "All shells carry shock",
+            Self::PureKinetic => "Only the plain starting shell",
+            Self::OneShell => "You carry just one shell",
+            Self::GlassPetal => "A single hit and you fall",
+            Self::AllRisk => "Every chamber has more enemies",
+            Self::RicochetOnly => "Shells only hurt after a bounce",
+            Self::LockedLoadout => "Doors never replace your shells",
+            Self::BowlingAlley => "Extra boulders in every chamber",
+            Self::Conductive => "Every shell gives an electric shock",
         }
     }
 }
@@ -177,6 +186,22 @@ impl SealSet {
         self.0.count_ones()
     }
 
+    /// What scores are multiplied by, in percent: 100 with no seals, and the bonuses add up.
+    pub fn score_percent(self) -> u32 {
+        100 + ChallengeSeal::ALL
+            .into_iter()
+            .filter(|&s| self.has(s))
+            .map(ChallengeSeal::bonus_percent)
+            .sum::<u32>()
+    }
+
+    /// The set a `key` was made from. Codes it does not know are left out.
+    pub fn from_key(key: &str) -> Self {
+        key.split('+')
+            .filter_map(|code| ChallengeSeal::ALL.into_iter().find(|s| s.code() == code))
+            .fold(Self::NONE, |set, seal| Self(set.0 | seal.bit()))
+    }
+
     /// Deterministic compact key for leaderboards (empty when no seals are active).
     pub fn key(self) -> String {
         if self.is_empty() {
@@ -193,14 +218,14 @@ impl SealSet {
     /// Short human-readable summary for Hub prompts & Victory screens.
     pub fn label(self) -> String {
         if self.is_empty() {
-            return "NONE".into();
+            return "NO CHALLENGES".into();
         }
         if self.count() == 1
             && let Some(seal) = ChallengeSeal::ALL.into_iter().find(|&s| self.has(s))
         {
             return seal.label().to_uppercase();
         }
-        self.key()
+        format!("{} CHALLENGES", self.count())
     }
 }
 
@@ -402,6 +427,10 @@ mod tests {
         seals.toggle(ChallengeSeal::GlassPetal);
         seals.toggle(ChallengeSeal::RicochetOnly);
         assert_eq!(seals.key(), "OS+GP+RO");
+        assert_eq!(SealSet::from_key("OS+GP+RO"), seals);
+        assert_eq!(SealSet::from_key(""), SealSet::NONE);
+        assert_eq!(seals.score_percent(), 145);
+        assert_eq!(SealSet::NONE.score_percent(), 100);
 
         let rules = RunRules::for_mode(GameMode::Ascent, seals);
         assert_eq!(rules.clip_size(20), 1);

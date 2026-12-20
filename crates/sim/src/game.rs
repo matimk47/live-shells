@@ -46,6 +46,8 @@ pub struct Tunables {
     pub ricochet_only: bool,
     /// Challenge Seal (`Conductive`): every shell delivers shock on impact.
     pub force_conductive: bool,
+    /// What every point scored is multiplied by, in percent. Challenge Seals raise it.
+    pub score_percent: u32,
 }
 
 impl Default for Tunables {
@@ -58,6 +60,7 @@ impl Default for Tunables {
             combo_decay_secs: None,
             ricochet_only: false,
             force_conductive: false,
+            score_percent: 100,
         }
     }
 }
@@ -658,8 +661,13 @@ impl Game {
         {
             self.combo_timer = self.combo_timer.max(window * 0.65);
         }
+        self.gain(base);
+    }
+
+    /// Adds `base` times the combo and the challenge bonus to the score.
+    fn gain(&mut self, base: u64) {
         let mult = u64::from(self.combo.max(1));
-        let gained = base * mult;
+        let gained = base * mult * u64::from(self.tunables.score_percent) / 100;
         self.score = self.score.saturating_add(gained);
         self.last_score_gain = gained;
         self.last_score_age = 0.0;
@@ -714,12 +722,7 @@ impl Game {
                 Event::PerfectCatch { .. } if room_was_open => self.award_points(50, true),
                 Event::NearMiss { .. } if room_was_open => self.award_points(40, true),
                 Event::RoomCleared => {
-                    let clear_bonus = if self.took_hit_this_room { 300 } else { 500 };
-                    let mult = u64::from(self.combo.max(1));
-                    let gained = clear_bonus * mult;
-                    self.score = self.score.saturating_add(gained);
-                    self.last_score_gain = gained;
-                    self.last_score_age = 0.0;
+                    self.gain(if self.took_hit_this_room { 300 } else { 500 });
                 }
                 Event::PlayerHit { .. } => {
                     self.combo = 0;

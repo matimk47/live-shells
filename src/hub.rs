@@ -1,5 +1,5 @@
 //! Diegetic Hub ("The Sanctum Courtyard"): the doors into each mode, challenge seal braziers,
-//! achievement gallery, leaderboard monolith, profile mirror shrine, the practice hall, and
+//! achievement gallery, leaderboard podium, profile mirror shrine, the practice hall, and
 //! weathered -> repaired progression visuals driven by `ProfileData`.
 
 use std::f32::consts::{FRAC_PI_2, PI};
@@ -10,8 +10,8 @@ use sim::modes::{ChallengeSeal, GameMode, SealSet};
 
 use crate::GameContent;
 use crate::achievements::{self, ACHIEVEMENTS, Reward};
-use crate::archways::reward_color;
-use crate::mesh::Faces;
+use crate::archways::{COURT_HEIGHT, SPRING, arch_trim, reward_color, stone_arch};
+use crate::mesh::{Faces, Model, arc, profile};
 use crate::persistence::{self, RunSave};
 use crate::profiles::ProfileStore;
 use crate::session::{
@@ -82,8 +82,8 @@ struct Door {
 const DOORS: [Door; 6] = [
     Door {
         way: Way::Mode(GameMode::Endless),
-        name: "NORMAL RUN",
-        blurb: "Endless · a Warden every 5 chambers",
+        name: "ENDLESS",
+        blurb: "No end · a boss every 5 chambers",
         pos: Vec2::new(0.0, -14.2),
         yaw: 0.0,
         scale: 1.15,
@@ -92,8 +92,8 @@ const DOORS: [Door; 6] = [
     },
     Door {
         way: Way::Resume,
-        name: "RESUME RUN",
-        blurb: "Carry on where you left off",
+        name: "RESUME",
+        blurb: "Carry on your saved Endless run",
         pos: Vec2::new(11.5, -12.0),
         yaw: -0.55,
         scale: 0.96,
@@ -103,7 +103,7 @@ const DOORS: [Door; 6] = [
     Door {
         way: Way::Mode(GameMode::Ascent),
         name: "ASCENT",
-        blurb: "20 chambers to a finale Warden",
+        blurb: "20 chambers, the last one a boss",
         pos: Vec2::new(-11.5, -12.0),
         yaw: 0.55,
         scale: 0.96,
@@ -112,8 +112,8 @@ const DOORS: [Door; 6] = [
     },
     Door {
         way: Way::Mode(GameMode::Gauntlet),
-        name: "WARDEN GAUNTLET",
-        blurb: "6 Wardens back to back",
+        name: "BOSS GAUNTLET",
+        blurb: "6 bosses in a row",
         pos: Vec2::new(17.8, -3.0),
         yaw: -FRAC_PI_2,
         scale: 0.84,
@@ -123,7 +123,7 @@ const DOORS: [Door; 6] = [
     Door {
         way: Way::Mode(GameMode::Blitz),
         name: "BLITZ",
-        blurb: "10 chambers on the clock",
+        blurb: "10 chambers · combos fade fast",
         pos: Vec2::new(17.8, 3.0),
         yaw: -FRAC_PI_2,
         scale: 0.84,
@@ -133,7 +133,7 @@ const DOORS: [Door; 6] = [
     Door {
         way: Way::Mode(GameMode::Daily),
         name: "DAILY",
-        blurb: "Today's 10 chambers, the same for all",
+        blurb: "Today's 10 chambers, same for everyone",
         pos: Vec2::new(10.5, 11.2),
         yaw: PI + 0.55,
         scale: 0.78,
@@ -318,15 +318,15 @@ fn plates(profiles: &ProfileStore, state: &HubState) -> Vec<HubPlate> {
         LEADERBOARD_POS,
         4.1,
         "LEADERBOARD",
-        "Your records and everyone's".to_owned(),
+        "Best scores, yours and everyone's".to_owned(),
         false,
     );
     station(
         SEALS_POS,
         2.4,
-        "CHALLENGE SEALS",
+        "CHALLENGES",
         format!(
-            "{} of {} unsealed",
+            "{} of {} unlocked",
             achievements::open_seals(profile).count(),
             ChallengeSeal::ALL.len()
         ),
@@ -374,6 +374,7 @@ fn sync_hub_visuals(
     mut editions: ResMut<Assets<EditionMat>>,
     mut fx_mats: ResMut<Assets<FxMat>>,
     existing: Query<Entity, With<HubVisual>>,
+    mut mirrors: Query<&mut MirrorStand>,
     mut state: ResMut<HubState>,
     mut names: ResMut<HubPlates>,
 ) {
@@ -402,7 +403,22 @@ fn sync_hub_visuals(
         session.set_practice_open(achievements::practice_open(profiles.active()));
     }
     let seals_changed = state.built_seals != session.run.selected_seals;
+    let cloak_rgb = profiles.active().cloak_color;
+    let cloak_col = Color::srgb_u8(cloak_rgb[0], cloak_rgb[1], cloak_rgb[2]);
     if !layout_changed && !profile_changed && !seals_changed {
+        // A wardrobe edit must not restart gate effects or recreate lights.
+        for mut mirror in &mut mirrors {
+            if mirror.color != cloak_col {
+                mirror.color = cloak_col;
+                if let Some(mut enamel) = surfaces.get_mut(&mirror.enamel) {
+                    enamel.base_color = cloak_col;
+                }
+                if let Some(mut glass) = editions.get_mut(&mirror.glass) {
+                    glass.base.base_color = cloak_col;
+                    glass.base.emissive = LinearRgba::from(cloak_col) * 0.55;
+                }
+            }
+        }
         return;
     }
     if layout_changed || seals_changed {
@@ -460,15 +476,8 @@ fn sync_hub_visuals(
         &mut surfaces,
     );
 
-    // West: Leaderboard Monolith + Achievement Gallery.
-    spawn_monolith(
-        &mut commands,
-        root,
-        &style,
-        &mut meshes,
-        &mut surfaces,
-        &mut editions,
-    );
+    // West: Leaderboard Podium + Achievement Gallery.
+    spawn_podium(&mut commands, root, &style, &mut meshes);
     spawn_trophies(
         &mut commands,
         root,
@@ -493,8 +502,6 @@ fn sync_hub_visuals(
     }
 
     // South: Profile Mirror Shrine tinted with the active profile's cloak accent.
-    let cloak_rgb = profiles.active().cloak_color;
-    let cloak_col = Color::srgb_u8(cloak_rgb[0], cloak_rgb[1], cloak_rgb[2]);
     spawn_profile_mirror(
         &mut commands,
         root,
@@ -549,30 +556,78 @@ fn sync_hub_visuals(
         &mut fx_mats,
     );
 
-    // Optional gleaming compass glow inlay once flagstones are repaired.
-    if flagstones_on {
-        let compass_mat = surfaces.add(StandardMaterial {
-            base_color: Color::srgba(0.88, 0.74, 0.42, 0.52),
-            emissive: LinearRgba::from(Color::srgb(0.95, 0.76, 0.38)) * 0.85,
-            alpha_mode: AlphaMode::Blend,
-            unlit: true,
-            ..default()
-        });
-        commands.entity(root).with_child((
-            Mesh3d(
-                meshes.add(
-                    Torus::new(4.86, 4.98)
-                        .mesh()
-                        .major_resolution(32)
-                        .minor_resolution(4)
-                        .build(),
-                ),
-            ),
-            MeshMaterial3d(compass_mat),
-            Transform::from_xyz(0.0, 0.035, 0.0),
-            NotShadowCaster,
+    spawn_compass(&mut commands, root, &style, &mut meshes, flagstones_on);
+}
+
+fn mount_model(commands: &mut Commands, parent: Entity, meshes: &mut Assets<Mesh>, model: Model) {
+    for (paint, mesh) in model.0 {
+        commands.entity(parent).with_child((
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(paint),
+            Transform::default(),
         ));
     }
+}
+
+// Split each compass point down its spine like two differently cut stones.
+// The longer north point runs out onto the main approach.
+fn spawn_compass(
+    commands: &mut Commands,
+    root: Entity,
+    style: &Style,
+    meshes: &mut Assets<Mesh>,
+    repaired: bool,
+) {
+    let mut dial = Model::default();
+    let edge = if repaired { &style.gold } else { &style.brass };
+    for i in 0..16 {
+        let angle = i as f32 * PI / 8.0;
+        let at = Transform::from_xyz(0., 0.029, 0.).with_rotation(Quat::from_rotation_y(angle));
+        dial.put(
+            if i % 2 == 0 {
+                &style.paving_dark
+            } else {
+                &style.paving_alt
+            },
+            arc(3, 0.181, 4.35, 5.08, 0.014),
+            at,
+        );
+        dial.put(edge, arc(1, 0.027, 4.52, 4.93, 0.022), at);
+        if i % 2 != 0 {
+            continue;
+        }
+        let length = match i {
+            0 => 6.35,
+            4 | 8 | 12 => 4.18,
+            _ => 3.08,
+        };
+        let tip = Vec3::new(0., 0.05, -length);
+        let heel = Vec3::new(0., 0.05, -0.75);
+        for side in [-1., 1.] {
+            let mut half = Faces::default();
+            let wing = Vec3::new(side * 0.54, 0.05, -1.65);
+            half.face(&if side < 0. {
+                [heel, tip, wing]
+            } else {
+                [heel, wing, tip]
+            });
+            dial.put(
+                if side < 0. {
+                    &style.paving_dark
+                } else if i == 0 {
+                    edge
+                } else {
+                    &style.pale
+                },
+                half.mesh(),
+                at,
+            );
+        }
+    }
+    dial.stack(&style.paving_dark, 16, &[(0., 0.96), (0.095, 0.96)]);
+    dial.add(edge, arc(16, PI, 0.65, 0.79, 0.018), Vec3::Y * 0.1);
+    dial.stack(&style.pale, 4, &[(0.096, 0.43), (0.114, 0.43)]);
+    mount_model(commands, root, meshes, dial);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -598,44 +653,53 @@ fn spawn_gate(
             Visibility::default(),
         ))
         .id();
-    let post_h = if lit { 2.45 } else { 1.55 };
-    let post_mesh = meshes.add(Cuboid::new(0.62, post_h, 0.74));
-    let plinth_mesh = meshes.add(Cuboid::new(0.92, 0.24, 1.02));
-    for sx in [-1.95_f32, 1.95] {
-        commands.entity(gate).with_child((
-            Mesh3d(post_mesh.clone()),
-            MeshMaterial3d(if lit {
-                style.wall.clone()
+    let frame = commands
+        .spawn((
+            ChildOf(gate),
+            Transform::default().with_scale(Vec3::new(1., COURT_HEIGHT, 1.)),
+            Visibility::default(),
+        ))
+        .id();
+    let mut masonry = stone_arch(style, !lit);
+    let mut steps = Model::default();
+    // A fan of paving extends out of the doorway on the entering side only.
+    for i in -3i32..=3 {
+        let turn = PI + i as f32 * PI / 7.;
+        steps.put(
+            if i % 2 == 0 {
+                &style.paving_dark
             } else {
-                style.slate.clone()
-            }),
-            Transform::from_xyz(sx, post_h * 0.5, 0.0),
-        ));
-        commands.entity(gate).with_child((
-            Mesh3d(plinth_mesh.clone()),
-            MeshMaterial3d(style.wall_top.clone()),
-            Transform::from_xyz(sx, 0.12, 0.0),
-        ));
+                &style.slate
+            },
+            arc(2, PI / 14. - 0.009, 0.12, 2.55, 0.08),
+            Transform::from_xyz(0., 0.045, 0.).with_rotation(Quat::from_rotation_y(turn)),
+        );
     }
-
     if lit {
-        commands.entity(gate).with_child((
-            Mesh3d(meshes.add(Cuboid::new(4.7, 0.34, 0.88))),
-            MeshMaterial3d(style.wall_top.clone()),
-            Transform::from_xyz(0.0, 2.58, 0.0),
-        ));
-        let strip_mat = surfaces.add(StandardMaterial {
+        let line = surfaces.add(StandardMaterial {
             base_color: theme,
-            emissive: LinearRgba::from(theme) * 2.2,
+            emissive: LinearRgba::from(theme) * 1.5,
             unlit: true,
             ..default()
         });
-        commands.entity(gate).with_child((
-            Mesh3d(meshes.add(Cuboid::new(3.8, 0.10, 0.12))),
-            MeshMaterial3d(strip_mat),
-            Transform::from_xyz(0.0, 2.58, 0.46),
-            NotShadowCaster,
-        ));
+        masonry.add(&line, arch_trim(), Vec3::new(0., SPRING, 0.54));
+        for x in [-1.43, 1.43] {
+            steps.add(
+                &line,
+                Cuboid::new(0.09, 0.02, 1.52).into(),
+                Vec3::new(x, 0.095, 0.88),
+            );
+        }
+        for z in [1.32, 1.94] {
+            for sign in [-1., 1.] {
+                steps.put(
+                    &line,
+                    Cuboid::new(0.89, 0.024, 0.14).into(),
+                    Transform::from_xyz(sign * 0.38, 0.098, z)
+                        .with_rotation(Quat::from_rotation_y(-sign * 0.5)),
+                );
+            }
+        }
         let veil = fx_mats.add(make_fx_mat(
             theme,
             accent,
@@ -647,22 +711,9 @@ fn spawn_gate(
         ));
         commands.entity(gate).with_child((
             DoorFlare(door.pos),
-            Mesh3d(meshes.add(Rectangle::new(3.26, 2.25))),
+            Mesh3d(meshes.add(Rectangle::new(3.18, 2. * SPRING * COURT_HEIGHT))),
             MeshMaterial3d(veil),
-            Transform::from_xyz(0.0, 1.15, 0.04),
-            NotShadowCaster,
-        ));
-        let runner_mat = surfaces.add(StandardMaterial {
-            base_color: theme.with_alpha(0.34),
-            emissive: LinearRgba::from(theme) * 1.1,
-            alpha_mode: AlphaMode::Blend,
-            unlit: true,
-            ..default()
-        });
-        commands.entity(gate).with_child((
-            Mesh3d(meshes.add(Cuboid::new(3.2, 0.04, 2.4))),
-            MeshMaterial3d(runner_mat),
-            Transform::from_xyz(0.0, 0.025, 1.35),
+            Transform::from_xyz(0.0, SPRING * COURT_HEIGHT, 0.04),
             NotShadowCaster,
         ));
         let orb_mat = editions.add(make_edition_mat(
@@ -676,13 +727,13 @@ fn spawn_gate(
         ));
         commands.entity(gate).with_child((
             HubBob {
-                base_y: 3.35,
+                base_y: 4.38,
                 phase,
                 spin: 1.4,
             },
             Mesh3d(meshes.add(diamond_mesh(0.32, 0.44))),
             MeshMaterial3d(orb_mat),
-            Transform::from_xyz(0.0, 3.35, 0.0),
+            Transform::from_xyz(0.0, 4.38, 0.0),
         ));
         commands.entity(gate).with_child((
             DoorFlare(door.pos),
@@ -697,25 +748,29 @@ fn spawn_gate(
             Transform::from_xyz(0.0, 1.6, 1.2),
         ));
     } else {
-        // Weathered broken lintel slab lying low at the base.
-        commands.entity(gate).with_child((
-            Mesh3d(meshes.add(Cuboid::new(2.2, 0.28, 0.65))),
-            MeshMaterial3d(style.slate.clone()),
-            Transform::from_xyz(-0.55, 0.14, 0.35).with_rotation(Quat::from_rotation_y(0.24)),
-        ));
-        let seal_mat = surfaces.add(StandardMaterial {
-            base_color: Color::srgba(0.22, 0.24, 0.30, 0.42),
-            alpha_mode: AlphaMode::Blend,
-            unlit: true,
-            ..default()
-        });
-        commands.entity(gate).with_child((
-            Mesh3d(meshes.add(Cuboid::new(3.0, 0.03, 1.6))),
-            MeshMaterial3d(seal_mat),
-            Transform::from_xyz(0.0, 0.02, 0.8),
-            NotShadowCaster,
-        ));
+        // A closed grille and the same diamond cut as the floating open gem.
+        for i in -3i32..=3 {
+            let x = i as f32 * 0.43;
+            let h = 1.1 + SPRING * (1. - (x / 1.56).powi(2)).sqrt();
+            masonry.add(
+                &style.ink,
+                Cuboid::new(0.14, h, 0.17).into(),
+                Vec3::new(x, h * 0.5, 0.),
+            );
+        }
+        masonry.add(
+            &style.slate,
+            Cuboid::new(3.24, 0.22, 0.22).into(),
+            Vec3::new(0., 0.88, 0.),
+        );
+        masonry.add(
+            &style.wall_top,
+            diamond_mesh(0.42, 0.5),
+            Vec3::new(0., 0.88, 0.16),
+        );
     }
+    mount_model(commands, frame, meshes, masonry);
+    mount_model(commands, gate, meshes, steps);
 }
 
 fn spawn_braziers(
@@ -801,60 +856,71 @@ fn spawn_braziers(
     }
 }
 
-fn spawn_monolith(
-    commands: &mut Commands,
-    parent: Entity,
-    style: &Style,
-    meshes: &mut Assets<Mesh>,
-    surfaces: &mut Assets<Surface>,
-    editions: &mut Assets<EditionMat>,
-) {
+fn spawn_podium(commands: &mut Commands, parent: Entity, style: &Style, meshes: &mut Assets<Mesh>) {
     let root = commands
         .spawn((
             ChildOf(parent),
-            Transform::from_xyz(LEADERBOARD_POS.x, 0.0, LEADERBOARD_POS.y)
-                .with_rotation(Quat::from_rotation_y(FRAC_PI_2)),
+            Transform::from_xyz(LEADERBOARD_POS.x, 0., LEADERBOARD_POS.y),
             Visibility::default(),
         ))
         .id();
-    commands.entity(root).with_child((
-        Mesh3d(meshes.add(Cuboid::new(3.6, 0.32, 1.3))),
-        MeshMaterial3d(style.wall_top.clone()),
-        Transform::from_xyz(0.0, 0.16, 0.0),
-    ));
-    commands.entity(root).with_child((
-        Mesh3d(meshes.add(Cuboid::new(2.7, 3.3, 0.56))),
-        MeshMaterial3d(style.ink.clone()),
-        Transform::from_xyz(0.0, 1.92, 0.0),
-    ));
-    let tablet_mat = editions.add(make_edition_mat(
-        Color::srgb(0.24, 0.72, 0.76),
-        LinearRgba::from(Color::srgb(0.22, 0.88, 0.82)) * 0.75,
-        0.22,
-        0.88,
-        EditionKind::Foil,
-        0.95,
-        0.0,
-    ));
-    commands.entity(root).with_child((
-        Mesh3d(meshes.add(Cuboid::new(2.15, 2.55, 0.08))),
-        MeshMaterial3d(tablet_mat),
-        Transform::from_xyz(0.0, 1.92, 0.28),
-        NotShadowCaster,
-    ));
-    let pad_mat = surfaces.add(StandardMaterial {
-        base_color: Color::srgba(0.22, 0.90, 0.84, 0.30),
-        emissive: LinearRgba::from(Color::srgb(0.22, 0.90, 0.84)) * 0.8,
-        alpha_mode: AlphaMode::Blend,
-        unlit: true,
-        ..default()
-    });
-    commands.entity(root).with_child((
-        Mesh3d(meshes.add(Cuboid::new(3.0, 0.03, 1.8))),
-        MeshMaterial3d(pad_mat),
-        Transform::from_xyz(0.0, 0.025, 1.45),
-        NotShadowCaster,
-    ));
+    let mut podium = Model::default();
+    podium.stack(&style.slate, 12, &[(0., 2.12), (0.14, 2.12), (0.26, 1.98)]);
+    // Second, first, third. The rank pips sit on the front of each drum.
+    for (x, height, rank) in [(-1.26, 1.12, 2), (0., 1.62, 1), (1.26, 0.82, 3)] {
+        let foot = Vec3::new(x, 0., if rank == 1 { 0. } else { 0.25 });
+        podium.add(
+            &style.wall,
+            profile(8, &[(0.26, 0.64), (0.4, 0.58), (height, 0.54)]),
+            foot,
+        );
+        podium.add(
+            if rank == 1 {
+                &style.brass
+            } else {
+                &style.wall_top
+            },
+            profile(
+                8,
+                &[(height, 0.64), (height + 0.12, 0.64), (height + 0.18, 0.54)],
+            ),
+            foot,
+        );
+        for i in 0..rank {
+            let dx = (i as f32 - (rank - 1) as f32 * 0.5) * 0.22;
+            podium.add(
+                &style.pale,
+                diamond_mesh(0.1, 0.15),
+                foot + Vec3::new(dx, height - 0.25, 0.52),
+            );
+        }
+    }
+    // A wide, hollow winner's cup with two loop handles.
+    podium.stack(
+        &style.brass,
+        10,
+        &[
+            (1.8, 0.46),
+            (1.94, 0.34),
+            (2., 0.15),
+            (2.32, 0.15),
+            (2.54, 0.58),
+            (3.04, 0.78),
+            (3.12, 0.78),
+            (3.12, 0.63),
+            (2.68, 0.45),
+        ],
+    );
+    for side in [-1., 1.] {
+        podium.put(
+            &style.brass,
+            arc(10, PI, 0.27, 0.38, 0.14),
+            Transform::from_xyz(side * 0.74, 2.78, 0.)
+                .with_rotation(Quat::from_rotation_x(FRAC_PI_2)),
+        );
+    }
+    podium.add(&style.recall, diamond_mesh(0.29, 0.43), Vec3::Y * 3.22);
+    mount_model(commands, root, meshes, podium);
 }
 
 fn spawn_trophies(
@@ -1015,8 +1081,7 @@ fn spawn_stands(
     meshes: &mut Assets<Mesh>,
     editions: &mut Assets<EditionMat>,
 ) {
-    let plinth = meshes.add(Cylinder::new(0.55, 0.42));
-    let cap = meshes.add(Cylinder::new(0.66, 0.1));
+    let mut stands = Model::default();
     for (i, (id, at)) in session.shell_stands().iter().enumerate() {
         let behavior = content
             .0
@@ -1040,16 +1105,22 @@ fn spawn_stands(
                 Visibility::default(),
             ))
             .id();
-        commands.entity(root).with_child((
-            Mesh3d(plinth.clone()),
-            MeshMaterial3d(style.wall.clone()),
-            Transform::from_xyz(0.0, 0.21, 0.0),
-        ));
-        commands.entity(root).with_child((
-            Mesh3d(cap.clone()),
-            MeshMaterial3d(style.brass.clone()),
-            Transform::from_xyz(0.0, 0.47, 0.0),
-        ));
+        let foot = Vec3::new(at.x, 0., at.y);
+        stands.add(
+            &style.slate,
+            profile(8, &[(0., 0.93), (0.14, 0.93), (0.21, 0.78)]),
+            foot,
+        );
+        stands.add(
+            &style.wall_top,
+            profile(8, &[(0.21, 0.7), (0.38, 0.44), (0.56, 0.68)]),
+            foot,
+        );
+        stands.add(
+            &style.brass,
+            arc(8, PI, 0.5, 0.71, 0.1),
+            foot + Vec3::Y * 0.59,
+        );
         let shell = commands
             .spawn((
                 ChildOf(root),
@@ -1067,6 +1138,14 @@ fn spawn_stands(
             .entity(shell)
             .with_child((Mesh3d(meshes.add(rim)), MeshMaterial3d(style.brass.clone())));
     }
+    mount_model(commands, parent, meshes, stands);
+}
+
+#[derive(Component)]
+struct MirrorStand {
+    color: Color,
+    enamel: Handle<Surface>,
+    glass: Handle<EditionMat>,
 }
 
 fn spawn_profile_mirror(
@@ -1081,28 +1160,52 @@ fn spawn_profile_mirror(
     let root = commands
         .spawn((
             ChildOf(parent),
-            Transform::from_xyz(PROFILE_MIRROR_POS.x, 0.0, PROFILE_MIRROR_POS.y)
-                .with_rotation(Quat::from_rotation_y(PI)),
+            Transform::from_xyz(PROFILE_MIRROR_POS.x, 0.0, PROFILE_MIRROR_POS.y),
             Visibility::default(),
         ))
         .id();
-    commands.entity(root).with_child((
-        Mesh3d(meshes.add(Cuboid::new(3.2, 0.28, 1.15))),
-        MeshMaterial3d(style.wall_top.clone()),
-        Transform::from_xyz(0.0, 0.14, 0.0),
-    ));
-    for sx in [-1.15_f32, 1.15] {
-        commands.entity(root).with_child((
-            Mesh3d(meshes.add(Cuboid::new(0.34, 2.35, 0.42))),
-            MeshMaterial3d(style.brass.clone()),
-            Transform::from_xyz(sx, 1.32, 0.0),
-        ));
+    // Tip the looking glass towards the high camera. Local Y is the face normal.
+    let mut stand = Model::default();
+    let turn = Quat::from_rotation_x(0.78);
+    let pivot = Vec3::Y * 1.64;
+    let face = Transform::from_translation(pivot).with_rotation(turn);
+    stand.stack(&style.slate, 12, &[(0., 1.95), (0.14, 1.95), (0.26, 1.76)]);
+    stand.stack(&style.wall_top, 12, &[(0.26, 1.68), (0.34, 1.58)]);
+    stand.put(
+        &style.wall,
+        profile(16, &[(-0.26, 1.25), (-0.08, 1.51), (0., 1.51)]),
+        face,
+    );
+    stand.put(&style.brass, arc(16, PI, 1.21, 1.38, 0.18), face);
+    let enamel = surfaces.add(StandardMaterial {
+        base_color: cloak_color,
+        perceptual_roughness: 1.,
+        ..default()
+    });
+    for side in [-1., 1.] {
+        let foot = Vec3::X * (1.51 * side);
+        stand.add(
+            &style.wall,
+            profile(8, &[(0.16, 0.38), (0.46, 0.32), (1.6, 0.19), (1.76, 0.25)]),
+            foot,
+        );
+        stand.add(
+            &style.brass,
+            profile(8, &[(1.76, 0.26), (1.86, 0.26)]),
+            foot,
+        );
+        stand.add(&enamel, diamond_mesh(0.23, 0.34), foot + Vec3::Y * 2.18);
     }
-    commands.entity(root).with_child((
-        Mesh3d(meshes.add(Cuboid::new(2.75, 0.26, 0.50))),
-        MeshMaterial3d(style.brass.clone()),
-        Transform::from_xyz(0.0, 2.52, 0.0),
-    ));
+    for i in 0..8 {
+        let a = i as f32 * PI / 4.;
+        let pos = pivot + turn * Vec3::new(1.43 * a.sin(), 0.05, 1.43 * a.cos());
+        stand.put(
+            &enamel,
+            diamond_mesh(0.16, 0.15),
+            Transform::from_translation(pos).with_rotation(turn),
+        );
+    }
+    mount_model(commands, root, meshes, stand);
     let glass = editions.add(make_edition_mat(
         cloak_color,
         LinearRgba::from(cloak_color) * 0.55,
@@ -1112,23 +1215,15 @@ fn spawn_profile_mirror(
         1.1,
         0.2,
     ));
-    commands.entity(root).with_child((
-        Mesh3d(meshes.add(Cuboid::new(1.96, 2.15, 0.10))),
-        MeshMaterial3d(glass),
-        Transform::from_xyz(0.0, 1.32, 0.0),
-        NotShadowCaster,
-    ));
-    let pad_mat = surfaces.add(StandardMaterial {
-        base_color: cloak_color.with_alpha(0.34),
-        emissive: LinearRgba::from(cloak_color) * 0.75,
-        alpha_mode: AlphaMode::Blend,
-        unlit: true,
-        ..default()
+    commands.entity(root).insert(MirrorStand {
+        color: cloak_color,
+        enamel,
+        glass: glass.clone(),
     });
     commands.entity(root).with_child((
-        Mesh3d(meshes.add(Cuboid::new(2.6, 0.03, 1.7))),
-        MeshMaterial3d(pad_mat),
-        Transform::from_xyz(0.0, 0.025, 1.25),
+        Mesh3d(meshes.add(profile(16, &[(0., 1.22), (0.045, 1.22)]))),
+        MeshMaterial3d(glass),
+        face,
         NotShadowCaster,
     ));
 }
@@ -1141,9 +1236,7 @@ fn spawn_lanterns(
     meshes: &mut Assets<Mesh>,
     surfaces: &mut Assets<Surface>,
 ) {
-    let post = meshes.add(Cuboid::new(0.36, 1.65, 0.36));
-    let cap = meshes.add(Cuboid::new(0.62, 0.18, 0.62));
-    let bulb = meshes.add(diamond_mesh(0.18, 0.24));
+    let mut lamps = Model::default();
     let glass = surfaces.add(StandardMaterial {
         base_color: if repaired {
             Color::srgb(1.0, 0.76, 0.34)
@@ -1166,22 +1259,36 @@ fn spawn_lanterns(
                 Visibility::default(),
             ))
             .id();
-        commands.entity(root).with_child((
-            Mesh3d(post.clone()),
-            MeshMaterial3d(style.wall.clone()),
-            Transform::from_xyz(0.0, 0.825, 0.0),
-        ));
-        commands.entity(root).with_child((
-            Mesh3d(cap.clone()),
-            MeshMaterial3d(style.wall_top.clone()),
-            Transform::from_xyz(0.0, 1.98, 0.0),
-        ));
-        commands.entity(root).with_child((
-            Mesh3d(bulb.clone()),
-            MeshMaterial3d(glass.clone()),
-            Transform::from_xyz(0.0, 1.78, 0.0),
-            NotShadowCaster,
-        ));
+        let foot = Vec3::new(pos.x, 0., pos.y);
+        lamps.add(
+            &style.wall,
+            profile(
+                8,
+                &[
+                    (0., 0.62),
+                    (0.22, 0.62),
+                    (0.38, 0.39),
+                    (1.36, 0.24),
+                    (1.52, 0.46),
+                ],
+            ),
+            foot,
+        );
+        lamps.add(
+            &style.brass,
+            profile(8, &[(1.52, 0.46), (1.61, 0.46)]),
+            foot,
+        );
+        lamps.add(
+            &glass,
+            profile(8, &[(1.61, 0.23), (1.96, 0.36), (2.28, 0.23)]),
+            foot,
+        );
+        lamps.add(
+            &style.wall_top,
+            profile(8, &[(2.28, 0.5), (2.37, 0.5), (2.64, 0.12), (2.74, 0.)]),
+            foot,
+        );
         commands.entity(root).with_child((
             HubLanternLight {
                 phase: i as f32 * 1.1,
@@ -1195,9 +1302,10 @@ fn spawn_lanterns(
                 shadow_maps_enabled: false,
                 ..default()
             },
-            Transform::from_xyz(0.0, 1.85, 0.0),
+            Transform::from_xyz(0.0, 1.96, 0.0),
         ));
     }
+    mount_model(commands, parent, meshes, lamps);
 }
 
 fn spawn_fountains(
@@ -1209,14 +1317,7 @@ fn spawn_fountains(
     surfaces: &mut Assets<Surface>,
     fx_mats: &mut Assets<FxMat>,
 ) {
-    let rim = meshes.add(
-        Torus::new(1.55, 1.85)
-            .mesh()
-            .major_resolution(16)
-            .minor_resolution(4)
-            .build(),
-    );
-    let base = meshes.add(Cylinder::new(1.75, 0.18));
+    let mut basins = Model::default();
     let water = meshes.add(Circle::new(1.52));
     for (i, &pos) in FOUNTAIN_POSITIONS.iter().enumerate() {
         let root = commands
@@ -1226,24 +1327,49 @@ fn spawn_fountains(
                 Visibility::default(),
             ))
             .id();
-        commands.entity(root).with_child((
-            Mesh3d(base.clone()),
-            MeshMaterial3d(if repaired {
-                style.wall_top.clone()
+        let foot = Vec3::new(pos.x, 0., pos.y);
+        basins.add(
+            &style.slate,
+            profile(12, &[(0., 2.08), (0.12, 2.08), (0.19, 1.9)]),
+            foot,
+        );
+        basins.add(
+            &style.wall,
+            arc(12, PI, 1.42, 1.83, 0.32),
+            foot + Vec3::Y * 0.34,
+        );
+        for j in 0..12 {
+            let paint = if repaired && j % 3 == 0 {
+                &style.brass
             } else {
-                style.slate.clone()
-            }),
-            Transform::from_xyz(0.0, 0.09, 0.0),
-        ));
-        commands.entity(root).with_child((
-            Mesh3d(rim.clone()),
-            MeshMaterial3d(if repaired {
-                style.brass.clone()
-            } else {
-                style.wall.clone()
-            }),
-            Transform::from_xyz(0.0, 0.28, 0.0),
-        ));
+                &style.wall_top
+            };
+            basins.put(
+                paint,
+                arc(1, 0.25, 1.46, 1.93, 0.14),
+                Transform::from_translation(foot + Vec3::Y * 0.56)
+                    .with_rotation(Quat::from_rotation_y((j as f32 + 0.5) * PI / 6.)),
+            );
+        }
+        basins.add(
+            &style.wall_top,
+            profile(
+                8,
+                &[
+                    (0.19, 0.56),
+                    (0.52, 0.38),
+                    (0.96, 0.2),
+                    (1.18, 0.68),
+                    (1.26, 0.68),
+                ],
+            ),
+            foot,
+        );
+        basins.add(
+            if repaired { &style.brass } else { &style.slate },
+            diamond_mesh(0.26, 0.42),
+            foot + Vec3::Y * 1.64,
+        );
         if repaired {
             let water_mat = fx_mats.add(make_fx_mat(
                 Color::srgb(0.22, 0.78, 0.80),
@@ -1257,7 +1383,7 @@ fn spawn_fountains(
             commands.entity(root).with_child((
                 Mesh3d(water.clone()),
                 MeshMaterial3d(water_mat),
-                Transform::from_xyz(0.0, 0.22, 0.0)
+                Transform::from_xyz(0.0, 0.43, 0.0)
                     .with_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
                 NotShadowCaster,
             ));
@@ -1270,15 +1396,18 @@ fn spawn_fountains(
             commands.entity(root).with_child((
                 Mesh3d(water.clone()),
                 MeshMaterial3d(dry),
-                Transform::from_xyz(0.0, 0.19, 0.0)
+                Transform::from_xyz(0.0, 0.21, 0.0)
                     .with_rotation(Quat::from_rotation_x(-FRAC_PI_2)),
                 NotShadowCaster,
             ));
         }
     }
+    mount_model(commands, parent, meshes, basins);
 }
 
 fn animate_hub(
+    mirror: crate::ui::Mirror,
+    mut stands: Query<&mut Visibility, With<MirrorStand>>,
     time: Res<Time>,
     day_cycle: Res<DayCycle>,
     session: Res<Session>,
@@ -1288,6 +1417,13 @@ fn animate_hub(
     veils: Query<(&DoorFlare, &MeshMaterial3d<FxMat>)>,
     mut fx_mats: ResMut<Assets<FxMat>>,
 ) {
+    for mut stand in &mut stands {
+        stand.set_if_neq(if mirror.open(&session) {
+            Visibility::Hidden
+        } else {
+            Visibility::Inherited
+        });
+    }
     let t = time.elapsed_secs();
     for (bob, mut at) in &mut bobs {
         at.translation.y = bob.base_y + (t * 2.2 + bob.phase).sin() * 0.14;
@@ -1368,6 +1504,7 @@ fn update_hub_interactions(
     mut focus: ResMut<HubFocus>,
     mut panel: ResMut<Panel>,
     mut state: ResMut<HubState>,
+    mut was_covered: Local<bool>,
 ) {
     if !session.in_hub()
         || session.run.phase != RunPhase::Playing
@@ -1377,8 +1514,11 @@ fn update_hub_interactions(
         return;
     }
     if paused.0 || loadout.0 || *panel != Panel::None {
+        *was_covered = true;
         return;
     }
+    // The press that closed a menu does not open it again.
+    let just_uncovered = std::mem::take(&mut *was_covered);
 
     sync_saved_run(&mut state, &profiles, false);
     if state.grace > 0.0 {
@@ -1438,7 +1578,7 @@ fn update_hub_interactions(
         || keys.just_pressed(KeyCode::KeyF)
         || keys.just_pressed(KeyCode::Enter)
         || pads.iter().any(|p| p.just_pressed(GamepadButton::South));
-    if !interact {
+    if !interact || just_uncovered {
         return;
     }
     match next {

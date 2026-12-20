@@ -137,8 +137,11 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
         let swirl_p = vec2<f32>(cos(swirl_angle), sin(swirl_angle)) * off + (q - 0.5) * 0.65 * warp_amt;
         let n = fbm(swirl_p * 3.1 + vec2<f32>(0.0, -t * 0.65));
 
-        let edge_frame = smoothstep(0.75, 0.98, max(abs(p.x), abs(p.y)));
-        let vignette = 1.0 - smoothstep(0.72, 1.06, max(abs(p.x) * 0.94, abs(p.y) * 0.96));
+        // UV zero is at the crown. Follow the arch down to its spring line,
+        // then carry the light straight down the jambs to the sill.
+        let frame_dist = max(p.y, length(vec2<f32>(p.x, min(p.y, 0.0))));
+        let edge_frame = smoothstep(0.78, 0.97, frame_dist);
+        let vignette = 1.0 - smoothstep(0.93, 1.0, frame_dist);
         let bands = floor(smoothstep(0.32, 0.82, n) * 3.0 + 0.5) / 3.0;
         let energy = (0.35 + bands * 1.15 + edge_frame * 0.95) * vignette;
         rgb = mix(fx.color.rgb, fx.accent.rgb, bands * 0.65 + edge_frame * 0.5) * energy;

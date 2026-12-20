@@ -1,10 +1,14 @@
 //! Active player profile, couch profile switching, cosmetic shader finishes, and local
 //! leaderboard recording.
 
+use std::collections::HashSet;
+use std::hash::{BuildHasher, RandomState};
+use std::time::SystemTime;
+
 use bevy::prelude::*;
 
 use crate::achievements;
-use crate::online_boards::LeaderboardService;
+use crate::online_boards::{LeaderboardService, NameClaim};
 use crate::persistence::{
     CLOAK_PRESETS, LeaderboardEntry, Leaderboards, ProfileData, ProfileFinish, ProfilesIndex,
     load_leaderboards, load_or_migrate_profiles, sanitize_nickname, save_leaderboards,
@@ -13,28 +17,75 @@ use crate::persistence::{
 use crate::session::Session;
 use crate::shading::{EditionKind, EditionMat, Surface, make_edition_mat};
 
-/// Architectural callsigns for gamepad-only couch players who prefer not to type.
-const CALLSIGNS: &[&str] = &[
-    "Saltwalker",
-    "Prismwright",
-    "Driftbearer",
-    "Sandrunner",
-    "Bellkeeper",
-    "Suncrest",
-    "Canyonblade",
-    "Jadefin",
-    "Ashstrider",
-    "Mirrorborn",
+/// The two halves of a callsign, for gamepad players who would rather not type. No pair is
+/// longer than 14 characters, which leaves room for a number if the name is taken.
+const CALLSIGN_FIRST: [&str; 32] = [
+    "Salt", "Prism", "Drift", "Sand", "Bell", "Sun", "Canyon", "Jade", "Ash", "Mirror", "Ember",
+    "Tide", "Cinder", "Dune", "Quartz", "Copper", "Ivory", "Amber", "Storm", "Frost", "Moss",
+    "Reef", "Flint", "Dusk", "Dawn", "Coral", "Slate", "Gale", "Lantern", "Opal", "Thorn",
+    "Harbor",
 ];
+const CALLSIGN_SECOND: [&str; 32] = [
+    "walker", "wright", "bearer", "runner", "keeper", "crest", "blade", "fin", "strider", "born",
+    "dancer", "singer", "weaver", "rider", "glider", "smith", "seeker", "caller", "skipper",
+    "drifter", "chaser", "heron", "fox", "moth", "wren", "lynx", "otter", "swift", "hawk", "finch",
+    "crane", "spark",
+];
+/// Longest nickname, matching `sanitize_nickname`.
+const NAME_CHARS: usize = 16;
+/// How long a new name settles before the online board is asked for it.
+const CLAIM_SETTLE_SECS: f32 = 2.0;
+/// How long to wait after the board could not be reached.
+const CLAIM_RETRY_SECS: f32 = 120.0;
+/// Old runs sent along with a first claim, for the board to move to the new id.
+const CLAIM_RUNS: usize = 60;
+
+/// An unpredictable number: std seeds `RandomState` from the operating system.
+fn random_u64() -> u64 {
+    let now = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    RandomState::new().hash_one(now)
+}
+
+fn random_key() -> String {
+    format!("{:016x}{:016x}", random_u64(), random_u64())
+}
+
+pub fn random_callsign() -> String {
+    let n = random_u64() as usize;
+    let first = CALLSIGN_FIRST[n % CALLSIGN_FIRST.len()];
+    let second = CALLSIGN_SECOND[(n / CALLSIGN_FIRST.len()) % CALLSIGN_SECOND.len()];
+    format!("{first}{second}")
+}
+
+/// `wanted`, or with the first number after it that makes it a name nobody in `taken` has.
+fn free_name<'a>(wanted: &str, taken: impl Iterator<Item = &'a str>) -> String {
+    let taken: HashSet<String> = taken.map(str::to_ascii_lowercase).collect();
+    if !taken.contains(&wanted.to_ascii_lowercase()) {
+        return wanted.to_owned();
+    }
+    (2..)
+        .map(|n: u32| {
+            let n = n.to_string();
+            let stem: String = wanted.chars().take(NAME_CHARS - n.len()).collect();
+            format!("{}{n}", stem.trim_end())
+        })
+        .find(|name| !taken.contains(&name.to_ascii_lowercase()))
+        .expect("there are more numbers than profiles")
+}
 
 #[derive(Resource)]
 pub struct ProfileStore {
     pub index: ProfilesIndex,
     pub profiles: Vec<ProfileData>,
     pub boards: Leaderboards,
-    /// Bumped whenever the active profile or its cloak/finish changes.
+    /// Invalidates courtyard stations and the gallery on profile, name or unlock changes.
     pub revision: u64,
-    next_callsign: usize,
+    /// Why a name is not the one asked for, shown on the profile page.
+    pub notice: Option<String>,
+    /// Profiles named this session, so the online board is told even before they have played.
+    renamed: HashSet<String>,
 }
 
 impl ProfileStore {
@@ -45,10 +96,14 @@ impl ProfileStore {
                 active: "p1".into(),
                 ids: vec!["p1".into()],
             },
-            profiles: vec![ProfileData::new("p1", "Tester", 0)],
+            profiles: vec![ProfileData {
+                key: random_key(),
+                ..ProfileData::new("p1", "Tester", 0)
+            }],
             boards: Leaderboards::default(),
             revision: 1,
-            next_callsign: 0,
+            notice: None,
+            renamed: HashSet::new(),
         }
     }
 
@@ -59,14 +114,107 @@ impl ProfileStore {
                 save_profile(profile);
             }
         }
-        let boards = load_leaderboards();
-        Self {
+        let mut store = Self {
             index,
             profiles,
-            boards,
+            boards: load_leaderboards(),
             revision: 1,
-            next_callsign: 0,
+            notice: None,
+            renamed: HashSet::new(),
+        };
+        store.give_identities();
+        store
+    }
+
+    /// Profiles saved by older versions get a key and a name of their own, and their local runs
+    /// move to the new id.
+    fn give_identities(&mut self) {
+        let mut moved = false;
+        for i in 0..self.profiles.len() {
+            let name = free_name(
+                &self.profiles[i].nickname,
+                self.profiles[..i].iter().map(|p| p.nickname.as_str()),
+            );
+            let profile = &mut self.profiles[i];
+            let changed = profile.key.is_empty() || profile.nickname != name;
+            if profile.key.is_empty() {
+                profile.key = random_key();
+            }
+            profile.nickname = name;
+            if changed {
+                save_profile(profile);
+            }
+            let uid = profile.uid();
+            for entry in &mut self.boards.entries {
+                if entry.profile_id == profile.id {
+                    entry.profile_id = uid.clone();
+                    moved = true;
+                }
+            }
         }
+        if moved {
+            save_leaderboards(&self.boards);
+        }
+    }
+
+    /// The current name of the player on this device with that leaderboard id.
+    pub fn name_of(&self, uid: &str) -> Option<&str> {
+        self.profiles
+            .iter()
+            .find(|p| p.uid() == uid)
+            .map(|p| p.nickname.as_str())
+    }
+
+    /// The next profile whose name the online board does not have yet.
+    fn next_claim(&self) -> Option<NameClaim> {
+        self.profiles.iter().find_map(|p| {
+            if p.nickname == p.claimed_name {
+                return None;
+            }
+            let uid = p.uid();
+            let runs: Vec<(String, u64, u64)> = self
+                .boards
+                .entries
+                .iter()
+                .filter(|e| e.profile_id == uid)
+                .take(CLAIM_RUNS)
+                .map(|e| (e.mode.clone(), e.seed, e.score))
+                .collect();
+            let wanted = self.renamed.contains(&p.id) || !p.claimed_name.is_empty();
+            (wanted || !runs.is_empty()).then(|| NameClaim {
+                key: p.key.clone(),
+                uid,
+                nickname: p.nickname.clone(),
+                legacy_id: p.id.clone(),
+                // Only a first claim has old runs to hand over.
+                runs: if p.claimed_name.is_empty() {
+                    runs
+                } else {
+                    Vec::new()
+                },
+            })
+        })
+    }
+
+    /// Takes the board's answer, unless the player has renamed again since asking.
+    fn confirm_name(&mut self, uid: &str, asked: &str, given: &str) {
+        let Some(profile) = self
+            .profiles
+            .iter_mut()
+            .find(|p| p.uid() == uid && p.nickname == asked)
+        else {
+            return;
+        };
+        let given = sanitize_nickname(given);
+        profile.claimed_name = given.clone();
+        if given != asked {
+            self.notice = Some(format!(
+                "Another player is called {asked}, so you are now {given}."
+            ));
+            profile.nickname = given;
+            self.revision += 1;
+        }
+        save_profile(profile);
     }
 
     pub fn active(&self) -> &ProfileData {
@@ -96,6 +244,7 @@ impl ProfileStore {
             .unwrap_or(0) as isize;
         let next = (cur + delta).rem_euclid(self.profiles.len() as isize) as usize;
         self.index.active = self.profiles[next].id.clone();
+        self.notice = None;
         self.revision += 1;
         save_profiles_index(&self.index);
     }
@@ -109,14 +258,14 @@ impl ProfileStore {
             }
             n += 1;
         };
-        let name = nickname.unwrap_or_else(|| {
-            let pick = CALLSIGNS[self.next_callsign % CALLSIGNS.len()];
-            self.next_callsign += 1;
-            pick
-        });
+        let wanted = nickname.map_or_else(random_callsign, sanitize_nickname);
+        let name = free_name(&wanted, self.profiles.iter().map(|p| p.nickname.as_str()));
         let color_idx = self.profiles.len() % CLOAK_PRESETS.len();
-        let profile = ProfileData::new(&id, name, color_idx);
+        let mut profile = ProfileData::new(&id, &name, color_idx);
+        profile.key = random_key();
         save_profile(&profile);
+        self.renamed.insert(id.clone());
+        self.notice = None;
         self.profiles.push(profile);
         self.index.ids = self.profiles.iter().map(|p| p.id.clone()).collect();
         self.index.active = id;
@@ -137,21 +286,35 @@ impl ProfileStore {
         true
     }
 
+    /// Renames the active profile. Too short a name is ignored, and a taken one is numbered.
     pub fn set_nickname(&mut self, raw: &str) {
-        let clean = sanitize_nickname(raw);
+        let letters = raw.chars().filter(char::is_ascii_alphanumeric).count();
+        if letters < 2 {
+            return;
+        }
+        let wanted = sanitize_nickname(raw);
+        let active = self.active().id.clone();
+        let name = free_name(
+            &wanted,
+            self.profiles
+                .iter()
+                .filter(|p| p.id != active)
+                .map(|p| p.nickname.as_str()),
+        );
+        self.notice = (name != wanted)
+            .then(|| format!("Another profile is called {wanted}, so this one is {name}."));
         let p = self.active_mut();
-        if p.nickname != clean {
-            p.nickname = clean;
+        if p.nickname != name {
+            p.nickname = name;
             let snap = p.clone();
+            self.renamed.insert(snap.id.clone());
             self.revision += 1;
             save_profile(&snap);
         }
     }
 
     pub fn random_nickname(&mut self) {
-        let name = CALLSIGNS[self.next_callsign % CALLSIGNS.len()];
-        self.next_callsign += 1;
-        self.set_nickname(name);
+        self.set_nickname(&random_callsign());
     }
 
     pub fn cycle_cloak_color(&mut self, delta: isize) {
@@ -162,17 +325,19 @@ impl ProfileStore {
             .unwrap_or(0) as isize;
         let next = (cur + delta).rem_euclid(CLOAK_PRESETS.len() as isize) as usize;
         p.cloak_color = CLOAK_PRESETS[next].1;
-        let snap = p.clone();
-        self.revision += 1;
-        save_profile(&snap);
+        save_profile(p);
+    }
+
+    pub fn cycle_apparel(&mut self, slot: crate::wardrobe::Slot, delta: isize) {
+        let next = slot.next(self.active(), delta);
+        self.active_mut().outfit.0[slot as usize] = next;
+        save_profile(self.active());
     }
 
     pub fn cycle_finish(&mut self, delta: isize) {
         let p = self.active_mut();
         p.finish = p.finish.step(delta);
-        let snap = p.clone();
-        self.revision += 1;
-        save_profile(&snap);
+        save_profile(p);
     }
 
     pub fn cloak_color_name(&self) -> &'static str {
@@ -201,12 +366,13 @@ impl ProfileStore {
             p.best_combo = p.best_combo.max(best_combo);
             let snap = p.clone();
             save_profile(&snap);
-            (snap.id, snap.nickname)
+            (snap.uid(), snap.nickname)
         };
         self.boards.record(LeaderboardEntry {
             mode: mode.to_owned(),
             challenge: challenge.to_owned(),
             profile_id: id,
+            profile_key: String::new(),
             nickname: nick,
             score,
             depth,
@@ -228,20 +394,54 @@ pub struct CloakPart;
 struct CloakMaterials {
     matte: Handle<Surface>,
     edition: Handle<EditionMat>,
-    last_revision: u64,
+    appearance: Option<([u8; 3], ProfileFinish)>,
 }
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(ProfileStore::load())
-        .add_systems(Startup, setup_cloak_materials)
+        .add_systems(Startup, (setup_cloak_materials, adopt_pending_runs))
         .add_systems(
             Update,
             (
                 apply_cloak_appearance,
                 animate_cloak_edition,
                 record_finished_runs,
+                sync_names,
             ),
         );
+}
+
+fn adopt_pending_runs(store: Res<ProfileStore>, mut online: ResMut<LeaderboardService>) {
+    for p in &store.profiles {
+        online.adopt_pending(&p.id, &p.uid(), &p.key);
+    }
+}
+
+/// Tells the online board about new names, and takes the one it gives back.
+fn sync_names(
+    time: Res<Time<Real>>,
+    mut store: ResMut<ProfileStore>,
+    mut online: ResMut<LeaderboardService>,
+    mut wait: Local<f32>,
+    mut seen: Local<u64>,
+) {
+    if store.revision != *seen {
+        *seen = store.revision;
+        *wait = CLAIM_SETTLE_SECS;
+    }
+    match online.take_claim_reply() {
+        Some(Some(reply)) => store.confirm_name(&reply.uid, &reply.asked, &reply.given),
+        Some(None) => *wait = CLAIM_RETRY_SECS,
+        None => {}
+    }
+    *wait -= time.delta_secs();
+    if *wait > 0.0 || !online.can_claim() {
+        return;
+    }
+    *wait = CLAIM_SETTLE_SECS;
+    if let Some(claim) = store.next_claim() {
+        online.claim_name(claim);
+    }
 }
 
 fn record_finished_runs(
@@ -252,9 +452,9 @@ fn record_finished_runs(
     let Some(record) = session.run.pending_record.take() else {
         return;
     };
-    let (profile_id, nickname) = {
+    let (profile_id, profile_key, nickname) = {
         let p = store.active();
-        (p.id.clone(), p.nickname.clone())
+        (p.uid(), p.key.clone(), p.nickname.clone())
     };
     store.record_run(
         &record.mode,
@@ -270,6 +470,7 @@ fn record_finished_runs(
         mode: record.mode,
         challenge: record.challenge,
         profile_id,
+        profile_key,
         nickname,
         score: record.score,
         depth: record.depth,
@@ -303,7 +504,7 @@ fn setup_cloak_materials(
     commands.insert_resource(CloakMaterials {
         matte,
         edition,
-        last_revision: 0,
+        appearance: None,
     });
 }
 
@@ -315,11 +516,12 @@ fn apply_cloak_appearance(
     parts: Query<Entity, With<CloakPart>>,
     mut commands: Commands,
 ) {
-    if cloak.last_revision == store.revision {
+    let active = store.active();
+    let appearance = (active.cloak_color, active.finish);
+    if cloak.appearance == Some(appearance) {
         return;
     }
-    cloak.last_revision = store.revision;
-    let active = store.active();
+    cloak.appearance = Some(appearance);
     let base_color = Color::srgb_u8(
         active.cloak_color[0],
         active.cloak_color[1],
@@ -381,7 +583,7 @@ fn apply_cloak_appearance(
 }
 
 fn animate_cloak_edition(
-    time: Res<Time>,
+    time: Res<Time<crate::player::SkaterClock>>,
     store: Res<ProfileStore>,
     cloak: Res<CloakMaterials>,
     mut editions: ResMut<Assets<EditionMat>>,
@@ -391,5 +593,49 @@ fn animate_cloak_edition(
     }
     if let Some(mut mat) = editions.get_mut(&cloak.edition) {
         mat.extension.data.params.z = time.elapsed_secs();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_two_profiles_share_a_name() {
+        let mut store = ProfileStore::memory();
+        store.set_nickname("Saltwalker");
+        store.create_profile(Some("saltwalker"));
+        assert_eq!(store.active().nickname, "saltwalker2");
+        store.set_nickname("SALTWALKER");
+        assert_eq!(store.active().nickname, "SALTWALKER2");
+        assert!(store.notice.is_some());
+        store.set_nickname("!");
+        assert_eq!(store.active().nickname, "SALTWALKER2");
+
+        let long = "ABCDEFGHIJKLMNOP";
+        assert_eq!(free_name(long, [long].into_iter()), "ABCDEFGHIJKLMNO2");
+    }
+
+    #[test]
+    fn callsigns_are_names_as_they_stand() {
+        for first in CALLSIGN_FIRST {
+            for second in CALLSIGN_SECOND {
+                let name = format!("{first}{second}");
+                assert!(name.len() <= NAME_CHARS - 2, "{name}");
+                assert_eq!(sanitize_nickname(&name), name);
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_is_claimed_until_the_board_has_it() {
+        let mut store = ProfileStore::memory();
+        assert!(store.next_claim().is_none());
+        store.set_nickname("Saltwalker");
+        let claim = store.next_claim().expect("a new name");
+        assert_eq!(claim.uid.len(), 32);
+        store.confirm_name(&claim.uid, &claim.nickname, "Saltwalker2");
+        assert_eq!(store.active().nickname, "Saltwalker2");
+        assert!(store.next_claim().is_none());
     }
 }

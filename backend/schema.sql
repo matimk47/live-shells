@@ -19,3 +19,14 @@ CREATE INDEX IF NOT EXISTS idx_scores_rank
 
 CREATE INDEX IF NOT EXISTS idx_scores_daily
     ON scores (mode, seed, score DESC);
+
+-- One row per player: the name they go by now. Running this file again adds what is missing.
+CREATE TABLE IF NOT EXISTS players (
+    profile_id TEXT PRIMARY KEY,
+    nickname TEXT NOT NULL,
+    name_key TEXT NOT NULL UNIQUE,
+    updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+);
+
+CREATE INDEX IF NOT EXISTS idx_scores_board
+    ON scores (mode, score DESC);
