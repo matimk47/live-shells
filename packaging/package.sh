@@ -3,12 +3,15 @@
 #
 #   packaging/package.sh linux-x86_64|windows-x86_64|macos-universal
 #
-# Set TARGET_DIR if cargo's build output is not in target/.
+# Set TARGET_DIR if cargo's build output is not in target/. On Linux, windows-x86_64 is
+# cross-built with cargo-xwin and its smoke test runs under Wine.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 platform=$1
 target=${TARGET_DIR:-target}
+# What runs the packed game for its smoke test.
+run=()
 version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
 name="live-shells-$version-$platform"
 dir="dist/$name"
@@ -30,9 +33,16 @@ case $platform in
         game="$dir/live-shells"
         ;;
     windows-x86_64)
+        build=(cargo build)
+        built="$target/release"
+        if [[ $(uname -s) == Linux ]]; then
+            build=(cargo xwin build --target x86_64-pc-windows-msvc)
+            built="$target/x86_64-pc-windows-msvc/release"
+            run=(wine)
+        fi
         # Static C runtime, so that players need not install one.
-        RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked
-        cp "$target/release/live-shells.exe" "$dir/"
+        RUSTFLAGS="-C target-feature=+crt-static" "${build[@]}" --release --locked
+        cp "$built/live-shells.exe" "$dir/"
         copy_data "$dir"
         game="$dir/live-shells.exe"
         ;;
@@ -63,11 +73,13 @@ esac
 # The source tree is hidden so that the game has to find the content it was packed with.
 mv assets assets.hidden
 trap 'mv assets.hidden assets' EXIT
-"$game" --smoke-test
+${run[@]+"${run[@]}"} "$game" --smoke-test
 mv assets.hidden assets
 trap - EXIT
 
 cd dist
+# 7z and ditto would add to an archive left by an earlier run.
+rm -f "$name.zip"
 case $platform in
     linux-x86_64) tar -czf "$name.tar.gz" "$name" ;;
     windows-x86_64) 7z a "$name.zip" "$name" >/dev/null ;;

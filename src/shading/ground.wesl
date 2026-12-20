@@ -280,8 +280,10 @@ fn inlay_distances(p: vec2<f32>) -> vec3<f32> {
             let sides = abs(local) - design.zw;
             d = max(sides.x, sides.y);
         }
-        let tone = i32(cut.w);
-        distances[tone] = min(distances[tone], d);
+        // Not `distances[tone] = ...`: Direct3D's FXC cannot write to a
+        // component chosen at run time, and the whole floor fails to compile.
+        let chosen = vec3<i32>(i32(cut.w)) == vec3<i32>(0, 1, 2);
+        distances = select(distances, min(distances, vec3<f32>(d)), chosen);
     }
     return distances;
 }

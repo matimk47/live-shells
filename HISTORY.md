@@ -2,6 +2,15 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## 2026-12-20 — Windows shader fix and local builds
+
+- The 0.3.0 Windows build quit at startup: Direct3D 12's FXC cannot compile a write to a vector
+  component chosen at run time (the floor inlays, added after 0.1.0). Now a `select`.
+- CI passed it because the Windows screenshot step may fail.
+- Reproduced and fixed under Wine with Microsoft's `d3dcompiler_47`, which gives CI's error.
+- CI is too slow for the owner, so 0.3.0 was rebuilt here (`packaging/build-local.sh`). The
+  macOS zip is still CI's, from before this fix, which Metal does not need.
+
 ## 2026-12-20 — Leaderboards, wording and desktop fixes
 
 - Profiles got unique ids and names, boards merged challenge runs with score bonuses and a cap of

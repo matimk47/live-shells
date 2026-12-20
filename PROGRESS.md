@@ -55,6 +55,7 @@ cargo run -- --exit-after 5             # close after N seconds
 cargo test
 FUZZ_RUNS=600 cargo test -p sim --test robustness   # ten times the usual random play
 TARGET_DIR=/mnt/diskct/cargo-target/live-shells packaging/package.sh linux-x86_64   # pack into dist/
+packaging/build-local.sh                # release builds for Linux and Windows, without CI
 ```
 
 To stage a screenshot, add to `--demo`: `--at SECS` (when to take it, at least 2 s), `--region N`,
@@ -178,6 +179,10 @@ Gotchas:
 ## Open items
 
 - The screen is not kept awake on Windows, macOS, X11 or GNOME.
+- A shader that Direct3D 12 rejects still ships, because the Windows screenshot step in
+  `release.yml` may fail. Before publishing, run the Windows build under Wine with Microsoft's
+  compiler: `winetricks d3dcompiler_47 vkd3d dxvk` in a spare `WINEPREFIX`,
+  `WGPU_BACKEND=dx12 WGPU_DX12_COMPILER=fxc`, one run at a time, frame taken after 35 s.
 - The "Reflect kill" callout fires when a shell is turned away by armour, which is not a shot
   reflected back into a foe.
 - Shooting a door's pedestal does not equip its item. The spec allows it "while passing", but a
