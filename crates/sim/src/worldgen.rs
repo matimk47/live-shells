@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use glam::Vec2;
 
 use crate::arena::Arena;
+use crate::collision::closest_on_segment;
 use crate::content::{
     Plot, Post, Purpose, RegionDefinition, Role, ShapeDefinition, StampDefinition, Tag, Weighted,
 };
@@ -607,62 +608,83 @@ pub fn generate_with_rules(
     } else {
         region_idx
     };
-    let archways = if rules.is_finale_depth(depth) {
+    let archways = if rules.is_finale_depth(depth) || room.exits.is_empty() {
         Vec::new()
     } else {
+        let single_door = || {
+            vec![Archway {
+                pos: single_exit_pos(&room),
+                shell: String::new(),
+                is_mod: false,
+                risky: rules.force_risk,
+                next_region,
+                next_depth,
+            }]
+        };
         let doors = room.exits.len();
         let offer_mods = warden.is_some() && rules.allow_mods && !catalog.content.mods.is_empty();
         if offer_mods {
-            let mod_pool: Vec<Weighted> = catalog
+            let has_unowned = catalog
                 .content
                 .mods
                 .iter()
-                .map(|m| Weighted {
-                    id: m.id.clone(),
-                    weight: 1.0,
-                })
-                .collect();
-            let mods = rng.draw(&mod_pool, doors, |id| {
-                u8::from(loadout.equipped.contains(id))
-            });
-            room.exits
-                .iter()
-                .zip(mods)
-                .enumerate()
-                .map(|(i, (&exit, id))| Archway {
-                    pos: Vec2::from(exit),
-                    shell: id,
-                    is_mod: true,
-                    risky: rules.force_risk || (i == doors - 1 && doors >= 2),
-                    next_region,
-                    next_depth,
-                })
-                .collect()
-        } else {
-            let shells = if rules.pure_kinetic {
-                vec!["kinetic_standard".to_string(); doors]
+                .any(|m| !loadout.equipped.contains(&m.id));
+            if !has_unowned {
+                single_door()
             } else {
-                rng.draw(&region.pools.shells, doors, |id| {
+                let mod_pool: Vec<Weighted> = catalog
+                    .content
+                    .mods
+                    .iter()
+                    .map(|m| Weighted {
+                        id: m.id.clone(),
+                        weight: 1.0,
+                    })
+                    .collect();
+                let mods = rng.draw(&mod_pool, doors, |id| {
+                    u8::from(loadout.equipped.contains(id))
+                });
+                room.exits
+                    .iter()
+                    .zip(mods)
+                    .enumerate()
+                    .map(|(i, (&exit, id))| Archway {
+                        pos: Vec2::from(exit),
+                        shell: id,
+                        is_mod: true,
+                        risky: rules.force_risk || (i == doors - 1 && doors >= 2),
+                        next_region,
+                        next_depth,
+                    })
+                    .collect()
+            }
+        } else {
+            let grows_clip = rules.clip_size(next_depth) > rules.clip_size(depth);
+            let no_reward = rules.pure_kinetic || (rules.locked_loadout && !grows_clip);
+            if no_reward {
+                single_door()
+            } else {
+                let shells = rng.draw(&region.pools.shells, doors, |id| {
                     if rules.unique_shells {
                         loadout.shell_rank(id)
                     } else {
                         0
                     }
-                })
-            };
-            room.exits
-                .iter()
-                .zip(shells)
-                .enumerate()
-                .map(|(i, (&exit, shell))| Archway {
-                    pos: Vec2::from(exit),
-                    shell,
-                    is_mod: false,
-                    risky: rules.force_risk || (i == doors - 1 && doors >= 2),
-                    next_region,
-                    next_depth,
-                })
-                .collect()
+                });
+                room.exits
+                    .iter()
+                    .zip(shells)
+                    .enumerate()
+                    .map(|(i, (&exit, shell))| Archway {
+                        pos: Vec2::from(exit),
+                        shell,
+                        is_mod: false,
+                        risky: rules.force_risk || (i == doors - 1 && doors >= 2),
+                        next_region,
+                        next_depth,
+                    })
+                    .collect()
+            }
         }
     };
 
@@ -677,6 +699,26 @@ pub fn generate_with_rules(
         spawns,
         archways,
     }
+}
+
+/// Picks a single centered exit spot when a chamber offers no loadout reward.
+fn single_exit_pos(room: &ShapeDefinition) -> Vec2 {
+    let exits = &room.exits;
+    if exits.len() % 2 == 1 {
+        return Vec2::from(exits[exits.len() / 2]);
+    }
+    let avg = exits.iter().fold(Vec2::ZERO, |acc, &p| acc + Vec2::from(p)) / exits.len() as f32;
+    let arena = Arena::from_shape(room);
+    let clear = arena
+        .pillars
+        .iter()
+        .all(|&(c, r)| c.distance(avg) > r + 2.2)
+        && arena
+            .walls
+            .iter()
+            .filter(|w| w.alive)
+            .all(|w| closest_on_segment(avg, w.seg[0], w.seg[1]).distance(avg) > 2.2);
+    if clear { avg } else { Vec2::from(exits[0]) }
 }
 
 /// Applies a generated plan onto a `Game` freshly made from `plan.room`.

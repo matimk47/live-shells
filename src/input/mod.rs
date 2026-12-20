@@ -11,7 +11,7 @@ use bevy::input::gamepad::{
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use bevy::window::{CursorOptions, PrimaryWindow};
-use sim::aim::radial_deadzone;
+use sim::aim::{StickAim, radial_deadzone};
 use sim::game::Event;
 use sim::tuning::input::STICK_DEADZONE;
 
@@ -74,6 +74,18 @@ pub struct ActivePad(pub Option<Entity>);
 /// Where the mouse points on the ground plane.
 #[derive(Resource, Default)]
 pub struct Pointer(pub Option<Vec2>);
+
+/// Whether the active gamepad's right stick is currently held outside the deadzone (after
+/// snap-back filtering). Used to show the contextual bank preview only while actively aiming.
+#[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AimStickHeld(pub bool);
+
+#[derive(SystemParam)]
+struct AimState<'w, 's> {
+    source: ResMut<'w, AimSource>,
+    stick_held: ResMut<'w, AimStickHeld>,
+    filter: Local<'s, StickAim>,
+}
 
 /// Filtered state for one trigger (`LeftTrigger2` or `RightTrigger2`).
 ///
@@ -172,6 +184,7 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<AimSource>()
         .init_resource::<InputDevice>()
         .init_resource::<Pointer>()
+        .init_resource::<AimStickHeld>()
         .init_resource::<ActivePad>()
         .init_resource::<TriggerFilter>()
         .add_systems(
@@ -240,19 +253,79 @@ fn stick(raw: Vec2) -> Vec2 {
     radial_deadzone(Vec2::new(raw.x, -raw.y), STICK_DEADZONE)
 }
 
+/// Maps the right stick (`+x` right, `+y` up) through the camera at the skater's aim plane
+/// so the ground-plane aim direction matches the direction on screen. Preserves stick magnitude
+/// and falls back to the flat mapping when no camera is ready.
+fn stick_aim(raw: Vec2, player_pos: Vec2, camera: Option<(&Camera, &GlobalTransform)>) -> Vec2 {
+    let s = radial_deadzone(raw, STICK_DEADZONE);
+    let mag = s.length();
+    if mag == 0.0 {
+        return Vec2::ZERO;
+    }
+    let flat = Vec2::new(s.x, -s.y);
+    let Some((camera, transform)) = camera else {
+        return flat;
+    };
+    project_screen_dir(camera, transform, player_pos, s).map_or(flat, |dir| dir * mag)
+}
+
+/// Inverts the camera's local screen Jacobian on the horizontal aim plane at `player_pos`
+/// so a viewport direction (`+x` right, `+y` up, square pixels) maps to a ground unit vector.
+fn project_screen_dir(
+    camera: &Camera,
+    transform: &GlobalTransform,
+    player_pos: Vec2,
+    screen_dir: Vec2,
+) -> Option<Vec2> {
+    let size = camera.logical_viewport_size()?;
+    if size.x <= 0.0 || size.y <= 0.0 {
+        return None;
+    }
+    let view_from_world = transform.affine().inverse();
+    let clip_from_view = camera.clip_from_view();
+    let origin = Vec3::new(player_pos.x, AIM_HEIGHT, player_pos.y);
+    let view_p = view_from_world.transform_point3(origin);
+    let view_ex = view_from_world.transform_vector3(Vec3::X);
+    let view_ez = view_from_world.transform_vector3(Vec3::Z);
+
+    let c = clip_from_view * view_p.extend(1.0);
+    if c.w <= 1e-4 {
+        return None;
+    }
+    let inv_w = 1.0 / c.w;
+    let ndc = c.xy() * inv_w;
+    let cx = clip_from_view * view_ex.extend(0.0);
+    let cz = clip_from_view * view_ez.extend(0.0);
+    let half = size * 0.5;
+    // Columns mapping ground-plane (dx, dz) to square-pixel screen delta (+x right, +y up).
+    let jx = (cx.xy() - ndc * cx.w) * inv_w * half;
+    let jz = (cz.xy() - ndc * cz.w) * inv_w * half;
+    let det = jx.x * jz.y - jz.x * jx.y;
+    if det.abs() <= 1e-6 {
+        return None;
+    }
+    let ground = Vec2::new(
+        screen_dir.x * jz.y - jz.x * screen_dir.y,
+        jx.x * screen_dir.y - screen_dir.x * jx.y,
+    ) / det;
+    let dir = ground.normalize_or_zero();
+    (dir != Vec2::ZERO).then_some(dir)
+}
+
 fn gather(
     real_time: Res<Time<Real>>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     mut wheel: MessageReader<MouseWheel>,
     pads: Query<&Gamepad>,
+    camera: Query<(&Camera, &GlobalTransform), With<Camera3d>>,
     mut raw_buttons: MessageReader<RawGamepadButtonChangedEvent>,
     mut triggers: ResMut<TriggerFilter>,
+    mut aim_state: AimState,
     active: Res<ActivePad>,
     pointer: Res<Pointer>,
     session: Res<Session>,
     modal: ModalOpen,
-    mut source: ResMut<AimSource>,
     mut device: ResMut<InputDevice>,
     mut intent: ResMut<Intent>,
 ) {
@@ -283,7 +356,16 @@ fn gather(
         && let Ok(pad) = pads.get(id)
     {
         pad_move = stick(pad.left_stick());
-        pad_aim = stick(pad.right_stick());
+        let raw_aim = stick_aim(
+            pad.right_stick(),
+            session.game.player.pos,
+            camera.single().ok(),
+        );
+        if modal.any() {
+            aim_state.filter.reset_motion();
+        } else {
+            pad_aim = aim_state.filter.update(raw_aim, dt).unwrap_or(Vec2::ZERO);
+        }
         dash = pad.just_pressed(GamepadButton::South);
         if pad.just_pressed(GamepadButton::RightTrigger) {
             cycle += 1;
@@ -331,9 +413,9 @@ fn gather(
 
     if !modal.any() {
         if pad_aim != Vec2::ZERO || pad_move.length() > CLAIMING_MOVE || pad_button {
-            source.set_if_neq(AimSource::Gamepad);
+            aim_state.source.set_if_neq(AimSource::Gamepad);
         } else if mouse.any_just_pressed([MouseButton::Left, MouseButton::Right]) {
-            source.set_if_neq(AimSource::Mouse);
+            aim_state.source.set_if_neq(AimSource::Mouse);
         }
     }
 
@@ -360,6 +442,7 @@ fn gather(
         device.set_if_neq(InputDevice::Kbm);
     }
     if modal.any() {
+        aim_state.stick_held.set_if_neq(AimStickHeld(false));
         intent.0 = default();
         return;
     }
@@ -374,7 +457,9 @@ fn gather(
     } else {
         key_move
     };
-    input.aim = match *source {
+    let stick_active = *aim_state.source == AimSource::Gamepad && pad_aim != Vec2::ZERO;
+    aim_state.stick_held.set_if_neq(AimStickHeld(stick_active));
+    input.aim = match *aim_state.source {
         AimSource::Gamepad => (pad_aim != Vec2::ZERO).then_some(pad_aim),
         AimSource::Mouse => pointer.0.map(|p| p - session.game.player.pos),
     };
@@ -457,6 +542,7 @@ mod tests {
             .init_resource::<AimSource>()
             .init_resource::<InputDevice>()
             .init_resource::<Pointer>()
+            .init_resource::<AimStickHeld>()
             .init_resource::<ActivePad>()
             .init_resource::<TriggerFilter>()
             .init_resource::<Intent>()
@@ -842,5 +928,156 @@ mod tests {
                 .resource_mut::<ButtonInput<KeyCode>>()
                 .clear();
         }
+    }
+
+    fn test_camera(target: Vec2, viewport: UVec2) -> (Camera, GlobalTransform) {
+        let pitch = sim::tuning::camera::PITCH_DEG.to_radians();
+        let fov = sim::tuning::camera::FOV_Y_DEG.to_radians();
+        let distance = 24.5;
+        let aspect = viewport.x as f32 / viewport.y as f32;
+        let focus = Vec3::new(target.x, 0.0, target.y);
+        let transform = GlobalTransform::from(
+            Transform::from_translation(
+                focus + Vec3::new(0.0, pitch.sin(), pitch.cos()) * distance,
+            )
+            .looking_at(focus, Vec3::Y),
+        );
+        let mut camera = Camera::default();
+        camera.computed.clip_from_view =
+            bevy::camera::CameraProjection::get_clip_from_view(&PerspectiveProjection {
+                fov,
+                aspect_ratio: aspect,
+                near: 0.1,
+                ..default()
+            });
+        camera.computed.target_info = Some(bevy::camera::RenderTargetInfo {
+            physical_size: viewport,
+            scale_factor: 1.0,
+        });
+        (camera, transform)
+    }
+
+    #[test]
+    fn right_stick_aim_matches_screen_direction_for_all_compass_points_and_edges() {
+        let compass = [
+            Vec2::X,
+            Vec2::new(1.0, 1.0).normalize(),
+            Vec2::Y,
+            Vec2::new(-1.0, 1.0).normalize(),
+            Vec2::NEG_X,
+            Vec2::new(-1.0, -1.0).normalize(),
+            Vec2::NEG_Y,
+            Vec2::new(1.0, -1.0).normalize(),
+        ];
+        // Center plus skater offset toward each corner/edge of a clamped room view.
+        let cases = [
+            (Vec2::ZERO, Vec2::ZERO, UVec2::new(1280, 720)),
+            (Vec2::ZERO, Vec2::new(9.5, 5.5), UVec2::new(1280, 720)),
+            (Vec2::ZERO, Vec2::new(-9.5, 5.5), UVec2::new(1280, 720)),
+            (Vec2::ZERO, Vec2::new(9.5, -5.5), UVec2::new(1280, 720)),
+            (Vec2::ZERO, Vec2::new(-9.5, -5.5), UVec2::new(1280, 720)),
+            (Vec2::ZERO, Vec2::new(0.0, -5.5), UVec2::new(1280, 720)),
+            (Vec2::ZERO, Vec2::new(9.5, 0.0), UVec2::new(1280, 720)),
+            (
+                Vec2::new(14.0, -9.0),
+                Vec2::new(22.0, -14.0),
+                UVec2::new(640, 360),
+            ),
+            (
+                Vec2::new(-12.0, 8.0),
+                Vec2::new(-20.0, 13.0),
+                UVec2::new(320, 180),
+            ),
+        ];
+
+        for (cam_target, player_pos, viewport) in cases {
+            let (camera, transform) = test_camera(cam_target, viewport);
+            let origin = Vec3::new(player_pos.x, AIM_HEIGHT, player_pos.y);
+            let vp_start = camera.world_to_viewport(&transform, origin).unwrap();
+            for raw in compass {
+                let aim = stick_aim(raw, player_pos, Some((&camera, &transform)));
+                assert!(
+                    (aim.length() - 1.0).abs() < 1e-4,
+                    "full travel length preserved at {player_pos} for {raw}: {aim}"
+                );
+                let step = origin + Vec3::new(aim.x, 0.0, aim.y) * 0.05;
+                let vp_end = camera.world_to_viewport(&transform, step).unwrap();
+                let screen_delta =
+                    Vec2::new(vp_end.x - vp_start.x, -(vp_end.y - vp_start.y)).normalize();
+                let dot = screen_delta.dot(raw);
+                assert!(
+                    dot > 0.9999,
+                    "at {player_pos} ({viewport}), stick {raw} mapped to {aim}, screen {screen_delta} (dot={dot})"
+                );
+            }
+        }
+
+        // Foreshortening changes a center diagonal relative to naive (x, -y).
+        let (camera, transform) = test_camera(Vec2::ZERO, UVec2::new(1280, 720));
+        let ne = Vec2::new(1.0, 1.0).normalize();
+        let projected_ne = stick_aim(ne, Vec2::ZERO, Some((&camera, &transform)));
+        let flat_ne = Vec2::new(ne.x, -ne.y);
+        assert!(
+            projected_ne.dot(flat_ne) < 0.997,
+            "diagonal corrects 54 deg pitch"
+        );
+
+        // At the right edge, lines of constant X converge up and left toward the vanishing
+        // point, so pushing straight up on screen aims slightly right (+X) to stay vertical.
+        let edge_up = stick_aim(Vec2::Y, Vec2::new(9.5, 0.0), Some((&camera, &transform)));
+        assert!(
+            edge_up.x > 0.05,
+            "edge up compensates perspective: {edge_up}"
+        );
+    }
+
+    #[test]
+    fn right_stick_projection_keeps_movement_mouse_and_magnitude_unchanged() {
+        let mut app = app();
+        let (camera, transform) = test_camera(Vec2::ZERO, UVec2::new(1280, 720));
+        app.world_mut()
+            .spawn((Camera3d::default(), camera, transform));
+        app.world_mut().resource_mut::<Session>().game.player.pos = Vec2::new(9.5, 0.0);
+
+        let mut pad = Gamepad::default();
+        pad.analog_mut().set(GamepadAxis::LeftStickX, 0.6);
+        pad.analog_mut().set(GamepadAxis::LeftStickY, 0.6);
+        pad.analog_mut().set(GamepadAxis::RightStickX, 0.0);
+        pad.analog_mut().set(GamepadAxis::RightStickY, 0.6);
+        app.world_mut().spawn(pad);
+        app.update();
+
+        let input = app.world().resource::<Intent>().0;
+        // Left stick movement still uses the flat stick mapping.
+        let expected_move = stick(Vec2::new(0.6, 0.6));
+        assert!((input.move_dir - expected_move).length() < 1e-5);
+        // Right stick aim uses camera projection AND preserves post-deadzone magnitude.
+        let aim = input.aim.unwrap();
+        let expected_mag = radial_deadzone(Vec2::new(0.0, 0.6), STICK_DEADZONE).length();
+        assert!((aim.length() - expected_mag).abs() < 1e-5);
+        assert!(
+            aim.x > 0.02,
+            "right-edge aim compensates perspective: {aim}"
+        );
+
+        // Mouse aim stays pointer - player.pos when Mouse owns aim.
+        *app.world_mut().resource_mut::<AimSource>() = AimSource::Mouse;
+        app.world_mut().resource_mut::<Pointer>().0 = Some(Vec2::new(12.5, 4.0));
+        // Clear right stick so gamepad doesn't reclaim aim.
+        for mut p in app
+            .world_mut()
+            .query::<&mut Gamepad>()
+            .iter_mut(app.world_mut())
+        {
+            p.analog_mut().set(GamepadAxis::RightStickX, 0.0);
+            p.analog_mut().set(GamepadAxis::RightStickY, 0.0);
+            p.analog_mut().set(GamepadAxis::LeftStickX, 0.0);
+            p.analog_mut().set(GamepadAxis::LeftStickY, 0.0);
+        }
+        app.update();
+        assert_eq!(
+            app.world().resource::<Intent>().0.aim,
+            Some(Vec2::new(3.0, 4.0))
+        );
     }
 }

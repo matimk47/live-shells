@@ -51,6 +51,12 @@ pub trait Hooks: Debug + Send + Sync {
         false
     }
 
+    /// Whether this bends a flying shell's heading after launch (so a straight bank preview
+    /// would mislead).
+    fn curves_flight(&self) -> bool {
+        false
+    }
+
     fn marks(&self, _shell: &Shell, _peers: &[Peer], _skater: Vec2, _out: &mut Vec<Mark>) {}
 
     /// How strongly this shell is pulling on its surroundings, 0 to 1.

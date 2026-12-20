@@ -125,6 +125,7 @@ enum MenuRow {
     PixelMode,
     Retro,
     Screenshake,
+    AimGuide,
     FrameCap,
     ActiveProfile,
     Nickname,
@@ -154,6 +155,7 @@ impl MenuRow {
             Self::PixelMode => "Pixelated Look",
             Self::Retro => "8-Bit Mode",
             Self::Screenshake => "Screen Shake",
+            Self::AimGuide => "Aim Guide",
             Self::FrameCap => "FPS Limit",
             Self::ActiveProfile => "Switch Profile",
             Self::Nickname => "Nickname",
@@ -194,7 +196,7 @@ impl MenuPage {
                 Restart,
                 Quit,
             ],
-            Self::Video => &[PixelMode, Retro, Screenshake, FrameCap, Back],
+            Self::Video => &[PixelMode, Retro, Screenshake, AimGuide, FrameCap, Back],
             Self::Profile => &[
                 ActiveProfile,
                 Nickname,
@@ -1692,6 +1694,7 @@ fn row_value(
     mix: &AudioMix,
     pixel_mode: &PixelMode,
     shake: &Shake,
+    aim_guide: &crate::player::AimGuideSetting,
     profiles: &ProfileStore,
 ) -> String {
     match row {
@@ -1700,6 +1703,13 @@ fn row_value(
         MenuRow::Sfx => format!("{}%", (mix.sfx * 100.0).round() as u32),
         MenuRow::PixelMode => on_off(pixel_mode.enabled),
         MenuRow::Retro => on_off(pixel_mode.retro),
+        MenuRow::AimGuide => {
+            if aim_guide.bank_preview {
+                "Bank Preview".into()
+            } else {
+                "Short Dashes".into()
+            }
+        }
         MenuRow::Video | MenuRow::Profile | MenuRow::Achievements | MenuRow::Leaderboard => {
             "›".into()
         }
@@ -1790,6 +1800,7 @@ fn apply_adjust(
     mix: &mut AudioMix,
     pixel_mode: &mut PixelMode,
     shake: &mut Shake,
+    aim_guide: &mut crate::player::AimGuideSetting,
 ) {
     match row {
         MenuRow::Master => step_volume(&mut mix.master, dir),
@@ -1797,6 +1808,7 @@ fn apply_adjust(
         MenuRow::Sfx => step_volume(&mut mix.sfx, dir),
         MenuRow::PixelMode => pixel_mode.toggle_pixel(),
         MenuRow::Retro => pixel_mode.toggle_retro(),
+        MenuRow::AimGuide => aim_guide.bank_preview = !aim_guide.bank_preview,
         MenuRow::Screenshake => cycle_shake(shake, dir),
         MenuRow::Resume
         | MenuRow::Video
@@ -1957,6 +1969,7 @@ fn spawn_overlay(
     mix: &AudioMix,
     pixel_mode: &PixelMode,
     shake: &Shake,
+    aim_guide: &crate::player::AimGuideSetting,
     cap: FrameCap,
     profiles: &ProfileStore,
     session: &Session,
@@ -2087,7 +2100,7 @@ fn spawn_overlay(
             _ => commands
                 .spawn((
                     RowValue(idx),
-                    Text::new(row_value(row, mix, pixel_mode, shake, profiles)),
+                    Text::new(row_value(row, mix, pixel_mode, shake, aim_guide, profiles)),
                     TextFont {
                         font: fonts.ui.clone().into(),
                         font_size: FontSize::Px(15.5),
@@ -2138,6 +2151,7 @@ struct ToggleSettings<'w> {
     mix: Res<'w, AudioMix>,
     pixel_mode: Res<'w, PixelMode>,
     shake: Res<'w, Shake>,
+    aim_guide: Res<'w, crate::player::AimGuideSetting>,
     cap: Res<'w, FrameCap>,
     profiles: Res<'w, ProfileStore>,
     panel: Res<'w, Panel>,
@@ -2231,6 +2245,7 @@ fn toggle(
         &settings.mix,
         &settings.pixel_mode,
         &settings.shake,
+        &settings.aim_guide,
         *settings.cap,
         &settings.profiles,
         &session,
@@ -2246,6 +2261,7 @@ fn redraw_menu(
     mix: Res<AudioMix>,
     pixel_mode: Res<PixelMode>,
     shake: Res<Shake>,
+    aim_guide: Res<crate::player::AimGuideSetting>,
     cap: Res<FrameCap>,
     profiles: Res<ProfileStore>,
     session: Res<Session>,
@@ -2268,6 +2284,7 @@ fn redraw_menu(
         &mix,
         &pixel_mode,
         &shake,
+        &aim_guide,
         *cap,
         &profiles,
         &session,
@@ -2307,6 +2324,7 @@ struct MenuSettings<'w, 's> {
     mix: ResMut<'w, AudioMix>,
     pixel_mode: ResMut<'w, PixelMode>,
     shake: ResMut<'w, Shake>,
+    aim_guide: ResMut<'w, crate::player::AimGuideSetting>,
     cap: ResMut<'w, FrameCap>,
     profiles: ResMut<'w, ProfileStore>,
     focus: ResMut<'w, InputFocus>,
@@ -2430,6 +2448,7 @@ fn navigate(
                 &mut settings.mix,
                 &mut settings.pixel_mode,
                 &mut settings.shake,
+                &mut settings.aim_guide,
             ),
         }
     }
@@ -2450,6 +2469,7 @@ fn navigate(
             &mut time,
             &mut settings.pixel_mode,
             &mut settings.shake,
+            &mut settings.aim_guide,
             &mut settings.profiles,
             &mut settings.focus,
             &settings.cap_box,
@@ -2472,6 +2492,7 @@ fn activate_row(
     time: &mut Time<Virtual>,
     pixel_mode: &mut PixelMode,
     shake: &mut Shake,
+    aim_guide: &mut crate::player::AimGuideSetting,
     profiles: &mut ProfileStore,
     focus: &mut ResMut<InputFocus>,
     cap_box: &Query<Entity, With<CapBox>>,
@@ -2487,6 +2508,7 @@ fn activate_row(
         MenuRow::Resume => resume_game(paused, time, commands, overlay),
         MenuRow::PixelMode => pixel_mode.toggle_pixel(),
         MenuRow::Retro => pixel_mode.toggle_retro(),
+        MenuRow::AimGuide => aim_guide.bank_preview = !aim_guide.bank_preview,
         MenuRow::Video => menu.turn_to(MenuPage::Video, MenuRow::PixelMode),
         MenuRow::Profile => menu.turn_to(MenuPage::Profile, MenuRow::ActiveProfile),
         MenuRow::Back => {
@@ -2573,10 +2595,7 @@ fn sync_overlay(
     paused: Res<Paused>,
     loadout: Res<LoadoutOpen>,
     menu: Res<MenuState>,
-    mix: Res<AudioMix>,
-    pixel_mode: Res<PixelMode>,
-    shake: Res<Shake>,
-    profiles: Res<ProfileStore>,
+    settings: ToggleSettings,
     session: Res<Session>,
     kit: Res<Kit>,
     mut buttons: Query<(&RowButton, &mut MaterialNode<SlabMaterial>)>,
@@ -2616,7 +2635,14 @@ fn sync_overlay(
         let Some(&row) = menu.page.rows().get(val.0) else {
             continue;
         };
-        let next = row_value(row, &mix, &pixel_mode, &shake, &profiles);
+        let next = row_value(
+            row,
+            &settings.mix,
+            &settings.pixel_mode,
+            &settings.shake,
+            &settings.aim_guide,
+            &settings.profiles,
+        );
         if text.0 != next {
             text.0 = next;
         }
@@ -2628,7 +2654,7 @@ fn sync_overlay(
     }
     for mut line in &mut footer {
         let mut next = if let Some(MenuRow::Apparel(slot)) = menu.page.rows().get(menu.focus) {
-            slot.hints(profiles.active())
+            slot.hints(settings.profiles.active())
         } else if menu.preview(&session) {
             "Choose a look · Changes save automatically".into()
         } else {
@@ -2636,7 +2662,7 @@ fn sync_overlay(
         };
         // Why a name is not the one asked for matters more than the standing line.
         if menu.page == MenuPage::Profile
-            && let Some(notice) = &profiles.notice
+            && let Some(notice) = &settings.profiles.notice
         {
             next.clone_from(notice);
         }
@@ -3047,6 +3073,7 @@ mod tests {
             .init_resource::<MenuState>()
             .init_resource::<AudioMix>()
             .init_resource::<PixelMode>()
+            .init_resource::<crate::player::AimGuideSetting>()
             .init_resource::<Shake>()
             .init_resource::<Sandbox>()
             .init_resource::<Intent>()

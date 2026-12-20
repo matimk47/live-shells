@@ -178,6 +178,10 @@ Gotchas:
 
 ## Open items
 
+- [Combat roadmap](COMBAT_DESIGN.md) Plan 1 (camera-projected right stick, `StickAim` filter,
+  contextual one-bounce preview and `Aim Guide` setting) is implemented and passes the gate.
+  Owner playtest on controller (clutter check + aim assist `0.0` vs `0.5` in F1) remains before
+  Plan 2.
 - The screen is not kept awake on Windows, macOS, X11 or GNOME.
 - A shader that Direct3D 12 rejects still ships, because the Windows screenshot step in
   `release.yml` may fail. Before publishing, run the Windows build under Wine with Microsoft's

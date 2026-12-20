@@ -450,6 +450,7 @@ impl Session {
             return;
         };
         let rules = RunRules::for_mode(mode, self.run.selected_seals);
+        let picked: Vec<String> = self.game.kits.iter().map(|k| k.id.to_string()).collect();
         let mut game = Game::from_shape(shape);
         game.tunables = self.game.tunables;
         game.tunables.combo_decay_secs = rules.combo_decay_secs;
@@ -461,7 +462,14 @@ impl Session {
         game.player.petals = rules.max_petals;
         game.set_clip_size(rules.clip_size(0));
         for slot in 0..game.shells.len() {
-            game.load_shell(slot, catalog, STARTING_SHELL);
+            let id = if rules.locked_loadout && !rules.pure_kinetic {
+                picked.get(slot).map_or(STARTING_SHELL, String::as_str)
+            } else {
+                STARTING_SHELL
+            };
+            if !game.load_shell(slot, catalog, id) {
+                game.load_shell(slot, catalog, STARTING_SHELL);
+            }
         }
         self.game = game;
         self.run.rules = rules;
@@ -738,6 +746,12 @@ impl Session {
     /// earns a shell. Frame Mod doors install the mod; shell doors fill a new slot or replace
     /// the currently primed slot (selected via `RB`/`LB`) unless `locked_loadout` is active.
     fn equip_reward(&mut self, id: &str, is_mod: bool, next_depth: u32, catalog: &Catalog) {
+        if id.is_empty() {
+            if !is_mod {
+                self.set_clip_size(self.run.rules.clip_size(next_depth), catalog);
+            }
+            return;
+        }
         if is_mod {
             if !self.run.rules.pure_kinetic && !self.game.mods.iter().any(|m| m.id.as_ref() == id) {
                 self.game.add_mod(catalog, id);
@@ -1660,5 +1674,60 @@ mod tests {
         assert!(!session.game.tunables.ricochet_only);
         assert!(!session.game.tunables.force_conductive);
         assert_eq!(session.game.world.entities.len(), base_entities);
+    }
+
+    #[test]
+    fn locked_loadout_carries_practice_shells_into_run_and_restart() {
+        let catalog = catalog();
+        let mut session = Session::new_hub(&catalog).expect("hub loads");
+        let picks: Vec<String> = catalog
+            .content
+            .shells
+            .iter()
+            .filter(|s| s.id != STARTING_SHELL)
+            .take(2)
+            .map(|s| s.id.clone())
+            .collect();
+        assert_eq!(picks.len(), 2);
+
+        // Without LockedLoadout, picked shells reset to STARTING_SHELL on entering a run.
+        session.enter_hub(&catalog);
+        session.game.load_shell(0, &catalog, &picks[0]);
+        session.game.load_shell(1, &catalog, &picks[1]);
+        session.start_mode_run(GameMode::Endless, &catalog);
+        assert_eq!(session.game.kits[0].id.as_ref(), STARTING_SHELL);
+        assert_eq!(session.game.kits[1].id.as_ref(), STARTING_SHELL);
+
+        // With LockedLoadout, Practice Hall picks carry into the run.
+        session.enter_hub(&catalog);
+        session.run.selected_seals = SealSet::single(ChallengeSeal::LockedLoadout);
+        session.sync_hub_seals(&catalog);
+        session.game.load_shell(0, &catalog, &picks[0]);
+        session.game.load_shell(1, &catalog, &picks[1]);
+        session.start_mode_run(GameMode::Endless, &catalog);
+        assert_eq!(session.game.kits[0].id.as_ref(), picks[0]);
+        assert_eq!(session.game.kits[1].id.as_ref(), picks[1]);
+
+        // Restarting after gaining a slot keeps the starting picked loadout.
+        session.set_clip_size(session.game.shells.len() + 1, &catalog);
+        session.reset_run(&catalog);
+        assert_eq!(session.game.kits[0].id.as_ref(), picks[0]);
+        assert_eq!(session.game.kits[1].id.as_ref(), picks[1]);
+
+        // PureKinetic overrides LockedLoadout back to STARTING_SHELL.
+        session.enter_hub(&catalog);
+        let mut both = SealSet::single(ChallengeSeal::LockedLoadout);
+        both.toggle(ChallengeSeal::PureKinetic);
+        session.run.selected_seals = both;
+        session.sync_hub_seals(&catalog);
+        session.game.load_shell(0, &catalog, &picks[0]);
+        session.start_mode_run(GameMode::Endless, &catalog);
+        assert!(
+            session
+                .game
+                .kits
+                .iter()
+                .all(|k| k.id.as_ref() == STARTING_SHELL)
+        );
     }
 }

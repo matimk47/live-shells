@@ -14,7 +14,7 @@ use crate::tuning::{player, shell as tune, world as rules};
 use crate::world::World;
 
 /// A shell that somehow flies this long is put to rest.
-const FLIGHT_FAILSAFE_SECS: f32 = 8.0;
+pub(crate) const FLIGHT_FAILSAFE_SECS: f32 = 8.0;
 /// A recall that somehow lasts this long ends in a catch.
 const RECALL_FAILSAFE_SECS: f32 = 5.5;
 /// Time over which recall accelerates to full speed.
@@ -22,9 +22,11 @@ const RECALL_RAMP_SECS: f32 = 0.45;
 /// How long the catch flash lasts before the shell rejoins the orbit.
 pub const CAUGHT_SECS: f32 = 0.1;
 /// Drag on a shell that is coming to rest, so it eases to a stop over a few metres.
-const GLIDE_DRAG: f32 = 6.0;
+pub(crate) const GLIDE_DRAG: f32 = 6.0;
 const REST_SPEED: f32 = 0.25;
-const SUPERCHARGE_SPEED: f32 = 1.35;
+pub(crate) const SUPERCHARGE_SPEED: f32 = 1.35;
+/// Speed multiplier applied when a shell bounces off a mirror wall.
+pub(crate) const MIRROR_SPEED_MULT: f32 = 1.22;
 /// Wall bounces beyond a shell's own limit before one wedged in a gap is stopped dead.
 const WEDGED_BOUNCES: u32 = 8;
 /// A supercharged flight hits this many times as hard.
@@ -351,7 +353,7 @@ impl Shell {
             self.pos = flight.arena.hold_to_floor(self.pos, contact, tune::RADIUS);
             self.vel = reflect(self.vel, hit.normal);
             if is_mirror {
-                self.vel *= 1.22;
+                self.vel *= MIRROR_SPEED_MULT;
             }
             left *= 1.0 - hit.t;
             if live {

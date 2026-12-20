@@ -8,14 +8,18 @@ use crate::aim;
 use crate::arena::Arena;
 use crate::behaviors::{enemies::Dummy, shells::Kinetic};
 use crate::catch::CatchWindow;
-use crate::content::{DecorKind, ShapeDefinition, Tag};
+use crate::collision::reflect;
+use crate::content::{DecorKind, ShapeDefinition, Tag, WallKind};
 use crate::entity::{Behavior, Body, Mark, Peer, Tags};
 use crate::hooks::{Cast, Hooks};
 use crate::nav::NavField;
 use crate::player::Player;
 use crate::props::{self, Prop};
 use crate::registry::Catalog;
-use crate::shell::{Flight, Shell, ShellState, recall_speed};
+use crate::shell::{
+    FLIGHT_FAILSAFE_SECS, Flight, GLIDE_DRAG, MIRROR_SPEED_MULT, SUPERCHARGE_SPEED, Shell,
+    ShellState, recall_speed,
+};
 use crate::tuning::{input as buffer, player, shell, world as rules};
 use crate::world::World;
 
@@ -177,6 +181,26 @@ pub struct PreviewLine {
     pub path: Vec<Vec2>,
     /// Whether something would be struck or set off on the way.
     pub hot: bool,
+}
+
+/// Contextual preview for the next idle shell along `shot_direction`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AimPreview {
+    /// Launch direction matching `Game::shot_direction()`.
+    pub dir: Vec2,
+    /// Present only when a straight first bounce is predictable and unobstructed.
+    pub bank: Option<BankPreview>,
+}
+
+/// One-bounce preview segment using the next shell's collision radius, surfaces and flight rules.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BankPreview {
+    pub origin: Vec2,
+    pub bounce: Vec2,
+    /// Exit point up to 3 m after the first bounce; `None` if zero-length.
+    pub exit_end: Option<Vec2>,
+    /// True when the exit leg strikes a stationary foe or breakable body before another surface.
+    pub predicted_hit: bool,
 }
 
 /// A shell or mod that is equipped: which definition, and its running behaviour.
@@ -504,6 +528,183 @@ impl Game {
             &self.arena,
             self.tunables.assist_strength,
         )
+    }
+
+    /// Preview for the next available shell using the same launch direction, collision radius,
+    /// surfaces, and flight rules as firing. Stops at the first uncertain interaction and skips
+    /// straight bank previews for curved shells.
+    pub fn aim_preview(&self) -> Option<AimPreview> {
+        const EXIT_PREVIEW_LEN: f32 = 3.0;
+        const SURFACE_STEP: f32 = 0.4;
+        const STILL_SPEED_SQ: f32 = 0.05;
+
+        let slot = self.next_shell()?;
+        let shell = &self.shells[slot];
+        let dir = self.shot_direction().normalize_or_zero();
+        if dir == Vec2::ZERO {
+            return None;
+        }
+        let curved = self.kits[slot].hooks.curves_flight()
+            || self.mods.iter().any(|m| m.hooks.curves_flight());
+        if curved {
+            return Some(AimPreview { dir, bank: None });
+        }
+
+        let speed_scale = self.tunables.speed_scale;
+        let speed = shell::LAUNCH_SPEED
+            * shell.stats.speed_scale
+            * speed_scale
+            * if shell.supercharged {
+                SUPERCHARGE_SPEED
+            } else {
+                1.0
+            };
+        let settle = shell::SETTLE_SPEED * speed_scale;
+        let drag = self.tunables.flight_drag;
+        if speed <= settle {
+            return Some(AimPreview { dir, bank: None });
+        }
+        let failsafe_dist = if drag > 0.0 {
+            speed / drag * (1.0 - (-drag * FLIGHT_FAILSAFE_SECS).exp())
+        } else {
+            speed * FLIGHT_FAILSAFE_SECS
+        };
+        let max_dist = if drag > 0.0 {
+            ((speed - settle) / drag).min(failsafe_dist)
+        } else {
+            failsafe_dist
+        };
+        if max_dist <= 0.0 {
+            return Some(AimPreview { dir, bank: None });
+        }
+
+        let first_boost_t = |from: Vec2, delta: Vec2| -> Option<f32> {
+            let len = delta.length();
+            if len <= 1e-4 {
+                return None;
+            }
+            let steps = (len / SURFACE_STEP).ceil() as usize;
+            for i in 0..=steps {
+                let t = i as f32 / steps as f32;
+                let p = from + delta * t;
+                if self.arena.surface_at(p, shell::RADIUS).boost_vec != Vec2::ZERO {
+                    return Some(t);
+                }
+            }
+            None
+        };
+
+        let origin = self.player.pos;
+        let delta = dir * max_dist;
+        let wall_hit = self.arena.sweep_projectile(origin, delta, shell::RADIUS);
+        let body_hit = self.world.first_hit(origin, delta, shell::RADIUS, &[]);
+        let boost_t = first_boost_t(origin, delta);
+
+        // Earliest event on leg 1. Stop without drawing a bank if anything uncertain comes first.
+        let wall_t = wall_hit.map_or(f32::INFINITY, |(h, _)| h.t);
+        let body_t = body_hit.map_or(f32::INFINITY, |(_, h)| h.t);
+        let surface_t = boost_t.unwrap_or(f32::INFINITY);
+        if surface_t <= wall_t && surface_t <= body_t {
+            return Some(AimPreview { dir, bank: None });
+        }
+
+        let (bounce, normal, is_mirror, skip_uid, travelled) = if body_t < wall_t {
+            let Some((uid, hit)) = body_hit else {
+                return Some(AimPreview { dir, bank: None });
+            };
+            let Some(entity) = self.world.get(uid) else {
+                return Some(AimPreview { dir, bank: None });
+            };
+            let static_reflector = entity.body.tags.has(Tag::Reflector)
+                && !entity.body.foe
+                && entity.body.vel.length_squared() < STILL_SPEED_SQ;
+            if !static_reflector {
+                return Some(AimPreview { dir, bank: None });
+            }
+            let contact = Arena::contact_point(origin, delta, hit);
+            let bounce = self.arena.hold_to_floor(origin, contact, shell::RADIUS);
+            (bounce, hit.normal, true, Some(uid), hit.t * max_dist)
+        } else if let Some((hit, seg_hit)) = wall_hit {
+            let is_mirror = seg_hit.is_some_and(|w| w.kind == WallKind::Mirror);
+            if !is_mirror && shell.stats.max_bounces == 0 {
+                return Some(AimPreview { dir, bank: None });
+            }
+            let contact = Arena::contact_point(origin, delta, hit);
+            let bounce = self.arena.hold_to_floor(origin, contact, shell::RADIUS);
+            (bounce, hit.normal, is_mirror, None, hit.t * max_dist)
+        } else {
+            return Some(AimPreview { dir, bank: None });
+        };
+
+        let exit_dir = reflect(dir, normal).normalize_or_zero();
+        let speed_at_bounce = (speed - drag * travelled).max(0.0);
+        let (exit_speed, exit_drag) = if is_mirror {
+            (speed_at_bounce * MIRROR_SPEED_MULT, drag)
+        } else {
+            let next_drag = if 1 >= shell.stats.max_bounces {
+                GLIDE_DRAG
+            } else {
+                drag
+            };
+            (speed_at_bounce, next_drag)
+        };
+        let exit_range = if exit_speed <= settle || exit_dir == Vec2::ZERO {
+            0.0
+        } else if exit_drag > 0.0 {
+            ((exit_speed - settle) / exit_drag).min(EXIT_PREVIEW_LEN)
+        } else {
+            EXIT_PREVIEW_LEN
+        };
+
+        let mut exit_end = None;
+        let mut predicted_hit = false;
+        if exit_range > 0.05 {
+            let exit_delta = exit_dir * exit_range;
+            let skip = skip_uid.as_slice();
+            let e_wall = self
+                .arena
+                .sweep_projectile(bounce, exit_delta, shell::RADIUS);
+            let e_body = self
+                .world
+                .first_hit(bounce, exit_delta, shell::RADIUS, skip);
+            let e_boost = first_boost_t(bounce, exit_delta);
+
+            let ew_t = e_wall.map_or(f32::INFINITY, |(h, _)| h.t);
+            let eb_t = e_body.map_or(f32::INFINITY, |(_, h)| h.t);
+            let es_t = e_boost.unwrap_or(f32::INFINITY);
+
+            let t = ew_t.min(eb_t).min(es_t).min(1.0);
+            if es_t <= ew_t && es_t <= eb_t && es_t <= 1.0 {
+                exit_end = (es_t > 0.05).then_some(bounce + exit_delta * t);
+            } else if eb_t < ew_t && eb_t <= 1.0 {
+                if let Some((uid, hit)) = e_body {
+                    let contact = Arena::contact_point(bounce, exit_delta, hit);
+                    exit_end = Some(self.arena.hold_to_floor(bounce, contact, shell::RADIUS));
+                    if let Some(entity) = self.world.get(uid) {
+                        let b = &entity.body;
+                        predicted_hit = b.alive()
+                            && !b.floor
+                            && (b.foe || b.tags.has(Tag::Breakable))
+                            && b.vel.length_squared() < STILL_SPEED_SQ;
+                    }
+                }
+            } else if let Some((hit, _)) = e_wall {
+                let contact = Arena::contact_point(bounce, exit_delta, hit);
+                exit_end = Some(self.arena.hold_to_floor(bounce, contact, shell::RADIUS));
+            } else {
+                exit_end = Some(bounce + exit_delta);
+            }
+        }
+
+        Some(AimPreview {
+            dir,
+            bank: Some(BankPreview {
+                origin,
+                bounce,
+                exit_end,
+                predicted_hit,
+            }),
+        })
     }
 
     pub fn recall_preview(&self) -> impl Iterator<Item = PreviewLine> + '_ {
@@ -980,5 +1181,161 @@ impl Game {
                 events.push(Event::PerfectCatch { shell: index });
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arena::{FloorPatch, WallSeg};
+    use crate::behaviors::shells::Arc as ArcHook;
+    use crate::content::{GroundPatch, PatchKind, WallKind};
+    use crate::entity::Body;
+    use crate::registry::Reader;
+
+    fn room_arena() -> Arena {
+        Arena {
+            boundary: vec![
+                Vec2::new(-12.0, -8.0),
+                Vec2::new(12.0, -8.0),
+                Vec2::new(12.0, 8.0),
+                Vec2::new(-12.0, 8.0),
+            ],
+            ..Arena::default()
+        }
+    }
+
+    fn test_game(arena: Arena) -> Game {
+        let mut game = Game::new(arena, Vec2::ZERO);
+        game.tunables.assist_strength = 0.0;
+        game
+    }
+
+    fn body_at(pos: Vec2, foe: bool, vel: Vec2) -> Body {
+        let mut body = Body::new("test", pos, 0.6);
+        body.vel = vel;
+        body.foe = foe;
+        if foe {
+            body.tags = Tags::of(&[Tag::Breakable]);
+        }
+        body
+    }
+
+    fn dummy(pos: Vec2) -> Box<dyn Behavior> {
+        Box::new(Dummy {
+            home: pos,
+            sway: Vec2::ZERO,
+        })
+    }
+
+    #[test]
+    fn aim_preview_hides_when_no_shell_ready_or_curved_shell_is_next() {
+        let mut game = test_game(Arena::default());
+        assert!(game.aim_preview().is_some());
+
+        // Spend all shells -> None.
+        for s in &mut game.shells {
+            s.state = ShellState::Sitting;
+        }
+        assert_eq!(game.aim_preview(), None);
+
+        // Ready a curved shell (Arc) -> no straight bank preview.
+        game.shells[0].state = ShellState::Idle;
+        game.primed = 0;
+        let params = [("turn_per_speed".to_string(), 0.2_f32)]
+            .into_iter()
+            .collect();
+        game.kits[0].hooks = ArcHook::make(&mut Reader::new(&params));
+        let preview = game.aim_preview().unwrap();
+        assert_eq!(preview.bank, None);
+    }
+
+    #[test]
+    fn aim_preview_matches_actual_wall_bounce_and_exit_cap() {
+        let mut game = test_game(room_arena());
+        game.player.pos = Vec2::new(6.0, 0.0);
+        game.player.aim = Vec2::new(1.0, 1.0).normalize();
+        let preview = game.aim_preview().unwrap();
+        let bank = preview.bank.expect("wall bank expected");
+        let (min_b, max_b) = game.arena.bounds();
+        // Hits right wall at x = max_b.x - shell::RADIUS.
+        assert!((bank.bounce.x - (max_b.x - shell::RADIUS)).abs() < 0.05);
+        assert!(bank.bounce.y > 0.0 && bank.bounce.y < max_b.y && bank.bounce.y > min_b.y);
+        let exit = bank.exit_end.expect("exit leg expected");
+        assert!(exit.x < bank.bounce.x, "reflects back left");
+        assert!(exit.y > bank.bounce.y, "continues downward");
+        assert!(
+            bank.bounce.distance(exit) <= 3.01,
+            "exit preview capped at 3 m"
+        );
+        assert!(!bank.predicted_hit);
+    }
+
+    #[test]
+    fn aim_preview_stops_at_uncertain_moving_targets_and_boost_strips() {
+        // Stationary foe on exit leg sets predicted_hit; moving foe stops exit without promising hit.
+        let mut stationary = test_game(room_arena());
+        let (_, max_b) = stationary.arena.bounds();
+        stationary.player.pos = Vec2::new(max_b.x - 4.0, 0.0);
+        stationary.player.aim = Vec2::new(1.0, 0.4).normalize();
+        let preview = stationary.aim_preview().unwrap();
+        let bank = preview.bank.unwrap();
+        let target_pos = bank.bounce + (bank.exit_end.unwrap() - bank.bounce).normalize() * 1.8;
+        stationary
+            .world
+            .spawn(body_at(target_pos, true, Vec2::ZERO), dummy(target_pos));
+        let hit_preview = stationary.aim_preview().unwrap().bank.unwrap();
+        assert!(hit_preview.predicted_hit);
+        assert!(hit_preview.bounce.distance(hit_preview.exit_end.unwrap()) < 1.8);
+
+        let mut moving = test_game(room_arena());
+        moving.player.pos = Vec2::new(max_b.x - 4.0, 0.0);
+        moving.player.aim = Vec2::new(1.0, 0.4).normalize();
+        moving.world.spawn(
+            body_at(target_pos, true, Vec2::new(0.0, 3.0)),
+            dummy(target_pos),
+        );
+        let mov_preview = moving.aim_preview().unwrap().bank.unwrap();
+        assert!(!mov_preview.predicted_hit);
+        assert!(mov_preview.bounce.distance(mov_preview.exit_end.unwrap()) < 1.8);
+
+        // Moving target on leg 1 stops the preview before the wall (no bank drawn).
+        let mut blocked = test_game(room_arena());
+        blocked.player.pos = Vec2::new(max_b.x - 6.0, 0.0);
+        blocked.player.aim = Vec2::X;
+        let block_pos = Vec2::new(max_b.x - 3.0, 0.0);
+        blocked.world.spawn(
+            body_at(block_pos, true, Vec2::new(0.0, 2.0)),
+            dummy(block_pos),
+        );
+        assert_eq!(blocked.aim_preview().unwrap().bank, None);
+
+        // Boost strip on leg 1 stops the preview before the wall.
+        let mut arena = room_arena();
+        arena.patches.push(FloorPatch::from_def(&GroundPatch {
+            kind: PatchKind::Boost,
+            center: (max_b.x - 3.0, 0.0),
+            half: (1.2, 2.0),
+            rotation_deg: 0.0,
+            dir: Some((0.0, 1.0)),
+        }));
+        let mut boosted = test_game(arena);
+        boosted.player.pos = Vec2::new(max_b.x - 6.0, 0.0);
+        boosted.player.aim = Vec2::X;
+        assert_eq!(boosted.aim_preview().unwrap().bank, None);
+
+        // Mirror wall extends exit leg using full flight drag and mirror speed boost.
+        let mut mirror_arena = room_arena();
+        mirror_arena.walls.push(WallSeg::new(
+            Vec2::new(4.0, -5.0),
+            Vec2::new(4.0, 5.0),
+            WallKind::Mirror,
+        ));
+        let mut mirror_game = test_game(mirror_arena);
+        mirror_game.shells[0].stats.max_bounces = 1;
+        mirror_game.player.pos = Vec2::ZERO;
+        mirror_game.player.aim = Vec2::new(1.0, 0.3).normalize();
+        let m_bank = mirror_game.aim_preview().unwrap().bank.unwrap();
+        assert!((m_bank.bounce.distance(m_bank.exit_end.unwrap()) - 3.0).abs() < 0.05);
     }
 }

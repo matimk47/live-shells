@@ -8,16 +8,87 @@ use std::sync::Arc;
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
+use sim::collision::closest_on_segment;
+use sim::entity::{Ink, Mark};
+use sim::game::Event;
 use sim::tuning::player as tune;
 
+use crate::input::AimStickHeld;
 use crate::mesh::{Brush, Faces, Model, profile};
-use crate::session::{Session, gate_sink};
+use crate::session::{Session, SimEvent, gate_sink};
 use crate::shading::Surface;
 use crate::style::{Style, Tints};
 use crate::vfx::Glows;
 
 /// Height of the aim dashes: the level shells fly at and the mouse points at.
 const AIM_HEIGHT: f32 = 0.6;
+/// Steady right-stick hold required before expanding the aim guide into a bank preview.
+const BANK_HOLD_SECS: f32 = 0.18;
+/// Turning past this angle from the settled direction resets the hold and fades the preview.
+const TURN_AWAY_RAD: f32 = 18.0 * std::f32::consts::PI / 180.0;
+/// Fade duration when firing, releasing the stick, or turning away (<= 0.1 s).
+const PREVIEW_FADE_OUT_SECS: f32 = 0.09;
+const PREVIEW_FADE_IN_SECS: f32 = 0.07;
+
+/// Player-configurable toggle for the contextual bank-shot aim guide.
+#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AimGuideSetting {
+    pub bank_preview: bool,
+}
+
+impl Default for AimGuideSetting {
+    fn default() -> Self {
+        Self { bank_preview: true }
+    }
+}
+
+#[derive(Default)]
+struct AimGuideState {
+    hold_secs: f32,
+    settled_dir: Option<Vec2>,
+    ext_alpha: f32,
+    marks: Vec<Mark>,
+}
+
+impl AimGuideState {
+    fn hide_immediately(&mut self) {
+        self.hold_secs = 0.0;
+        self.settled_dir = None;
+        self.ext_alpha = 0.0;
+    }
+
+    /// Updates steady-hold timing and fade alpha. Returns the current extension opacity in `0..=1`.
+    fn update(&mut self, stick_held: bool, dir: Vec2, has_bank: bool, fired: bool, dt: f32) -> f32 {
+        let dt = dt.clamp(0.0, 0.1);
+        if fired {
+            self.hold_secs = 0.0;
+            self.settled_dir = Some(dir);
+        } else if !stick_held {
+            self.hold_secs = 0.0;
+            self.settled_dir = None;
+        } else {
+            match self.settled_dir {
+                Some(settled) if settled.angle_to(dir).abs() <= TURN_AWAY_RAD => {
+                    self.hold_secs += dt;
+                    // Ease the anchor slowly so fine corrections keep the preview steady.
+                    let ease = 1.0 - (-2.0 * dt).exp();
+                    self.settled_dir = Some(settled.lerp(dir, ease).normalize_or(dir));
+                }
+                _ => {
+                    self.hold_secs = 0.0;
+                    self.settled_dir = Some(dir);
+                }
+            }
+        }
+        let wanted = stick_held && has_bank && !fired && self.hold_secs >= BANK_HOLD_SECS;
+        if wanted {
+            self.ext_alpha = (self.ext_alpha + dt / PREVIEW_FADE_IN_SECS).min(1.0);
+        } else {
+            self.ext_alpha = (self.ext_alpha - dt / PREVIEW_FADE_OUT_SECS).max(0.0);
+        }
+        self.ext_alpha
+    }
+}
 /// Nodes in the flowing scarf ribbon.
 const SCARF_NODES: usize = 9;
 const SCARF_STEP: f32 = 0.25;
@@ -65,6 +136,7 @@ pub(crate) fn tick_skater(
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Time<SkaterClock>>()
+        .init_resource::<AimGuideSetting>()
         .add_systems(PreUpdate, tick_skater)
         .add_systems(Startup, spawn)
         .add_systems(
@@ -475,14 +547,21 @@ fn studs(
 
 fn ground_marks(
     mirror: crate::ui::Mirror,
+    time: Res<Time>,
     fixed: Res<Time<Fixed>>,
     session: Res<Session>,
     style: Res<Style>,
+    stick_held: Res<AimStickHeld>,
+    aim_guide: Res<AimGuideSetting>,
+    mut events: MessageReader<SimEvent>,
+    mut guide_state: Local<AimGuideState>,
     mut gizmos: Gizmos,
 ) {
     const HEIGHT: f32 = 0.04;
+    let fired = events.read().any(|e| matches!(e.0, Event::Fired { .. }));
     let game = &session.game;
     if mirror.open(&session) || gate_sink(session.run.transition) > 0.0 {
+        guide_state.hide_immediately();
         return;
     }
     let pos = game
@@ -490,18 +569,85 @@ fn ground_marks(
         .prev_pos
         .lerp(game.player.pos, fixed.overstep_fraction());
     let at = |offset: Vec2| Vec3::new(pos.x + offset.x, HEIGHT, pos.y + offset.y);
+    let aim_at = |p: Vec2| Vec3::new(p.x, AIM_HEIGHT, p.y);
 
-    // Faint dashes along the assisted shot line.
-    let dir = game.shot_direction();
-    let faint = style.shell_color.with_alpha(0.75);
-    for dash in 0..4 {
-        let start = 1.7 + dash as f32 * 0.8;
-        let raise = Vec3::Y * (AIM_HEIGHT - HEIGHT);
-        gizmos.line(
-            at(dir * start) + raise,
-            at(dir * (start + 0.35)) + raise,
-            faint,
-        );
+    // Hide the firing guide immediately while recalling or when no shell is ready.
+    let preview = (!game.recall_held).then(|| game.aim_preview()).flatten();
+    if let Some(preview) = preview {
+        let ext_alpha = if aim_guide.bank_preview {
+            guide_state.update(
+                stick_held.0,
+                preview.dir,
+                preview.bank.is_some(),
+                fired,
+                time.delta_secs(),
+            )
+        } else {
+            guide_state.hide_immediately();
+            0.0
+        };
+
+        if let Some(bank) = preview.bank
+            && ext_alpha > 0.01
+        {
+            guide_state.marks.clear();
+            game.world.marks(&mut guide_state.marks);
+            let clear = |p: Vec2| dot_clears_threats(p, game, &guide_state.marks);
+            let shift = pos - game.player.pos;
+            let origin = bank.origin + shift;
+            let bounce = bank.bounce + shift;
+            // Muted shell color so enemy warnings and bullets stay visually louder.
+            let pre_col = style.shell_color.with_alpha(0.38 * ext_alpha);
+            let mark_col = style.shell_color.with_alpha(0.50 * ext_alpha);
+            let exit_col = style.shell_color.with_alpha(0.22 * ext_alpha);
+
+            draw_dot_trail(
+                &mut gizmos,
+                origin,
+                bounce,
+                1.4,
+                0.22,
+                0.75,
+                0.18,
+                pre_col,
+                &clear,
+            );
+            draw_bounce_diamond(
+                &mut gizmos,
+                aim_at(bounce),
+                0.28,
+                bank.predicted_hit,
+                mark_col,
+            );
+            if let Some(exit_end) = bank.exit_end {
+                draw_dot_trail(
+                    &mut gizmos,
+                    bounce,
+                    exit_end + shift,
+                    0.35,
+                    0.0,
+                    0.65,
+                    0.16,
+                    exit_col,
+                    &clear,
+                );
+            }
+        } else {
+            // Existing four short aim dashes along the shot line.
+            let dir = preview.dir;
+            let faint = style.shell_color.with_alpha(0.75);
+            for dash in 0..4 {
+                let start = 1.7 + dash as f32 * 0.8;
+                let raise = Vec3::Y * (AIM_HEIGHT - HEIGHT);
+                gizmos.line(
+                    at(dir * start) + raise,
+                    at(dir * (start + 0.35)) + raise,
+                    faint,
+                );
+            }
+        }
+    } else {
+        guide_state.hide_immediately();
     }
 
     // A raised gold halo while a shimmer protects.
@@ -553,6 +699,107 @@ fn ground_marks(
     }
 }
 
+/// Leaves a small gap in preview dots around any crossing hostile bullet, warning, or laser.
+fn dot_clears_threats(point: Vec2, game: &sim::game::Game, marks: &[Mark]) -> bool {
+    const SHOT_GAP: f32 = 0.95;
+    const LINE_GAP: f32 = 0.65;
+    const RING_PAD: f32 = 0.35;
+    const LASER_GAP: f32 = 0.75;
+
+    if game
+        .world
+        .shots
+        .iter()
+        .any(|s| !s.friendly && s.pos.distance_squared(point) < SHOT_GAP * SHOT_GAP)
+    {
+        return false;
+    }
+    if game.world.lasers.iter().any(|l| {
+        closest_on_segment(point, l.a, l.b).distance_squared(point) < LASER_GAP * LASER_GAP
+    }) {
+        return false;
+    }
+    for mark in marks {
+        match *mark {
+            Mark::Line {
+                a,
+                b,
+                ink: Ink::Telegraph | Ink::Warning,
+            } => {
+                if closest_on_segment(point, a, b).distance_squared(point) < LINE_GAP * LINE_GAP {
+                    return false;
+                }
+            }
+            Mark::Ring {
+                center,
+                radius,
+                ink: Ink::Telegraph | Ink::Warning,
+            } => {
+                let r = radius + RING_PAD;
+                if center.distance_squared(point) < r * r {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_dot_trail(
+    gizmos: &mut Gizmos,
+    from: Vec2,
+    to: Vec2,
+    start_pad: f32,
+    end_pad: f32,
+    step: f32,
+    dash_len: f32,
+    color: Color,
+    clear: &impl Fn(Vec2) -> bool,
+) {
+    let delta = to - from;
+    let len = delta.length();
+    let usable = len - end_pad;
+    if usable <= start_pad {
+        return;
+    }
+    let dir = delta / len;
+    let mut dist = start_pad;
+    while dist < usable {
+        let end = (dist + dash_len).min(usable);
+        let a = from + dir * dist;
+        let b = from + dir * end;
+        let mid = (a + b) * 0.5;
+        if clear(mid) {
+            gizmos.line(
+                Vec3::new(a.x, AIM_HEIGHT, a.y),
+                Vec3::new(b.x, AIM_HEIGHT, b.y),
+                color,
+            );
+        }
+        dist += step;
+    }
+}
+
+fn draw_bounce_diamond(gizmos: &mut Gizmos, center: Vec3, radius: f32, filled: bool, color: Color) {
+    let outline = |r: f32, gizmos: &mut Gizmos| {
+        let n = center + Vec3::new(0.0, 0.0, -r);
+        let e = center + Vec3::new(r, 0.0, 0.0);
+        let s = center + Vec3::new(0.0, 0.0, r);
+        let w = center + Vec3::new(-r, 0.0, 0.0);
+        gizmos.line(n, e, color);
+        gizmos.line(e, s, color);
+        gizmos.line(s, w, color);
+        gizmos.line(w, n, color);
+    };
+    outline(radius, gizmos);
+    if filled {
+        outline(radius * 0.62, gizmos);
+        outline(radius * 0.30, gizmos);
+    }
+}
+
 fn petals(
     mirror: crate::ui::Mirror,
     time: Res<Time>,
@@ -593,5 +840,99 @@ fn petals(
         } else {
             *vis = Visibility::Hidden;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sim::arena::Arena;
+    use sim::game::Game;
+    use sim::world::{LaserSeg, Shot, ShotKind};
+
+    #[test]
+    fn aim_guide_waits_for_steady_hold_survives_fine_tuning_and_fades_fast() {
+        let mut state = AimGuideState::default();
+        // Not shown before 0.18 s steady hold.
+        for _ in 0..10 {
+            assert_eq!(state.update(true, Vec2::X, true, false, 0.016), 0.0);
+        }
+        // Reaches visible alpha after holding steady past 0.18 s.
+        let mut alpha = 0.0;
+        for _ in 0..10 {
+            alpha = state.update(true, Vec2::X, true, false, 0.016);
+        }
+        assert!(alpha > 0.9, "expected full fade-in, got {alpha}");
+
+        // Fine-tuning within 18 deg keeps the extension visible.
+        let nudged = Vec2::from_angle(6.0_f32.to_radians());
+        assert!(state.update(true, nudged, true, false, 0.016) > 0.9);
+
+        // Releasing the stick fades out completely within 0.1 s.
+        let mut faded = alpha;
+        for _ in 0..6 {
+            faded = state.update(false, nudged, true, false, 0.016);
+        }
+        assert_eq!(faded, 0.0);
+
+        // Turning away resets hold immediately and starts fading out.
+        for _ in 0..20 {
+            alpha = state.update(true, Vec2::X, true, false, 0.016);
+        }
+        assert!(alpha > 0.9);
+        let turned = state.update(true, Vec2::Y, true, false, 0.016);
+        assert!(turned < alpha);
+
+        // Firing resets hold and fades out.
+        let fired = state.update(true, Vec2::Y, true, true, 0.016);
+        assert!(fired < turned);
+    }
+
+    #[test]
+    fn preview_dots_leave_gaps_around_hostile_threats_only() {
+        let mut game = Game::new(Arena::default(), Vec2::ZERO);
+        game.world.shots.push(Shot {
+            pos: Vec2::new(3.0, 0.0),
+            prev_pos: Vec2::new(3.0, 0.0),
+            vel: Vec2::Y,
+            friendly: false,
+            left: 2.0,
+            kind: ShotKind::Dart,
+            near_missed: false,
+        });
+        game.world.shots.push(Shot {
+            pos: Vec2::new(6.0, 0.0),
+            prev_pos: Vec2::new(6.0, 0.0),
+            vel: Vec2::Y,
+            friendly: true,
+            left: 2.0,
+            kind: ShotKind::Dart,
+            near_missed: false,
+        });
+        game.world.lasers.push(LaserSeg {
+            a: Vec2::new(9.0, -2.0),
+            b: Vec2::new(9.0, 2.0),
+            hot: true,
+            mirrored: false,
+        });
+        let marks = [
+            Mark::Ring {
+                center: Vec2::new(12.0, 0.0),
+                radius: 1.0,
+                ink: Ink::Warning,
+            },
+            Mark::Line {
+                a: Vec2::new(15.0, -2.0),
+                b: Vec2::new(15.0, 2.0),
+                ink: Ink::Telegraph,
+            },
+        ];
+
+        assert!(!dot_clears_threats(Vec2::new(3.2, 0.0), &game, &marks));
+        assert!(dot_clears_threats(Vec2::new(6.0, 0.0), &game, &marks));
+        assert!(!dot_clears_threats(Vec2::new(9.2, 0.0), &game, &marks));
+        assert!(!dot_clears_threats(Vec2::new(12.9, 0.0), &game, &marks));
+        assert!(!dot_clears_threats(Vec2::new(15.2, 0.0), &game, &marks));
+        assert!(dot_clears_threats(Vec2::new(18.0, 0.0), &game, &marks));
     }
 }

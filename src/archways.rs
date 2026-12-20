@@ -314,54 +314,59 @@ fn rebuild(
                         .id()
                 });
 
-                // Orb uses matching Balatro edition shader: dimmed preview while locked,
-                // blazing when open.
-                let behavior = content
-                    .0
-                    .shell_def(&arch.shell)
-                    .map_or("", |d| d.behavior_id.as_str());
-                let (core, rim) = crate::shells::model(behavior, 0.42);
-                let orb_col = reward_color(&content, &arch.shell, style.shell_color);
-                let orb_mat = editions.add(make_edition_mat(
-                    if lit {
-                        orb_col
-                    } else {
-                        orb_col.mix(&Color::srgb(0.45, 0.48, 0.55), 0.48)
-                    },
-                    LinearRgba::from(orb_col) * if lit { 1.65 } else { 0.25 },
-                    0.15,
-                    0.60,
-                    crate::shells::edition_for_behavior(behavior).0,
-                    if lit { 1.45 } else { 0.45 },
-                    phase * 0.4,
-                ));
-                let orb = commands
-                    .spawn((
-                        ChildOf(root),
-                        RewardOrb(phase),
-                        Mesh3d(meshes.add(core)),
-                        MeshMaterial3d(orb_mat),
-                        Transform::from_xyz(0.0, ORB_BASE_Y, 1.05),
-                    ))
-                    .id();
+                let mut spawned = vec![inlay, runner, left, right];
+                if !arch.shell.is_empty() {
+                    // Orb uses matching Balatro edition shader: dimmed preview while locked,
+                    // blazing when open.
+                    let behavior = content
+                        .0
+                        .shell_def(&arch.shell)
+                        .map_or("", |d| d.behavior_id.as_str());
+                    let (core, rim) = crate::shells::model(behavior, 0.42);
+                    let orb_col = reward_color(&content, &arch.shell, style.shell_color);
+                    let orb_mat = editions.add(make_edition_mat(
+                        if lit {
+                            orb_col
+                        } else {
+                            orb_col.mix(&Color::srgb(0.45, 0.48, 0.55), 0.48)
+                        },
+                        LinearRgba::from(orb_col) * if lit { 1.65 } else { 0.25 },
+                        0.15,
+                        0.60,
+                        crate::shells::edition_for_behavior(behavior).0,
+                        if lit { 1.45 } else { 0.45 },
+                        phase * 0.4,
+                    ));
+                    let orb = commands
+                        .spawn((
+                            ChildOf(root),
+                            RewardOrb(phase),
+                            Mesh3d(meshes.add(core)),
+                            MeshMaterial3d(orb_mat),
+                            Transform::from_xyz(0.0, ORB_BASE_Y, 1.05),
+                        ))
+                        .id();
 
-                commands
-                    .entity(orb)
-                    .with_child((Mesh3d(meshes.add(rim)), MeshMaterial3d(style.brass.clone())));
-                let spawned = [inlay, runner, left, right, orb];
+                    commands
+                        .entity(orb)
+                        .with_child((Mesh3d(meshes.add(rim)), MeshMaterial3d(style.brass.clone())));
+                    spawned.push(orb);
+                }
                 if lit {
-                    lit_parts = spawned.to_vec();
+                    lit_parts = spawned;
                 } else {
-                    locked = spawned.to_vec();
+                    locked = spawned;
                 }
             }
-            commands.entity(root).with_child((
-                RewardHalo(phase),
-                Mesh3d(halo_mesh.clone()),
-                MeshMaterial3d(style.brass.clone()),
-                Transform::from_xyz(0.0, ORB_BASE_Y, 1.05),
-                NotShadowCaster,
-            ));
+            if !arch.shell.is_empty() {
+                commands.entity(root).with_child((
+                    RewardHalo(phase),
+                    Mesh3d(halo_mesh.clone()),
+                    MeshMaterial3d(style.brass.clone()),
+                    Transform::from_xyz(0.0, ORB_BASE_Y, 1.05),
+                    NotShadowCaster,
+                ));
+            }
             // Dynamic exit gate beacon light (softly glows at night when locked, blazes when open).
             commands.entity(root).with_child((
                 ArchLight {

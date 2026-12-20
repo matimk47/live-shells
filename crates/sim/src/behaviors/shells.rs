@@ -364,6 +364,10 @@ impl Hooks for Arc {
         }
     }
 
+    fn curves_flight(&self) -> bool {
+        true
+    }
+
     fn demo_behavior(&self, stage: &mut Stage) -> Input {
         stage.loop_every(3.4);
         if stage.at(0.0) {

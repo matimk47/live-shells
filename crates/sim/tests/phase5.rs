@@ -1283,3 +1283,98 @@ fn ascent_and_gauntlet_plans_honor_mods_finale_and_bowling_alley() {
         worldgen::generate_with_rules(&cat, 99, 0, 1, false, &Loadout::default(), None, &bowling);
     assert_eq!(bowl_plan.spawns.len(), base_plan.spawns.len() + 2);
 }
+
+#[test]
+fn restricted_loadout_doors_collapse_to_one_empty_archway() {
+    use sim::modes::{ChallengeSeal, GameMode, RunRules, SealSet};
+
+    let cat = catalog();
+
+    // PureKinetic always yields a single empty door on normal, clip-growth, and Warden chambers.
+    let pure = RunRules::for_mode(
+        GameMode::Endless,
+        SealSet::single(ChallengeSeal::PureKinetic),
+    );
+    for depth in [0, 1, 2, 5] {
+        let plan = worldgen::generate_with_rules(
+            &cat,
+            7,
+            0,
+            depth,
+            false,
+            &Loadout::default(),
+            None,
+            &pure,
+        );
+        assert_eq!(plan.archways.len(), 1, "PureKinetic depth {depth}");
+        assert!(plan.archways[0].shell.is_empty());
+        assert!(!plan.archways[0].is_mod);
+    }
+
+    // LockedLoadout collapses to one empty door unless the next depth grows the clip or offers mods.
+    let locked = RunRules::for_mode(
+        GameMode::Endless,
+        SealSet::single(ChallengeSeal::LockedLoadout),
+    );
+    let grow_depth = (0..10)
+        .find(|&d| locked.clip_size(d + 1) > locked.clip_size(d))
+        .expect("endless grows clip");
+    let same_depth = (0..10)
+        .find(|&d| !locked.is_warden_depth(d) && locked.clip_size(d + 1) == locked.clip_size(d))
+        .expect("non-growth chamber");
+    let same_plan = worldgen::generate_with_rules(
+        &cat,
+        7,
+        0,
+        same_depth,
+        false,
+        &Loadout::default(),
+        None,
+        &locked,
+    );
+    assert_eq!(same_plan.archways.len(), 1);
+    assert!(same_plan.archways[0].shell.is_empty());
+
+    let grow_plan = worldgen::generate_with_rules(
+        &cat,
+        7,
+        0,
+        grow_depth,
+        false,
+        &Loadout::default(),
+        None,
+        &locked,
+    );
+    assert!(grow_plan.archways.len() >= 2);
+    assert!(grow_plan.archways.iter().all(|a| !a.shell.is_empty()));
+
+    // LockedLoadout + OneShell never grows the clip, so non-mod doors collapse to one empty arch.
+    let mut locked_one = SealSet::single(ChallengeSeal::LockedLoadout);
+    locked_one.toggle(ChallengeSeal::OneShell);
+    let locked_one_rules = RunRules::for_mode(GameMode::Endless, locked_one);
+    for depth in [0, grow_depth] {
+        let plan = worldgen::generate_with_rules(
+            &cat,
+            7,
+            0,
+            depth,
+            false,
+            &Loadout::default(),
+            None,
+            &locked_one_rules,
+        );
+        assert_eq!(plan.archways.len(), 1);
+        assert!(plan.archways[0].shell.is_empty());
+    }
+
+    // Owning every Frame Mod collapses a Warden mod choice to one empty door.
+    let all_mods = Loadout {
+        equipped: cat.content.mods.iter().map(|m| m.id.clone()).collect(),
+        ..Loadout::default()
+    };
+    let ascent = RunRules::for_mode(GameMode::Ascent, SealSet::NONE);
+    let warden_done =
+        worldgen::generate_with_rules(&cat, 42, 0, 5, false, &all_mods, None, &ascent);
+    assert_eq!(warden_done.archways.len(), 1);
+    assert!(warden_done.archways[0].shell.is_empty());
+}

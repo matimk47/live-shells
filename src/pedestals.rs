@@ -157,6 +157,9 @@ fn arrange(
     // Solid, so that the lines drawn over it are never sorted underneath.
     let backing = surfaces.add(flat(Color::srgb_u8(0x1C, 0x1F, 0x36)));
     for (door, arch) in session.run.archways.iter().enumerate() {
+        if arch.shell.is_empty() {
+            continue;
+        }
         let catalog = &content.0;
         let pedestal = if arch.is_mod {
             Pedestal::modifier(catalog, &arch.shell)

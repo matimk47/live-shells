@@ -2,6 +2,26 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## 2026-12-20 — Plan 1 controller aiming
+
+- Projected right-stick aim through the camera Jacobian on `AIM_HEIGHT`; movement and mouse unchanged.
+- Added `StickAim` fine partial damping, instant full travel/reversals, droop freeze, and snap-back filter.
+- Compared assist `0.0` vs `0.5`: `0.5` bends a 9.5° near miss into a hit and deflects banks by 4.5°.
+- Added `Game::aim_preview` (`Arc` opts out), threat-gapped 0.18 s dot/diamond guide, and Video Options toggle.
+- Gate passed (264 tests, clippy `-D warnings`, smoke test). Physical controller and visual clutter check remain.
+- `LockedLoadout` runs now carry shells picked in the Practice Hall into `start_mode_run` and restarts (`PureKinetic` still forces `Kinetic`).
+- Chambers whose doors cannot change the loadout (`PureKinetic`, `LockedLoadout` without clip growth, or all Frame Mods owned) now emit one centered archway with no orb, halo, or demo pedestal.
+
+## 2026-12-20 — Controller aiming first
+
+- Put controller aiming ahead of the approved enemy work. Planned a one-bounce guide that
+  yields to threats and recall, with a crowded-room comparison against the existing dashes.
+
+## 2026-12-20 — Combat design proposal
+
+- Drafted two enemies, shared attack warnings, bullet and reflection cues, and a distinct
+  tactic for each Warden in [COMBAT_DESIGN.md](COMBAT_DESIGN.md). Gameplay is unchanged.
+
 ## 2026-12-20 — Windows shader fix and local builds
 
 - The 0.3.0 Windows build quit at startup: Direct3D 12's FXC cannot compile a write to a vector

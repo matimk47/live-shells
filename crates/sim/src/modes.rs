@@ -152,7 +152,7 @@ impl ChallengeSeal {
             Self::GlassPetal => "A single hit and you fall",
             Self::AllRisk => "Every chamber has more enemies",
             Self::RicochetOnly => "Shells only hurt after a bounce",
-            Self::LockedLoadout => "Doors never replace your shells",
+            Self::LockedLoadout => "Bring Practice shells; doors never swap",
             Self::BowlingAlley => "Extra boulders in every chamber",
             Self::Conductive => "Every shell gives an electric shock",
         }

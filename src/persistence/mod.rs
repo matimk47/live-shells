@@ -773,6 +773,8 @@ pub struct Video {
     pub retro: bool,
     /// From 0.0, no screenshake, to 1.0, all of it.
     pub shake: f32,
+    /// Whether holding the right stick steady expands the aim guide into a one-bounce preview.
+    pub bank_preview: bool,
 }
 
 impl Default for Video {
@@ -782,6 +784,7 @@ impl Default for Video {
             pixel: false,
             retro: false,
             shake: 1.0,
+            bank_preview: true,
         }
     }
 }
@@ -793,11 +796,12 @@ fn settings_path() -> Option<PathBuf> {
 
 fn encode_settings(video: &Video) -> String {
     format!(
-        "frame_cap={}\npixel_mode={}\nretro={}\nscreenshake={}\n",
+        "frame_cap={}\npixel_mode={}\nretro={}\nscreenshake={}\nbank_preview={}\n",
         video.frame_cap.map_or(0, NonZeroU32::get),
         video.pixel,
         video.retro,
         video.shake,
+        video.bank_preview,
     )
 }
 
@@ -809,6 +813,7 @@ fn decode_settings(text: &str) -> Video {
             "frame_cap" => video.frame_cap = value.parse().ok(),
             "pixel_mode" => video.pixel = value == "true",
             "retro" => video.retro = value == "true",
+            "bank_preview" => video.bank_preview = value != "false",
             "screenshake" => {
                 if let Ok(shake) = value.parse::<f32>()
                     && shake.is_finite()
@@ -881,12 +886,14 @@ mod tests {
                 pixel: true,
                 retro: false,
                 shake: 0.45,
+                bank_preview: false,
             },
             Video {
                 frame_cap: NonZeroU32::new(1),
                 pixel: false,
                 retro: true,
                 shake: 0.0,
+                bank_preview: true,
             },
         ] {
             assert_eq!(decode_settings(&encode_settings(&video)), video);
