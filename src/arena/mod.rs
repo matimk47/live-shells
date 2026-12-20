@@ -77,7 +77,7 @@ struct Drift {
 struct Fill;
 
 pub fn plugin(app: &mut App) {
-    app.insert_resource(DirectionalLightShadowMap { size: 2048 })
+    app.insert_resource(DirectionalLightShadowMap { size: 4096 })
         .add_plugins(floor_bake::plugin)
         .init_resource::<furniture::Models>()
         .add_systems(Startup, spawn_sun)
@@ -109,9 +109,9 @@ fn spawn_sun(mut commands: Commands) {
             ..default()
         },
         CascadeShadowConfigBuilder {
-            num_cascades: 1,
-            first_cascade_far_bound: 65.0,
-            maximum_distance: 65.0,
+            num_cascades: 2,
+            first_cascade_far_bound: 42.0,
+            maximum_distance: 85.0,
             ..default()
         }
         .build(),

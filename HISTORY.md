@@ -2,6 +2,12 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## 2026-12-20 — Higher-res baked floor and shadows
+
+- Raised baked floor albedo/AO and normal targets to `4096²` with `8×` anisotropy and updated `ground_bake.wesl` `aa` scaling (`/ 4096.0`).
+- Raised `DirectionalLightShadowMap` to `4096` with `2` cascades (`42 m` near / `85 m` max); shadow pass is `~0.07 ms` at 1440p.
+- Re-benchmarked 9 scenarios: still **1.58×–1.99× faster** than baseline (`demo-day-1440`: 640 fps, `hub-day-1440`: 624 fps, `title-1440`: 615 fps, `demo-day-720`: 637 fps).
+
 ## 2026-12-20 — Performance pass (1.56×–2.14× faster)
 
 - Baked static floor albedo/AO (`1536²`) and normals (`1024²`) once per room via `src/arena/floor_bake.rs` and `ground_bake.wesl`, waiting on `PipelineCache` readiness so `upscaling` never skips the bake.

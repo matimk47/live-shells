@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use bevy::camera::RenderTarget;
 use bevy::camera::visibility::RenderLayers;
 use bevy::core_pipeline::tonemapping::Tonemapping;
-use bevy::image::ImageSampler;
+use bevy::image::{ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     CachedPipelineState, PipelineCache, PipelineDescriptor, TextureFormat,
@@ -21,8 +21,8 @@ use crate::session::Session;
 use crate::shading::{Floor, GroundBakeMat, GroundBakeUniform};
 use crate::style::Style;
 
-const ALBEDO_RES: u32 = 1536;
-const NORMAL_RES: u32 = 1024;
+const ALBEDO_RES: u32 = 4096;
+const NORMAL_RES: u32 = 4096;
 const ALBEDO_LAYER: usize = 2;
 const NORMAL_LAYER: usize = 3;
 const BAKE_PAD: f32 = 1.0;
@@ -146,7 +146,13 @@ fn check_bake_ready(
 
 fn make_target(size: u32, format: TextureFormat) -> Image {
     let mut image = Image::new_target_texture(size, size, format, None);
-    image.sampler = ImageSampler::linear();
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        anisotropy_clamp: 8,
+        ..default()
+    });
     image
 }
 

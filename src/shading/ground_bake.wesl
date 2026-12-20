@@ -208,7 +208,7 @@ fn inlay_distances(p: vec2<f32>) -> vec3<f32> {
 @fragment
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let p = bake.bounds.xy + in.uv * bake.bounds.zw;
-    let aa = max(bake.bounds.z, bake.bounds.w) / 1536.0;
+    let aa = max(bake.bounds.z, bake.bounds.w) / 4096.0;
     let base = bake.base.rgb;
     let flag = paving(p);
     let r = hash22(flag.id);
