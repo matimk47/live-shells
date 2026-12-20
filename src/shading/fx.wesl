@@ -6,7 +6,10 @@
 //   3 = Thermal spiral     (twisted turquoise plasma/steam vortex)
 //   4 = Shockwave burst    (warped prismatic expanding ring)
 
-import bevy_pbr::render::forward_io::VertexOutput;
+import bevy_pbr::render::{
+    forward_io::VertexOutput,
+    mesh_view_bindings as view_bindings,
+};
 
 struct FxUniform {
     // rgb: primary HDR colour, a: opacity/intensity multiplier
@@ -74,7 +77,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let progress = clamp(fx.params.y, 0.0, 1.0);
     let phase = fx.params.z;
     let warp_amt = fx.params.w;
-    let t = fx.accent.a + phase;
+    let t = view_bindings::globals.time + phase;
 
     // Centered UV in -1..1
     let p = (in.uv - vec2<f32>(0.5)) * 2.0;

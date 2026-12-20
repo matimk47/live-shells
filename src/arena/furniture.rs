@@ -29,7 +29,11 @@ const MAX_RUBBLE: usize = 260;
 #[derive(Component)]
 pub(super) struct PropPart;
 
-/// A piece still standing, and which one.
+/// A welded room clutter mesh, rebuilt only when a prop breaks or the room changes.
+#[derive(Component)]
+pub(super) struct WeldedProp;
+
+/// A piece's light entity, linked to its prop index so breaking it turns the light off.
 #[derive(Component)]
 pub(super) struct Whole(usize);
 
@@ -48,12 +52,12 @@ pub(super) struct Ember {
 }
 
 type Paint = Handle<StandardMaterial>;
-/// One mesh for each colour a piece is painted in.
-type Parts = Vec<(Handle<Mesh>, Paint)>;
+/// One welded mesh for each colour a piece is painted in (kept on CPU so rooms can weld props).
+type RawParts = Vec<(Paint, Mesh)>;
 
 /// Meshes built so far, shared by every piece that looks the same.
 #[derive(Resource, Default)]
-pub(super) struct Models(HashMap<(DecorKind, bool, usize), Parts>);
+pub(super) struct Models(HashMap<(DecorKind, bool, usize), RawParts>);
 
 #[derive(Default)]
 pub(super) struct Shown {
@@ -596,46 +600,27 @@ fn merged(kit: Kit) -> Vec<(Paint, Mesh)> {
     welded
 }
 
-fn model(
-    models: &mut Models,
-    meshes: &mut Assets<Mesh>,
+fn model<'a>(
+    models: &'a mut Models,
     style: &Style,
     kind: DecorKind,
     broken: bool,
     variant: usize,
-) -> Parts {
-    models
-        .0
-        .entry((kind, broken, variant))
-        .or_insert_with(|| {
-            let kit = if broken {
-                remains(kind, variant, style)
-            } else {
-                whole(kind, variant, style)
-            };
-            merged(kit)
-                .into_iter()
-                .map(|(paint, mesh)| (meshes.add(mesh), paint))
-                .collect()
-        })
-        .clone()
+) -> &'a RawParts {
+    models.0.entry((kind, broken, variant)).or_insert_with(|| {
+        let kit = if broken {
+            remains(kind, variant, style)
+        } else {
+            whole(kind, variant, style)
+        };
+        merged(kit)
+    })
 }
 
 /// The floor point and facing of a piece in the world.
 fn stance(prop: &Prop) -> Transform {
     Transform::from_xyz(prop.pos.x, 0.0, prop.pos.y)
         .with_rotation(Quat::from_rotation_y(-prop.turn))
-}
-
-fn stand(commands: &mut Commands, parts: Parts, at: Transform) -> Entity {
-    commands
-        .spawn((PropPart, at, Visibility::default()))
-        .with_children(|root| {
-            for (mesh, paint) in parts {
-                root.spawn((Mesh3d(mesh), MeshMaterial3d(paint)));
-            }
-        })
-        .id()
 }
 
 /// Braziers and candles light their corner of the room from dusk onwards.
@@ -663,10 +648,12 @@ fn light(commands: &mut Commands, index: usize, prop: &Prop) {
             ..default()
         },
         Transform::from_xyz(prop.pos.x, height, prop.pos.y),
+        Visibility::Hidden,
     ));
 }
 
 /// Keeps what is drawn in step with what the sim says is still standing.
+/// All room props are welded into one mesh per material to minimize draw calls and entities.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn furnish(
     mut commands: Commands,
@@ -675,11 +662,13 @@ pub(super) fn furnish(
     mut models: ResMut<Models>,
     mut meshes: ResMut<Assets<Mesh>>,
     parts: Query<Entity, With<PropPart>>,
+    welded_ents: Query<Entity, With<WeldedProp>>,
     standing: Query<(Entity, &Whole)>,
     mut shown: Local<Shown>,
 ) {
     let props = &session.game.world.props;
     let fresh = shown.layout != Some(session.layout) || shown.standing.len() != props.len();
+    let mut dirty = fresh;
     if fresh {
         for part in &parts {
             commands.entity(part).despawn();
@@ -687,34 +676,49 @@ pub(super) fn furnish(
         shown.layout = Some(session.layout);
         shown.standing.clear();
         shown.standing.resize(props.len(), true);
-    }
-    for (index, prop) in props.iter().enumerate() {
-        let broke = shown.standing[index] && prop.broken;
-        if !(fresh || broke) {
-            continue;
+        for (index, prop) in props.iter().enumerate() {
+            shown.standing[index] = !prop.broken;
+            if !prop.broken {
+                light(&mut commands, index, prop);
+            }
         }
-        if broke {
-            shown.standing[index] = false;
-            for (entity, whole) in &standing {
-                if whole.0 == index {
-                    commands.entity(entity).despawn();
+    } else {
+        for (index, prop) in props.iter().enumerate() {
+            if shown.standing[index] && prop.broken {
+                shown.standing[index] = false;
+                dirty = true;
+                for (entity, whole) in &standing {
+                    if whole.0 == index {
+                        commands.entity(entity).despawn();
+                    }
                 }
             }
         }
-        let variant = (index + session.layout as usize) % VARIANTS;
-        let kit = model(
-            &mut models,
-            &mut meshes,
-            &style,
-            prop.kind,
-            prop.broken,
-            variant,
-        );
-        let root = stand(&mut commands, kit, stance(prop));
-        if !prop.broken {
-            commands.entity(root).insert(Whole(index));
-            light(&mut commands, index, prop);
+    }
+    if !dirty {
+        return;
+    }
+    if !fresh {
+        for entity in &welded_ents {
+            commands.entity(entity).despawn();
         }
+    }
+    let mut batch: Vec<(Paint, Mesh)> = Vec::new();
+    for (index, prop) in props.iter().enumerate() {
+        let variant = (index + session.layout as usize) % VARIANTS;
+        let parts = model(&mut models, &style, prop.kind, prop.broken, variant);
+        let at = stance(prop);
+        for (paint, mesh) in parts {
+            weld(&mut batch, mesh.clone(), paint, at);
+        }
+    }
+    for (paint, mesh) in batch {
+        commands.spawn((
+            PropPart,
+            WeldedProp,
+            Mesh3d(meshes.add(mesh)),
+            MeshMaterial3d(paint),
+        ));
     }
 }
 

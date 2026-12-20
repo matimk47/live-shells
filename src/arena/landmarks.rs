@@ -100,6 +100,7 @@ impl Builder<'_, '_, '_> {
                 ..default()
             },
             Transform::from_translation(position),
+            Visibility::Hidden,
         ));
     }
 }

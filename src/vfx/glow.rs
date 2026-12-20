@@ -7,9 +7,9 @@ use bevy::prelude::*;
 use crate::mesh::Brush;
 use crate::style::Style;
 
-const SIDES: u32 = 14;
+const SIDES: u32 = 10;
 /// Radius and strength of each ring, from the middle out.
-const FALLOFF: [(f32, f32); 4] = [(0.0, 1.0), (0.3, 0.45), (0.62, 0.13), (1.0, 0.0)];
+const FALLOFF: [(f32, f32); 3] = [(0.0, 1.0), (0.38, 0.36), (1.0, 0.0)];
 /// Height of the pools cast on the floor, clear of the paving and the ground patches.
 const FLOOR_Y: f32 = 0.05;
 
@@ -72,7 +72,12 @@ fn draw(
     mut glows: ResMut<Glows>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut brush: Local<Brush>,
+    mut was_empty: Local<bool>,
+    mut unit: Local<Option<[(f32, f32); SIDES as usize]>>,
 ) {
+    let ring_dirs = unit.get_or_insert_with(|| {
+        std::array::from_fn(|i| (i as f32 / SIDES as f32 * std::f32::consts::TAU).sin_cos())
+    });
     let facing = [camera.right().as_vec3(), camera.up().as_vec3()];
     let toward = camera.back().as_vec3();
     brush.clear();
@@ -83,31 +88,32 @@ fn draw(
             // Pulled towards the eye, so the light lies over the thing that casts it.
             (facing, glow.at + toward * 0.45)
         };
-        let point = |ring: usize, side: u32| {
-            let angle = side as f32 / SIDES as f32 * std::f32::consts::TAU;
-            centre + (right * angle.cos() + up * angle.sin()) * glow.radius * FALLOFF[ring].0
+        let point = |ring: usize, side: usize| {
+            let (s, c) = ring_dirs[side];
+            centre + (right * c + up * s) * glow.radius * FALLOFF[ring].0
         };
         let tint = |ring: usize| glow.color.with_alpha(glow.color.alpha * FALLOFF[ring].1);
-        for side in 0..SIDES {
+        for side in 0..SIDES as usize {
+            let next = (side + 1) % SIDES as usize;
             brush.triangle(
-                [centre, point(1, side), point(1, side + 1)],
+                [centre, point(1, side), point(1, next)],
                 [tint(0), tint(1), tint(1)],
             );
-            for ring in 1..FALLOFF.len() - 1 {
-                let out = ring + 1;
-                brush.quad(
-                    [
-                        point(ring, side),
-                        point(out, side),
-                        point(out, side + 1),
-                        point(ring, side + 1),
-                    ],
-                    [tint(ring), tint(out), tint(out), tint(ring)],
-                );
-            }
+            brush.quad(
+                [
+                    point(1, side),
+                    point(2, side),
+                    point(2, next),
+                    point(1, next),
+                ],
+                [tint(1), tint(2), tint(2), tint(1)],
+            );
         }
     }
+    if brush.is_empty() && *was_empty {
+        return;
+    }
     if let Some(mut mesh) = meshes.get_mut(&target.0) {
-        brush.write(&mut mesh);
+        *was_empty = brush.swap_into(&mut mesh);
     }
 }

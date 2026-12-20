@@ -9,7 +9,6 @@ use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::image::ImageSampler;
 use bevy::pbr::{DistanceFog, FogFalloff};
 use bevy::post_process::bloom::{Bloom, BloomCompositeMode, BloomPrefilter};
-use bevy::post_process::effect_stack::ChromaticAberration;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::ui::IsDefaultUiCamera;
@@ -164,6 +163,13 @@ pub fn plugin(app: &mut App) {
 fn spawn(mut commands: Commands) {
     commands.spawn((
         Camera3d::default(),
+        bevy::render::view::NoIndirectDrawing,
+        bevy::light::cluster::ClusterConfig::FixedZ {
+            total: 256,
+            z_slices: 1,
+            z_config: default(),
+            dynamic_resizing: false,
+        },
         Hdr,
         // Clean hardware MSAA: rock-steady edges with zero SSAO boil or FXAA/grain flicker.
         Msaa::Sample4,
@@ -189,12 +195,7 @@ fn spawn(mut commands: Commands) {
                 threshold_softness: 0.4,
             },
             composite_mode: BloomCompositeMode::Additive,
-            ..default()
-        },
-        // Subtle outer-edge chromatic dispersion.
-        ChromaticAberration {
-            intensity: 0.006,
-            max_samples: 6,
+            max_mip_dimension: 256,
             ..default()
         },
         Film {
@@ -218,13 +219,24 @@ fn update_film(
     camera: Single<(&mut DistanceFog, &Transform, &Rig), With<Camera3d>>,
 ) {
     let (mut fog, transform, rig) = camera.into_inner();
-    fog.color = style.fog_color;
+    if fog.color != style.fog_color {
+        fog.color = style.fog_color;
+    }
     // Anchor haze to camera-to-target distance so scrolling across big rooms stays crisp.
     let dist = transform.translation.distance(rig.target).max(20.0);
-    fog.falloff = FogFalloff::Linear {
+    let wanted = FogFalloff::Linear {
         start: dist + 18.0,
         end: dist + 58.0,
     };
+    let changed = match fog.falloff {
+        FogFalloff::Linear { start, end } => {
+            (start - (dist + 18.0)).abs() > 0.05 || (end - (dist + 58.0)).abs() > 0.05
+        }
+        _ => true,
+    };
+    if changed {
+        fog.falloff = wanted;
+    }
 }
 
 fn sync_pixel_mode(

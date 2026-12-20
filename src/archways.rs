@@ -523,11 +523,14 @@ fn animate(
         arch_light.age += time.delta_secs();
         let pulse = 0.92 + 0.08 * (t * 3.1 + arch_light.phase).sin();
         let locked = 70_000.0 * lamp;
-        light.intensity = if arch_light.open {
+        let wanted = if arch_light.open {
             let up = (arch_light.age / 0.4).clamp(0.0, 1.0);
             locked.lerp(95_000.0 + 185_000.0 * lamp, up) * pulse
         } else {
             locked * pulse
         };
+        if (light.intensity - wanted).abs() > 25.0 || (wanted == 0.0 && light.intensity != 0.0) {
+            light.intensity = wanted;
+        }
     }
 }

@@ -71,13 +71,14 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
             nearest = half.y + p.y;
             normal = vec2<f32>(0.0, -1.0);
         }
-        for (var i = 0u; i < 4u; i++) {
-            let corner = vec2<f32>(select(-1.0, 1.0, (i & 1u) == 1u), select(-1.0, 1.0, i >= 2u));
-            let away = (reach - dot(p, corner)) * DIAGONAL;
-            if away < nearest {
-                nearest = away;
-                normal = corner * DIAGONAL;
-            }
+        let q = abs(p);
+        let away = (reach - (q.x + q.y)) * DIAGONAL;
+        if away < nearest {
+            nearest = away;
+            normal = vec2<f32>(
+                select(-DIAGONAL, DIAGONAL, p.x >= 0.0),
+                select(-DIAGONAL, DIAGONAL, p.y >= 0.0),
+            );
         }
 
         if nearest < bevel {

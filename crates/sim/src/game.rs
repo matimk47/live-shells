@@ -1016,6 +1016,40 @@ impl Game {
         events: &mut Vec<Event>,
         run: impl Fn(&mut dyn Hooks, &mut Cast),
     ) {
+        const STACK_PEERS: usize = 8;
+        let len = self.shells.len();
+        if len <= STACK_PEERS {
+            let mut buf = [Peer {
+                state: ShellState::Idle,
+                pos: Vec2::ZERO,
+                prev_pos: Vec2::ZERO,
+                age: 0.0,
+                wired: false,
+            }; STACK_PEERS];
+            for (slot, (shell, kit)) in buf[..len]
+                .iter_mut()
+                .zip(self.shells.iter().zip(&self.kits))
+            {
+                *slot = Peer {
+                    wired: kit.hooks.strings_wire(),
+                    ..shell.peer()
+                };
+            }
+            let mut cast = Cast {
+                shell: &mut self.shells[index],
+                index,
+                peers: &buf[..len],
+                player: &mut self.player,
+                world: &mut self.world,
+                arena: &self.arena,
+                events,
+            };
+            for kit in &mut self.mods {
+                run(kit.hooks.as_mut(), &mut cast);
+            }
+            run(self.kits[index].hooks.as_mut(), &mut cast);
+            return;
+        }
         let peers = self.peers();
         let mut cast = Cast {
             shell: &mut self.shells[index],
@@ -1034,6 +1068,18 @@ impl Game {
 
     /// Turns what a shell reported since `start` into hook calls.
     fn dispatch(&mut self, index: usize, start: usize, events: &mut Vec<Event>) {
+        if start >= events.len() {
+            return;
+        }
+        let has_for_shell = events[start..].iter().any(|e| match *e {
+            Event::Bounced { shell, .. }
+            | Event::ShellHit { shell, .. }
+            | Event::Settled { shell } => shell == index,
+            _ => false,
+        });
+        if !has_for_shell {
+            return;
+        }
         // Copied out because the hooks add events of their own.
         let reported = events[start..].to_vec();
         for event in reported {

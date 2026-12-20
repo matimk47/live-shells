@@ -492,18 +492,17 @@ fn scarf(
 
     let base_col = LinearRgba::from(style.recall_color);
     let tip_col = LinearRgba::from(Color::srgb(0.95, 0.78, 0.44));
-    let mut points = Vec::with_capacity(SCARF_NODES);
-    for (i, &node) in scarf.nodes.iter().enumerate() {
+    let points: [(Vec3, f32, LinearRgba); SCARF_NODES] = std::array::from_fn(|i| {
         let t = i as f32 / (SCARF_NODES - 1) as f32;
         let width = 0.28 * (1.0 - t * 0.52) + 0.04;
         let col = base_col.mix(&tip_col, t * 0.48).with_alpha(0.96 - t * 0.14);
-        points.push((node, width, col));
-    }
+        (scarf.nodes[i], width, col)
+    });
 
     brush.clear();
     brush.ribbon(&points);
     if let Some(mut mesh) = meshes.get_mut(&scarf.mesh) {
-        brush.write(&mut mesh);
+        brush.swap_into(&mut mesh);
     }
 }
 

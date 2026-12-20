@@ -4,7 +4,10 @@
 //   mode 2 = Boost (a dark inlaid channel with solid chevrons lighting in turn)
 //   mode 3 = Spike (bronze-framed pit; the sockets fill with red light as it arms)
 
-import bevy_pbr::render::forward_io::VertexOutput;
+import bevy_pbr::render::{
+    forward_io::VertexOutput,
+    mesh_view_bindings as view_bindings,
+};
 
 struct PatchUniform {
     // xy: half extents in metres.
@@ -174,7 +177,7 @@ fn spikes(p: vec2<f32>, half: vec2<f32>, t: f32, state: f32) -> vec4<f32> {
 fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let half = gp.half.xy;
     let p = (in.uv * 2.0 - 1.0) * half;
-    let t = gp.accent.w;
+    let t = view_bindings::globals.time;
     let seed = gp.params.w;
     let mode = i32(round(gp.params.x));
 

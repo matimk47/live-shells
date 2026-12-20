@@ -205,26 +205,35 @@ impl Arena {
 
     /// First contact of a solid circle (blocks all alive walls including `Grate`).
     pub fn sweep(&self, from: Vec2, delta: Vec2, radius: f32) -> Option<Hit> {
-        let edges = self
-            .edges()
-            .filter_map(|[a, b]| sweep_capsule(from, delta, a, b, radius));
-        let walls = self.walls.iter().filter(|w| w.alive).filter_map(|w| {
-            sweep_capsule(
-                from,
-                delta,
-                w.seg[0],
-                w.seg[1],
-                radius + WALL_HALF_THICKNESS,
-            )
-        });
-        let pillars = self
-            .pillars
-            .iter()
-            .filter_map(|&(c, r)| sweep_circle(from, delta, c, radius + r));
-        edges
-            .chain(walls)
-            .chain(pillars)
-            .fold(None, |best, hit| Hit::earliest(best, Some(hit)))
+        let mut best: Option<Hit> = None;
+        let to = from + delta;
+        let m_min = from.min(to);
+        let m_max = from.max(to);
+        for [a, b] in self.edges() {
+            if let Some(hit) = sweep_capsule(from, delta, a, b, radius) {
+                best = Hit::earliest(best, Some(hit));
+            }
+        }
+        let wall_r = radius + WALL_HALF_THICKNESS;
+        for wall in &self.walls {
+            if !wall.alive {
+                continue;
+            }
+            if let Some(hit) = sweep_capsule(from, delta, wall.seg[0], wall.seg[1], wall_r) {
+                best = Hit::earliest(best, Some(hit));
+            }
+        }
+        for &(c, r) in &self.pillars {
+            let pr = radius + r;
+            if m_max.x + pr < c.x || m_min.x - pr > c.x || m_max.y + pr < c.y || m_min.y - pr > c.y
+            {
+                continue;
+            }
+            if let Some(hit) = sweep_circle(from, delta, c, pr) {
+                best = Hit::earliest(best, Some(hit));
+            }
+        }
+        best
     }
 
     /// First contact for projectiles/shells/sightlines (passes straight through `Grate` walls).
@@ -236,6 +245,9 @@ impl Arena {
         radius: f32,
     ) -> Option<(Hit, Option<WallHit>)> {
         let mut best: Option<(Hit, Option<WallHit>)> = None;
+        let to = from + delta;
+        let m_min = from.min(to);
+        let m_max = from.max(to);
         for [a, b] in self.edges() {
             if let Some(hit) = sweep_capsule(from, delta, a, b, radius)
                 && best.is_none_or(|(b, _)| hit.t < b.t)
@@ -243,17 +255,13 @@ impl Arena {
                 best = Some((hit, None));
             }
         }
+        let wall_r = radius + WALL_HALF_THICKNESS;
         for (index, wall) in self.walls.iter().enumerate() {
             if !wall.alive || wall.kind == WallKind::Grate {
                 continue;
             }
-            if let Some(hit) = sweep_capsule(
-                from,
-                delta,
-                wall.seg[0],
-                wall.seg[1],
-                radius + WALL_HALF_THICKNESS,
-            ) && best.is_none_or(|(b, _)| hit.t < b.t)
+            if let Some(hit) = sweep_capsule(from, delta, wall.seg[0], wall.seg[1], wall_r)
+                && best.is_none_or(|(b, _)| hit.t < b.t)
             {
                 best = Some((
                     hit,
@@ -266,7 +274,12 @@ impl Arena {
             }
         }
         for &(c, r) in &self.pillars {
-            if let Some(hit) = sweep_circle(from, delta, c, radius + r)
+            let pr = radius + r;
+            if m_max.x + pr < c.x || m_min.x - pr > c.x || m_max.y + pr < c.y || m_min.y - pr > c.y
+            {
+                continue;
+            }
+            if let Some(hit) = sweep_circle(from, delta, c, pr)
                 && best.is_none_or(|(b, _)| hit.t < b.t)
             {
                 best = Some((hit, None));
@@ -300,7 +313,8 @@ impl Arena {
                 continue;
             }
             let near = closest_on_segment(center, wall.seg[0], wall.seg[1]);
-            if near.distance(center) <= radius + WALL_HALF_THICKNESS
+            let reach = radius + WALL_HALF_THICKNESS;
+            if near.distance_squared(center) <= reach * reach
                 && let Some(pos) = self.damage_wall(i, amount)
             {
                 broken.push(pos);
@@ -427,18 +441,24 @@ impl Arena {
     /// Whether a circle lies wholly in open floor.
     pub fn is_free(&self, pos: Vec2, radius: f32) -> bool {
         let slack = radius - SKIN * 2.0;
+        let slack_sq = if slack > 0.0 { slack * slack } else { 0.0 };
+        let wall_slack = slack + WALL_HALF_THICKNESS;
+        let wall_slack_sq = if wall_slack > 0.0 {
+            wall_slack * wall_slack
+        } else {
+            0.0
+        };
         point_in_polygon(pos, &self.boundary)
             && self
                 .edges()
-                .all(|[a, b]| closest_on_segment(pos, a, b).distance(pos) >= slack)
+                .all(|[a, b]| closest_on_segment(pos, a, b).distance_squared(pos) >= slack_sq)
             && self.walls.iter().filter(|w| w.alive).all(|w| {
-                closest_on_segment(pos, w.seg[0], w.seg[1]).distance(pos)
-                    >= slack + WALL_HALF_THICKNESS
+                closest_on_segment(pos, w.seg[0], w.seg[1]).distance_squared(pos) >= wall_slack_sq
             })
-            && self
-                .pillars
-                .iter()
-                .all(|&(c, r)| c.distance(pos) >= slack + r)
+            && self.pillars.iter().all(|&(c, r)| {
+                let d = slack + r;
+                d <= 0.0 || c.distance_squared(pos) >= d * d
+            })
     }
 
     /// The nearest open spot to `pos`, searched outwards in rings. Used as a failsafe so a

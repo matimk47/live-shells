@@ -466,6 +466,7 @@ fn create(
             },
             extension: Ground {
                 floor: GroundUniform::default(),
+                ..default()
             },
         }),
         wall: new(),
@@ -531,6 +532,8 @@ fn recolor(
     content: Res<GameContent>,
     mut day_cycle: ResMut<DayCycle>,
     mut style: ResMut<Style>,
+    mut ambient: Option<ResMut<GlobalAmbientLight>>,
+    mut clear: Option<ResMut<ClearColor>>,
     mut surfaces: ResMut<Assets<Surface>>,
     mut floors: ResMut<Assets<Floor>>,
     mut stones: ResMut<Assets<StoneMat>>,
@@ -557,25 +560,68 @@ fn recolor(
     let mist = mix(now.horizon, day_cycle.fog_tint, 0.22 * day_cycle.daylight)
         .mix(&now.sky, night_factor * 0.45);
 
-    style.recall_color = now.recall.into();
-    style.shell_color = now.shell.into();
-    style.telegraph_color = now.telegraph.into();
-    style.water_color = now.water.into();
-    style.accent_color = now.accent.into();
-    style.dust_color = dust.into();
-    style.fog_color = mist.into();
-    style.foliage_color = now.foliage.into();
-    style.foliage_tip_color = now.foliage_tip.into();
-    style.sky_color = now.sky.into();
-    style.horizon_color = now.horizon.into();
-    style.glow_color = now.glow.into();
+    let recall_color: Color = now.recall.into();
+    let shell_color: Color = now.shell.into();
+    let telegraph_color: Color = now.telegraph.into();
+    let water_color: Color = now.water.into();
+    let accent_color: Color = now.accent.into();
+    let dust_color: Color = dust.into();
+    let fog_color: Color = mist.into();
+    let foliage_color: Color = now.foliage.into();
+    let foliage_tip_color: Color = now.foliage_tip.into();
+    let sky_color: Color = now.sky.into();
+    let horizon_color: Color = now.horizon.into();
+    let glow_color: Color = now.glow.into();
+    if style.fog_color != fog_color
+        || style.sky_color != sky_color
+        || style.recall_color != recall_color
+        || style.glow_color != glow_color
+        || style.horizon_color != horizon_color
+        || style.foliage_color != foliage_color
+    {
+        style.recall_color = recall_color;
+        style.shell_color = shell_color;
+        style.telegraph_color = telegraph_color;
+        style.water_color = water_color;
+        style.accent_color = accent_color;
+        style.dust_color = dust_color;
+        style.fog_color = fog_color;
+        style.foliage_color = foliage_color;
+        style.foliage_tip_color = foliage_tip_color;
+        style.sky_color = sky_color;
+        style.horizon_color = horizon_color;
+        style.glow_color = glow_color;
+    }
 
-    commands.insert_resource(GlobalAmbientLight {
-        color: Color::from(mix(now.shadow, day_cycle.ambient_color, 0.80)),
-        brightness: day_cycle.ambient_brightness,
-        ..default()
-    });
-    commands.insert_resource(ClearColor(now.sky.into()));
+    let wanted_ambient_color = Color::from(mix(now.shadow, day_cycle.ambient_color, 0.80));
+    let wanted_ambient_brightness = day_cycle.ambient_brightness;
+    match ambient.as_mut() {
+        Some(amb) => {
+            if amb.color != wanted_ambient_color
+                || (amb.brightness - wanted_ambient_brightness).abs() > 0.05
+            {
+                amb.color = wanted_ambient_color;
+                amb.brightness = wanted_ambient_brightness;
+            }
+        }
+        None => {
+            commands.insert_resource(GlobalAmbientLight {
+                color: wanted_ambient_color,
+                brightness: wanted_ambient_brightness,
+                ..default()
+            });
+        }
+    }
+    match clear.as_mut() {
+        Some(c) => {
+            if c.0 != sky_color {
+                c.0 = sky_color;
+            }
+        }
+        None => {
+            commands.insert_resource(ClearColor(sky_color));
+        }
+    }
 
     // Bevy treats every mesh wearing a rewritten material as changed, which costs milliseconds
     // a frame. So light and haze ease between regions, but materials are painted only when

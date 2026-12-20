@@ -234,6 +234,7 @@ fn animate(
     mut shadows: Query<(&ContactShadow, &mut Transform), Without<ShellView>>,
     mut lights: Query<&mut PointLight>,
     mut glows: ResMut<Glows>,
+    mut placed: Local<Vec<Vec2>>,
 ) {
     let game = &session.game;
     let alpha = fixed.overstep_fraction();
@@ -249,7 +250,8 @@ fn animate(
         (1.0 - gate_sink(session.run.transition) * 1.6).max(0.0)
     };
 
-    let mut placed = vec![Vec2::ZERO; game.shells.len()];
+    placed.clear();
+    placed.resize(game.shells.len(), Vec2::ZERO);
     for (mut view, mut transform) in &mut views {
         let Some(shell) = game.shells.get(view.index) else {
             continue;
@@ -306,26 +308,39 @@ fn animate(
         glows.air(transform.translation, 1.15 * reach, tint, 0.5 * strength);
         glows.floor(position, 2.0 * reach, tint, 0.14 * strength);
 
-        if let Some(mut mat) = editions.get_mut(&view.edition) {
+        let (emissive, kind, intensity) =
             if shell.supercharged || shell.overdrive || shell.heat > 0.0 {
-                // Supercharged shells blaze golden Polychrome iridescent!
-                mat.base.emissive = LinearRgba::new(1.8, 1.35, 0.35, 1.0);
-                mat.extension.data.params.x = EditionKind::Polychrome.index();
-                mat.extension.data.params.y = 1.75;
+                (
+                    LinearRgba::new(1.8, 1.35, 0.35, 1.0),
+                    EditionKind::Polychrome.index(),
+                    1.75,
+                )
             } else if matches!(shell.state, ShellState::Recalling) {
-                mat.base.emissive = LinearRgba::new(1.6, 0.65, 0.35, 1.0);
-                mat.extension.data.params.x = EditionKind::Holographic.index();
-                mat.extension.data.params.y = 1.55;
+                (
+                    LinearRgba::new(1.6, 0.65, 0.35, 1.0),
+                    EditionKind::Holographic.index(),
+                    1.55,
+                )
             } else {
-                mat.base.emissive =
-                    LinearRgba::from(mat.base.base_color) * if is_next { 0.9 } else { 0.5 };
-                mat.extension.data.params.x = view.base_kind.index();
-                mat.extension.data.params.y = if is_next {
-                    view.base_intensity * 1.4
-                } else {
-                    view.base_intensity
-                };
-            }
+                (
+                    LinearRgba::from(view.base_color) * if is_next { 0.9 } else { 0.5 },
+                    view.base_kind.index(),
+                    if is_next {
+                        view.base_intensity * 1.4
+                    } else {
+                        view.base_intensity
+                    },
+                )
+            };
+        let mat_dirty = editions.get(&view.edition).is_some_and(|m| {
+            m.base.emissive != emissive
+                || m.extension.data.params.x != kind
+                || m.extension.data.params.y != intensity
+        });
+        if mat_dirty && let Some(mut mat) = editions.get_mut(&view.edition) {
+            mat.base.emissive = emissive;
+            mat.extension.data.params.x = kind;
+            mat.extension.data.params.y = intensity;
         }
         if let Ok(mut light) = lights.get_mut(view.light) {
             let (col, base_lm, range) = if shell.supercharged || shell.overdrive || shell.heat > 0.0
@@ -340,9 +355,18 @@ fn animate(
             } else {
                 (view.base_color, 34_000.0, 6.5)
             };
-            light.color = col;
-            light.intensity = base_lm * night_boost * held;
-            light.range = range;
+            let wanted_lm = base_lm * night_boost * held;
+            if light.color != col {
+                light.color = col;
+            }
+            if (light.intensity - wanted_lm).abs() > 25.0
+                || (wanted_lm == 0.0 && light.intensity != 0.0)
+            {
+                light.intensity = wanted_lm;
+            }
+            if light.range != range {
+                light.range = range;
+            }
         }
     }
     for (shadow, mut transform) in &mut shadows {

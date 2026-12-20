@@ -91,6 +91,9 @@ fn draw(
     mut meshes: ResMut<Assets<Mesh>>,
     mut paint_brush: Local<Brush>,
     mut glow_brush: Local<Brush>,
+    mut empty: Local<(bool, bool)>,
+    mut outer: Local<Vec<(Vec3, f32, LinearRgba)>>,
+    mut core: Local<Vec<(Vec3, f32, LinearRgba)>>,
 ) {
     let game = &session.game;
     let dt = time.delta_secs();
@@ -163,8 +166,8 @@ fn draw(
             } else {
                 0.48
             };
-            let mut outer = Vec::with_capacity(trail.samples.len() + 1);
-            let mut core = Vec::with_capacity(trail.samples.len() + 1);
+            outer.clear();
+            core.clear();
             for sample in &trail.samples {
                 let fresh = (1.0 - sample.age / life).clamp(0.0, 1.0);
                 let taper = fresh * fresh;
@@ -268,11 +271,15 @@ fn draw(
         }
     }
 
-    if let Some(mut mesh) = meshes.get_mut(&targets.paint) {
-        paint_brush.write(&mut mesh);
+    if !(paint_brush.is_empty() && empty.0)
+        && let Some(mut mesh) = meshes.get_mut(&targets.paint)
+    {
+        empty.0 = paint_brush.swap_into(&mut mesh);
     }
-    if let Some(mut mesh) = meshes.get_mut(&targets.glow) {
-        glow_brush.write(&mut mesh);
+    if !(glow_brush.is_empty() && empty.1)
+        && let Some(mut mesh) = meshes.get_mut(&targets.glow)
+    {
+        empty.1 = glow_brush.swap_into(&mut mesh);
     }
 }
 

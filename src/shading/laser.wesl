@@ -44,7 +44,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let mode = i32(round(ls.params.x));
     let beam_len = max(ls.params.y, 0.5);
     let pulse = max(ls.params.z, 0.1);
-    let t = ls.accent.a + ls.params.w;
+    let t = view_bindings::globals.time + ls.params.w;
 
     var rgb = vec3<f32>(0.0);
     var alpha = 0.0;

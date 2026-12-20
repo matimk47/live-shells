@@ -501,6 +501,7 @@ fn ripples(
     style: Res<Style>,
     mut pool: ResMut<RipplePool>,
     mut floors: ResMut<Assets<Floor>>,
+    mut had_rings: Local<bool>,
 ) {
     if pool.last_layout != Some(session.layout) {
         pool.last_layout = Some(session.layout);
@@ -558,12 +559,16 @@ fn ripples(
         }
     }
 
-    if let Some(mut floor) = floors.get_mut(&style.ground) {
-        let uniform = &mut floor.extension.floor;
-        uniform.rings = [Vec4::ZERO; RINGS];
-        for (slot, ring) in uniform.rings.iter_mut().zip(&pool.rings) {
-            *slot = Vec4::new(ring.pos.x, ring.pos.y, ring.age, ring.strength);
+    let has_rings = !pool.rings.is_empty();
+    if has_rings || *had_rings {
+        if let Some(mut floor) = floors.get_mut(&style.ground) {
+            let uniform = &mut floor.extension.floor;
+            uniform.rings = [Vec4::ZERO; RINGS];
+            for (slot, ring) in uniform.rings.iter_mut().zip(&pool.rings) {
+                *slot = Vec4::new(ring.pos.x, ring.pos.y, ring.age, ring.strength);
+            }
+            uniform.marks.w = pool.rings.len() as f32;
         }
-        uniform.marks.w = pool.rings.len() as f32;
+        *had_rings = has_rings;
     }
 }

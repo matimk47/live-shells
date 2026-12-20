@@ -202,23 +202,27 @@ fn sync_shell_ticks(
         transform.scale = Vec3::new(sc, 1.0, sc * if offscreen { 1.3 } else { 1.0 });
         vis.set_if_neq(Visibility::Inherited);
 
-        if let Some(mut mat) = materials.get_mut(&tick.mat) {
-            let kit_col = session
-                .game
-                .kits
-                .get(tick.index)
-                .and_then(|k| k.color)
-                .map(|rgb| Color::srgb_u8(rgb[0], rgb[1], rgb[2]))
-                .unwrap_or(style.shell_color);
-            let tint = if shell.supercharged || shell.overdrive {
-                Color::srgb(1.0, 0.85, 0.25)
-            } else if shell.state == ShellState::Recalling {
-                style.recall_color
-            } else {
-                kit_col
-            };
+        let kit_col = session
+            .game
+            .kits
+            .get(tick.index)
+            .and_then(|k| k.color)
+            .map(|rgb| Color::srgb_u8(rgb[0], rgb[1], rgb[2]))
+            .unwrap_or(style.shell_color);
+        let tint = if shell.supercharged || shell.overdrive {
+            Color::srgb(1.0, 0.85, 0.25)
+        } else if shell.state == ShellState::Recalling {
+            style.recall_color
+        } else {
+            kit_col
+        };
+        let emissive = LinearRgba::from(tint) * if offscreen { 2.2 } else { 1.35 };
+        let needs_update = materials
+            .get(&tick.mat)
+            .is_some_and(|m| m.base_color != tint || m.emissive != emissive);
+        if needs_update && let Some(mut mat) = materials.get_mut(&tick.mat) {
             mat.base_color = tint;
-            mat.emissive = LinearRgba::from(tint) * if offscreen { 2.2 } else { 1.35 };
+            mat.emissive = emissive;
         }
     }
 }
@@ -234,9 +238,9 @@ fn scarcity_scale(total_foes: usize) -> f32 {
     }
 }
 
-fn ui_exclusion_rects(vp_size: Vec2, combo_active: bool, cleared: bool) -> Vec<Rect> {
+fn ui_exclusion_rects(vp_size: Vec2, combo_active: bool, cleared: bool) -> ([Rect; 4], usize) {
     let cx = vp_size.x * 0.5;
-    let mut rects = vec![
+    let rects = [
         // Top-left HealthHud gems.
         Rect::new(0.0, 0.0, 190.0, 84.0),
         // Top-right ScoreHud (+ ClearedBadge when room is cleared).
@@ -248,11 +252,9 @@ fn ui_exclusion_rects(vp_size: Vec2, combo_active: bool, cleared: bool) -> Vec<R
         ),
         // Bottom-center ClipHud shell dock.
         Rect::new(cx - 182.0, vp_size.y - 112.0, cx + 182.0, vp_size.y),
+        Rect::new(cx - 108.0, 0.0, cx + 108.0, 86.0),
     ];
-    if combo_active {
-        rects.push(Rect::new(cx - 108.0, 0.0, cx + 108.0, 86.0));
-    }
-    rects
+    (rects, if combo_active { 4 } else { 3 })
 }
 
 /// Pushes a marker position outside every HUD exclusion rect while staying on screen.
@@ -465,7 +467,9 @@ fn update_edge_pips(
 
     let combo_active = session.game.combo >= 2
         && (session.game.tunables.combo_decay_secs.is_none() || session.game.combo_timer > 0.0);
-    let ui_rects = ui_exclusion_rects(vp_size, combo_active, session.game.world.cleared);
+    let (ui_rects, ui_rect_count) =
+        ui_exclusion_rects(vp_size, combo_active, session.game.world.cleared);
+    let ui_rects = &ui_rects[..ui_rect_count];
     let mut placed = Vec::with_capacity(targets.len());
     for target in &targets {
         let Ok(vp) = on_screen(Vec3::new(target.pos.x, 0.6, target.pos.y)) else {
@@ -483,7 +487,7 @@ fn update_edge_pips(
             f32::INFINITY
         };
         let raw_edge = center + dir * tx.min(ty);
-        let safe_pos = avoid_ui(raw_edge, target.size * 0.85, &ui_rects, vp_size);
+        let safe_pos = avoid_ui(raw_edge, target.size * 0.85, ui_rects, vp_size);
         placed.push(PlacedPip {
             center: safe_pos,
             dir,
@@ -570,7 +574,8 @@ mod tests {
     #[test]
     fn avoid_ui_pushes_markers_clear_of_hud_rects() {
         let vp = Vec2::new(1280.0, 720.0);
-        let rects = ui_exclusion_rects(vp, true, true);
+        let (rects, count) = ui_exclusion_rects(vp, true, true);
+        let rects = &rects[..count];
         // Right inside top-left HealthHud, top-center ComboHud, top-right ScoreHud, bottom-center ClipHud.
         for bad in [
             Vec2::new(42.0, 42.0),
@@ -578,8 +583,8 @@ mod tests {
             Vec2::new(1238.0, 42.0),
             Vec2::new(640.0, 678.0),
         ] {
-            let safe = avoid_ui(bad, 14.0, &rects, vp);
-            for rect in &rects {
+            let safe = avoid_ui(bad, 14.0, rects, vp);
+            for rect in rects {
                 let inside = safe.x > rect.min.x
                     && safe.x < rect.max.x
                     && safe.y > rect.min.y

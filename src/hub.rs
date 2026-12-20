@@ -1431,12 +1431,15 @@ fn animate_hub(
     }
     let lamp = day_cycle.lantern_factor(0.1);
     for (light_info, mut light) in &mut lights {
-        if !light_info.repaired {
-            light.intensity = 0.0;
-            continue;
+        let wanted = if !light_info.repaired || lamp <= 0.001 {
+            0.0
+        } else {
+            let flicker = 0.92 + 0.08 * (t * 3.6 + light_info.phase).sin();
+            78_000.0 * lamp * flicker
+        };
+        if (light.intensity - wanted).abs() > 25.0 || (wanted == 0.0 && light.intensity != 0.0) {
+            light.intensity = wanted;
         }
-        let flicker = 0.92 + 0.08 * (t * 3.6 + light_info.phase).sin();
-        light.intensity = (26_000.0 + 78_000.0 * lamp) * flicker;
     }
 
     // The door being walked into swells.

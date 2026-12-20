@@ -175,6 +175,12 @@ Gotchas:
 - The Practice Hall's grate is added by `Session::enter_hub`, not `hub.ron`, because a shape
   obstacle may not touch the outline.
 - Achievements count only in live runs, never the courtyard, the practice room or a demo.
+- `floor_bake.rs` bakes static floor albedo/normals offscreen into two `RenderTarget::Image`
+  targets; wait for `PipelineCache::waiting_pipelines()` to drain and both `ground_bake.wesl`
+  pipelines to be `Ok` before turning the bake cameras off, because `upscaling` returns early
+  until `BlitPipeline` is ready.
+- Keep `NoIndirectDrawing` and `ClusterConfig::FixedZ { total: 256, z_slices: 1 }` on the main
+  3D camera; with ~200–400 welded meshes they cut draw-submission and lighting overhead sharply.
 
 ## Open items
 

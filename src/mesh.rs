@@ -244,6 +244,10 @@ impl Brush {
         self.indices.clear();
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.indices.is_empty()
+    }
+
     #[cfg(test)]
     pub fn triangles(&self) -> usize {
         self.indices.len() / 3
@@ -298,32 +302,90 @@ impl Brush {
         sides: u32,
         color: LinearRgba,
     ) {
-        let rim = |i: u32| {
-            let angle = i as f32 / sides as f32 * std::f32::consts::TAU;
-            center + (right * angle.cos() + up * angle.sin()) * radius
-        };
+        if sides < 3 {
+            return;
+        }
+        let normal = right.cross(up).normalize_or(Vec3::Y);
+        let normal = if normal.y < 0.0 { -normal } else { normal };
+        let normal = normal.lerp(Vec3::Y, 0.5).normalize_or(Vec3::Y);
+        let base = self.vertex(center, normal, color);
+        let step = std::f32::consts::TAU / sides as f32;
         for i in 0..sides {
-            self.triangle([center, rim(i), rim(i + 1)], [color; 3]);
+            let (s, c) = (i as f32 * step).sin_cos();
+            self.vertex(center + (right * c + up * s) * radius, normal, color);
+        }
+        for i in 0..sides {
+            let next = (i + 1) % sides;
+            self.indices.extend([base, base + 1 + i, base + 1 + next]);
         }
     }
 
     /// A flat ring lying on the floor.
     pub fn ring(&mut self, center: Vec3, inner: f32, outer: f32, sides: u32, color: LinearRgba) {
-        let at = |i: u32, radius: f32| {
-            let angle = i as f32 / sides as f32 * std::f32::consts::TAU;
-            center + Vec3::new(angle.cos(), 0.0, angle.sin()) * radius
-        };
-        for i in 0..sides {
-            self.quad(
-                [
-                    at(i, inner),
-                    at(i, outer),
-                    at(i + 1, outer),
-                    at(i + 1, inner),
-                ],
-                [color; 4],
-            );
+        if sides < 3 {
+            return;
         }
+        let base = self.positions.len() as u32;
+        let step = std::f32::consts::TAU / sides as f32;
+        for i in 0..sides {
+            let (s, c) = (i as f32 * step).sin_cos();
+            let dir = Vec3::new(c, 0.0, s);
+            self.vertex(center + dir * inner, Vec3::Y, color);
+            self.vertex(center + dir * outer, Vec3::Y, color);
+        }
+        for i in 0..sides {
+            let next = (i + 1) % sides;
+            let i0 = base + i * 2;
+            let o0 = i0 + 1;
+            let i1 = base + next * 2;
+            let o1 = i1 + 1;
+            self.indices.extend([i0, o0, o1, i0, o1, i1]);
+        }
+    }
+
+    /// Swaps the triangles into `mesh` without reallocating or cloning.
+    /// Returns whether the mesh is empty (holding one degenerate triangle).
+    pub fn swap_into(&mut self, mesh: &mut Mesh) -> bool {
+        use bevy::mesh::VertexAttributeValues;
+        let empty = self.indices.is_empty();
+        if empty {
+            self.clear();
+            self.triangle([Vec3::ZERO; 3], [LinearRgba::NONE; 3]);
+        }
+        let mut take_v3 = |attr: bevy::mesh::MeshVertexAttribute, src: &mut Vec<[f32; 3]>| {
+            let old = mesh
+                .remove_attribute(attr)
+                .and_then(|v| match v {
+                    VertexAttributeValues::Float32x3(vec) => Some(vec),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let data = std::mem::replace(src, old);
+            mesh.insert_attribute(attr, data);
+        };
+        take_v3(Mesh::ATTRIBUTE_POSITION, &mut self.positions);
+        take_v3(Mesh::ATTRIBUTE_NORMAL, &mut self.normals);
+        let old_col = mesh
+            .remove_attribute(Mesh::ATTRIBUTE_COLOR)
+            .and_then(|v| match v {
+                VertexAttributeValues::Float32x4(vec) => Some(vec),
+                _ => None,
+            })
+            .unwrap_or_default();
+        mesh.insert_attribute(
+            Mesh::ATTRIBUTE_COLOR,
+            std::mem::replace(&mut self.colors, old_col),
+        );
+        let old_idx = mesh
+            .remove_indices()
+            .and_then(|i| match i {
+                Indices::U32(vec) => Some(vec),
+                Indices::U16(_) => None,
+            })
+            .unwrap_or_default();
+        mesh.insert_indices(Indices::U32(std::mem::replace(&mut self.indices, old_idx)));
+        self.clear();
+        empty
     }
 
     /// Writes the triangles into `mesh`. An empty brush leaves one triangle with no area,

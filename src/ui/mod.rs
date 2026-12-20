@@ -20,7 +20,7 @@ use bevy::prelude::*;
 use bevy::text::{
     EditableText, EditableTextFilter, EditableTextSystems, LetterSpacing, TextCursorStyle,
 };
-use bevy::ui::{BackgroundGradient, ColorStop, LinearGradient};
+use bevy::ui::widget::NodeImageMode;
 use bevy::ui_widgets::{SelectAllOnFocus, TextInput};
 use bevy::window::PrimaryWindow;
 use kit::{
@@ -815,11 +815,11 @@ fn update_score_hud(
     >,
 ) {
     let hide = paused.0 || session.run.phase != RunPhase::Playing || session.in_hub();
-    **hud = if hide {
+    hud.set_if_neq(if hide {
         Visibility::Hidden
     } else {
         Visibility::Visible
-    };
+    });
     if hide {
         return;
     }
@@ -831,13 +831,19 @@ fn update_score_hud(
     }
     // Turns brass for a moment on a gain.
     let pop = (1.0 - game.last_score_age / 0.28).clamp(0.0, 1.0);
-    score_text.1.0 = TEXT_IVORY.mix(&TEXT_BRASS, pop);
+    let wanted_color = TEXT_IVORY.mix(&TEXT_BRASS, pop);
+    if score_text.1.0 != wanted_color {
+        score_text.1.0 = wanted_color;
+    }
 
     if game.world.cleared {
-        *cleared_badge.0 = Visibility::Inherited;
-        cleared_badge.1.scale = Vec2::splat(1.0 + 0.04 * (time.elapsed_secs() * 4.2).sin());
+        cleared_badge.0.set_if_neq(Visibility::Inherited);
+        let scale = Vec2::splat(1.0 + 0.04 * (time.elapsed_secs() * 4.2).sin());
+        if cleared_badge.1.scale != scale {
+            cleared_badge.1.scale = scale;
+        }
     } else {
-        *cleared_badge.0 = Visibility::Hidden;
+        cleared_badge.0.set_if_neq(Visibility::Hidden);
     }
 }
 
@@ -853,23 +859,30 @@ fn update_combo_hud(
     let game = &session.game;
     let timer_alive = game.tunables.combo_decay_secs.is_none() || game.combo_timer > 0.0;
     if hide || game.combo < 2 || !timer_alive {
-        **combo_hud = Visibility::Hidden;
+        combo_hud.set_if_neq(Visibility::Hidden);
         return;
     }
-    **combo_hud = Visibility::Visible;
+    combo_hud.set_if_neq(Visibility::Visible);
     let label = format!("×{}", game.combo);
     if combo_text.0.0 != label {
         combo_text.0.0 = label;
     }
     let heat = ((game.combo.saturating_sub(2)) as f32 / 10.0).clamp(0.0, 1.0);
     let accent = TEXT_ACCENT.mix(&Color::srgb(1.0, 0.70, 0.26), heat);
-    combo_text.1.0 = accent;
+    if combo_text.1.0 != accent {
+        combo_text.1.0 = accent;
+    }
     let frac = match game.tunables.combo_decay_secs {
         Some(window) if window > 0.0 => (game.combo_timer / window).clamp(0.0, 1.0) * 100.0,
         _ => 100.0,
     };
-    bar_fill.0.width = percent(frac);
-    bar_fill.1.0 = accent;
+    let width = percent(frac);
+    if bar_fill.0.width != width {
+        bar_fill.0.width = width;
+    }
+    if bar_fill.1.0 != accent {
+        bar_fill.1.0 = accent;
+    }
 }
 
 fn spawn_health_hud(mut commands: Commands, mut art: Art) {
@@ -920,11 +933,11 @@ fn update_health_hud(
 ) {
     let dt = time.delta_secs().min(0.05);
     let hide = paused.0 || session.run.phase != RunPhase::Playing || session.in_hub();
-    **hud = if hide {
+    hud.set_if_neq(if hide {
         Visibility::Hidden
     } else {
         Visibility::Visible
-    };
+    });
     let player = &session.game.player;
     if let Some(prev) = *last_petals
         && player.petals > prev
@@ -941,10 +954,10 @@ fn update_health_hud(
     let heal_t = (*heal_flash / 0.75).clamp(0.0, 1.0);
     for (pip, mut material, mut xform, mut vis) in &mut pips {
         if pip.0 >= player.max_petals as usize {
-            *vis = Visibility::Hidden;
+            vis.set_if_neq(Visibility::Hidden);
             continue;
         }
-        *vis = Visibility::Inherited;
+        vis.set_if_neq(Visibility::Inherited);
         let held = (pip.0 as u8) < player.petals;
         // A petal just grown back is gold and swells; the last one left is red and beats.
         let newest = held && heal_t > 0.01 && (pip.0 as u8) == player.petals - 1;
@@ -961,7 +974,10 @@ fn update_health_hud(
         if material.0 != wanted.0 {
             *material = wanted;
         }
-        xform.scale = Vec2::splat(scale);
+        let s = Vec2::splat(scale);
+        if xform.scale != s {
+            xform.scale = s;
+        }
     }
 }
 
@@ -1056,23 +1072,22 @@ fn update_clip_hud(
     >,
 ) {
     let hide = paused.0 || *panel != Panel::None || session.run.phase != RunPhase::Playing;
-    **hud = if hide {
+    hud.set_if_neq(if hide {
         Visibility::Hidden
     } else {
         Visibility::Visible
-    };
+    });
     if hide {
         return;
     }
     let game = &session.game;
     let next = game.up_next();
-    let (title_text, title_color) = if let Some(idx) = next {
+    let (raw_name, title_color) = if let Some(idx) = next {
         let kit = &game.kits[idx];
         let shell_name = content
             .0
             .shell_def(&kit.id)
-            .map(|d| d.name.to_uppercase())
-            .unwrap_or_else(|| "SHELL".into());
+            .map_or("SHELL", |d| d.name.as_str());
         let col = if game.shells[idx].supercharged {
             GEM_GOLD
         } else {
@@ -1080,12 +1095,14 @@ fn update_clip_hud(
         };
         (shell_name, col)
     } else {
-        ("RECALL".into(), Color::srgb_u8(0xFF, 0xD9, 0xC4))
+        ("RECALL", Color::srgb_u8(0xFF, 0xD9, 0xC4))
     };
-    if label.0.0 != title_text {
-        label.0.0 = title_text;
+    if !label.0.0.eq_ignore_ascii_case(raw_name) {
+        label.0.0 = raw_name.to_uppercase();
     }
-    label.1.0 = title_color;
+    if label.1.0 != title_color {
+        label.1.0 = title_color;
+    }
 
     let count = game.shells.len();
     for (seat, mut node) in &mut seats {
@@ -1206,9 +1223,76 @@ fn label(
         .id()
 }
 
-fn spawn_title_overlay(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art) {
+fn dusk_gradient_texture(stops: &[(f32, f32)], rgb: [u8; 3]) -> Image {
+    const H: usize = 64;
+    let mut data = Vec::with_capacity(H * 4);
+    for y in 0..H {
+        let t = y as f32 / (H - 1) as f32;
+        let alpha = if t <= stops[0].0 {
+            stops[0].1
+        } else {
+            stops
+                .windows(2)
+                .find(|w| t <= w[1].0)
+                .map_or(stops[stops.len() - 1].1, |w| {
+                    let f = ((t - w[0].0) / (w[1].0 - w[0].0).max(1e-5)).clamp(0.0, 1.0);
+                    w[0].1 + (w[1].1 - w[0].1) * f
+                })
+        };
+        data.extend([
+            rgb[0],
+            rgb[1],
+            rgb[2],
+            alpha.round().clamp(0.0, 255.0) as u8,
+        ]);
+    }
+    Image::new(
+        bevy::render::render_resource::Extent3d {
+            width: 1,
+            height: H as u32,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        data,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+}
+
+fn title_dusk_texture() -> Image {
+    dusk_gradient_texture(
+        &[
+            (0.0, 0xF4 as f32),
+            (0.30, 0xB0 as f32),
+            (0.48, 0x10 as f32),
+            (0.66, 0x20 as f32),
+            (1.0, 0xF0 as f32),
+        ],
+        [0x17, 0x0D, 0x26],
+    )
+}
+
+fn death_dusk_texture() -> Image {
+    dusk_gradient_texture(
+        &[
+            (0.18, 0x00 as f32),
+            (0.40, 0xC8 as f32),
+            (0.62, 0xC8 as f32),
+            (0.82, 0x00 as f32),
+        ],
+        [0x17, 0x0D, 0x26],
+    )
+}
+
+fn spawn_title_overlay(
+    mut commands: Commands,
+    fonts: Res<UiFonts>,
+    mut art: Art,
+    mut images: ResMut<Assets<Image>>,
+) {
     // Night falls over the top and bottom of the screen, leaving the court lit between.
-    let dusk = |alpha| Color::srgba_u8(0x17, 0x0D, 0x26, alpha);
+    // A 1×64 gradient texture avoids running a full-screen 5-stop UI gradient shader every frame.
+    let dusk_tex = images.add(title_dusk_texture());
     let root = commands
         .spawn((
             TitleOverlay,
@@ -1223,16 +1307,28 @@ fn spawn_title_overlay(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art
                 padding: UiRect::axes(px(0), px(46)),
                 ..default()
             },
-            BackgroundGradient::from(LinearGradient::to_bottom(vec![
-                ColorStop::percent(dusk(0xF4), 0.0),
-                ColorStop::percent(dusk(0xB0), 30.0),
-                ColorStop::percent(dusk(0x10), 48.0),
-                ColorStop::percent(dusk(0x20), 66.0),
-                ColorStop::percent(dusk(0xF0), 100.0),
-            ])),
             Visibility::Hidden,
         ))
         .id();
+    let backdrop = commands
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                top: px(0),
+                width: percent(100),
+                height: percent(100),
+                ..default()
+            },
+            ZIndex(-1),
+            ImageNode {
+                image: dusk_tex,
+                image_mode: NodeImageMode::Stretch,
+                ..default()
+            },
+        ))
+        .id();
+    commands.entity(root).add_child(backdrop);
 
     let header = commands
         .spawn(Node {
@@ -1358,8 +1454,13 @@ fn death_prompt_text(device: InputDevice) -> &'static str {
     }
 }
 
-fn spawn_death_overlay(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art) {
-    let dusk = |alpha| Color::srgba_u8(0x17, 0x0D, 0x26, alpha);
+fn spawn_death_overlay(
+    mut commands: Commands,
+    fonts: Res<UiFonts>,
+    mut art: Art,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let dusk_tex = images.add(death_dusk_texture());
     let root = commands
         .spawn((
             DeathOverlay,
@@ -1377,12 +1478,11 @@ fn spawn_death_overlay(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art
                 ..default()
             },
             // A band of dusk behind the words, leaving the court to be seen around them.
-            BackgroundGradient::from(LinearGradient::to_bottom(vec![
-                ColorStop::percent(dusk(0x00), 18.0),
-                ColorStop::percent(dusk(0xC8), 40.0),
-                ColorStop::percent(dusk(0xC8), 62.0),
-                ColorStop::percent(dusk(0x00), 82.0),
-            ])),
+            ImageNode {
+                image: dusk_tex,
+                image_mode: NodeImageMode::Stretch,
+                ..default()
+            },
             Visibility::Hidden,
         ))
         .id();

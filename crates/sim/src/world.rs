@@ -636,12 +636,13 @@ impl World {
             if body.vel == Vec2::ZERO {
                 continue;
             }
-            if body.vel.length() < 0.02 {
+            if body.vel.length_squared() < 0.02 * 0.02 {
                 body.vel = Vec2::ZERO;
                 continue;
             }
             let delta = body.vel * dt;
-            let heavy_speed = body.tags.has(Tag::Heavy) && body.vel.length() > tune::CRUSH_SPEED;
+            let heavy_speed = body.tags.has(Tag::Heavy)
+                && body.vel.length_squared() > tune::CRUSH_SPEED * tune::CRUSH_SPEED;
             match arena.sweep(body.pos, delta, body.radius) {
                 Some(hit) => {
                     let contact = Arena::contact_point(body.pos, delta, hit);
@@ -678,8 +679,11 @@ impl World {
         for i in 0..self.entities.len() {
             let (head, tail) = self.entities.split_at_mut(i + 1);
             let a = &mut head[i].body;
+            if !a.solid() || a.airborne {
+                continue;
+            }
             for b in tail.iter_mut().map(|e| &mut e.body) {
-                if !(a.solid() && b.solid()) || a.airborne || b.airborne {
+                if !b.solid() || b.airborne {
                     continue;
                 }
                 let inv = |x: &Body| {
@@ -834,20 +838,23 @@ impl World {
                 return false;
             }
             if shot.friendly {
-                let struck = self
-                    .bodies()
-                    .find(|b| b.solid() && b.foe && b.pos.distance(shot.pos) <= b.radius);
+                let struck = self.bodies().find(|b| {
+                    b.solid() && b.foe && b.pos.distance_squared(shot.pos) <= b.radius * b.radius
+                });
                 if let Some(body) = struck {
                     friendly_hits.push((body.uid, (shot.prev_pos - body.pos).normalize_or_zero()));
                     return false;
                 }
-            } else if shot.pos.distance(player.pos) <= player_tune::RADIUS + tune::SHOT_RADIUS {
+            } else if shot.pos.distance_squared(player.pos)
+                <= (player_tune::RADIUS + tune::SHOT_RADIUS).powi(2)
+            {
                 player.hurt(shot.prev_pos, events);
                 return false;
             } else if player.dash_left > 0.0
                 && !shot.near_missed
-                && closest_on_segment(player.pos, shot.prev_pos, shot.pos).distance(player.pos)
-                    <= player_tune::RADIUS + tune::SHOT_RADIUS + NEAR_MISS_MARGIN
+                && closest_on_segment(player.pos, shot.prev_pos, shot.pos)
+                    .distance_squared(player.pos)
+                    <= (player_tune::RADIUS + tune::SHOT_RADIUS + NEAR_MISS_MARGIN).powi(2)
             {
                 shot.near_missed = true;
                 events.push(Event::NearMiss { pos: player.pos });
@@ -911,8 +918,18 @@ impl World {
         shells: &mut [Shell],
         events: &mut Vec<Event>,
     ) {
+        if self.impacts.is_empty() {
+            return;
+        }
+        let mut any_due = false;
         for impact in &mut self.impacts {
             impact.fuse -= dt;
+            if impact.fuse <= 0.0 {
+                any_due = true;
+            }
+        }
+        if !any_due {
+            return;
         }
         // Taken out first: a chain reaction adds new impacts while these resolve.
         let (due, waiting) = std::mem::take(&mut self.impacts)
@@ -1104,8 +1121,12 @@ fn overlap(a: &Body, b: &Body) -> Option<(Vec2, f32)> {
         _ => (a.pos, b.pos),
     };
     let offset = to - from;
-    let distance = offset.length();
-    (distance < reach).then(|| (offset.normalize_or(Vec2::X), reach - distance))
+    let dist_sq = offset.length_squared();
+    if dist_sq >= reach * reach {
+        return None;
+    }
+    let distance = dist_sq.sqrt();
+    Some((offset.normalize_or(Vec2::X), reach - distance))
 }
 
 /// `pos` moved by `push`, stopping at walls.

@@ -38,17 +38,14 @@ fn setup(
 }
 
 fn update(
-    time: Res<Time<Real>>,
     session: Res<Session>,
     style: Res<Style>,
     day_cycle: Res<DayCycle>,
     handle: Res<CloudHandle>,
     mut mats: ResMut<Assets<CloudMat>>,
     mut sea: Single<&mut Transform, With<CloudSea>>,
+    mut last: Local<Option<CloudUniform>>,
 ) {
-    let Some(mut mat) = mats.get_mut(&handle.0) else {
-        return;
-    };
     let center = session.game.arena.center();
     let p = session.game.player.pos;
     let max_r = session
@@ -59,13 +56,29 @@ fn update(
         .map(|pt| pt.distance(center))
         .fold(14.0, f32::max);
     // Keep the plane following the player so scrolling never nears an edge.
-    sea.translation = Vec3::new(p.x, CLOUD_Y, p.y);
+    let next_pos = Vec3::new(p.x, CLOUD_Y, p.y);
+    if sea.translation.distance_squared(next_pos) > 1e-6 {
+        sea.translation = next_pos;
+    }
 
     let color = |c: Color, a: f32| LinearRgba::from(c).to_vec3().extend(a);
-    mat.data = CloudUniform {
-        deep: color(style.sky_color, time.elapsed_secs()),
+    let data = CloudUniform {
+        deep: color(style.sky_color, 0.0),
         mist: color(style.fog_color, max_r),
         glow: color(style.glow_color, 1.0 - day_cycle.daylight),
         at: Vec4::new(p.x, p.y, center.x, center.y),
     };
+    let unchanged = last.as_ref().is_some_and(|prev| {
+        prev.deep.distance_squared(data.deep) < 1e-6
+            && prev.mist.distance_squared(data.mist) < 1e-6
+            && prev.glow.distance_squared(data.glow) < 1e-6
+            && prev.at.distance_squared(data.at) < 1e-4
+    });
+    if unchanged {
+        return;
+    }
+    if let Some(mut mat) = mats.get_mut(&handle.0) {
+        mat.data = data.clone();
+        *last = Some(data);
+    }
 }

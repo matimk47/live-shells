@@ -50,13 +50,26 @@ pub fn sweep_circle(from: Vec2, delta: Vec2, center: Vec2, radius: f32) -> Optio
 
 /// First contact of a moving point with the segment `a..b` thickened by `radius`.
 pub fn sweep_capsule(from: Vec2, delta: Vec2, a: Vec2, b: Vec2, radius: f32) -> Option<Hit> {
+    let to = from + delta;
+    let m_min = from.min(to) - Vec2::splat(radius);
+    let m_max = from.max(to) + Vec2::splat(radius);
+    if m_max.x < a.x.min(b.x)
+        || m_min.x > a.x.max(b.x)
+        || m_max.y < a.y.min(b.y)
+        || m_min.y > a.y.max(b.y)
+    {
+        return None;
+    }
     let ends = Hit::earliest(
         sweep_circle(from, delta, a, radius),
         sweep_circle(from, delta, b, radius),
     );
-    let Some(along) = (b - a).try_normalize() else {
+    let seg = b - a;
+    let len = seg.length();
+    if len <= f32::EPSILON {
         return ends;
-    };
+    }
+    let along = seg / len;
     let across = along.perp();
     let side = (from - a).dot(across);
     let normal = if side < 0.0 { -across } else { across };
@@ -66,7 +79,7 @@ pub fn sweep_capsule(from: Vec2, delta: Vec2, a: Vec2, b: Vec2, radius: f32) -> 
     }
     let t = ((side.abs() - radius) / closing).max(0.0);
     let reach = (from + delta * t - a).dot(along);
-    let face = (t <= 1.0 && (0.0..=a.distance(b)).contains(&reach)).then_some(Hit { t, normal });
+    let face = (t <= 1.0 && (0.0..=len).contains(&reach)).then_some(Hit { t, normal });
     Hit::earliest(face, ends)
 }
 
@@ -85,10 +98,11 @@ pub fn segments_distance(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> f32 {
     if side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0 {
         return 0.0;
     }
-    [(a, c, d), (b, c, d), (c, a, b), (d, a, b)]
-        .into_iter()
-        .map(|(p, x, y)| closest_on_segment(p, x, y).distance(p))
-        .fold(f32::INFINITY, f32::min)
+    let mut best = f32::INFINITY;
+    for (p, x, y) in [(a, c, d), (b, c, d), (c, a, b), (d, a, b)] {
+        best = best.min(closest_on_segment(p, x, y).distance_squared(p));
+    }
+    best.sqrt()
 }
 
 /// Whether the segment `a..b` passes within `radius` of `center`.

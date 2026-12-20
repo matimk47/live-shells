@@ -64,7 +64,7 @@ struct Flyer;
 struct EnemyShotOrb;
 
 /// Most dynamic point lights pooled simultaneously for bullets & shards so dense patterns stay fast.
-const MAX_SHOT_LIGHTS: usize = 20;
+const MAX_SHOT_LIGHTS: usize = 8;
 
 /// Pooled dynamic point light following active shots/shards closest to the player.
 #[derive(Component)]
@@ -495,7 +495,10 @@ fn pulse_affordances(
         0.95
     };
     for vent in &vents {
-        if let Some(mut mat) = fx_mats.get_mut(&vent.mat) {
+        let dirty = fx_mats
+            .get(&vent.mat)
+            .is_some_and(|m| m.data.color.w != vent_alpha);
+        if dirty && let Some(mut mat) = fx_mats.get_mut(&vent.mat) {
             mat.data.color.w = vent_alpha;
         }
     }
@@ -565,14 +568,14 @@ fn animate(
     mut models: Query<&mut Transform, Without<BodyView>>,
     mut skins: Query<&mut MeshMaterial3d<Surface>>,
     mut glows: ResMut<Glows>,
+    mut struck: Local<Vec<u32>>,
 ) {
-    let struck: HashSet<u32> = events
-        .read()
-        .filter_map(|e| match e.0 {
-            Event::Struck { uid, .. } => Some(uid),
-            _ => None,
-        })
-        .collect();
+    struck.clear();
+    for e in events.read() {
+        if let Event::Struck { uid, .. } = e.0 {
+            struck.push(uid);
+        }
+    }
     let alpha = fixed.overstep_fraction();
     for (root, mut view, mut transform, mut visibility) in &mut views {
         let Some(body) = session.game.world.get(view.uid).map(|e| &e.body) else {
@@ -629,9 +632,19 @@ fn animate(
         }
         let travelled = pos - view.last;
         view.last = pos;
-        transform.translation = Vec3::new(pos.x, 0.0, pos.y);
+        let next_pos = Vec3::new(pos.x, 0.0, pos.y);
+        if !transform.translation.abs_diff_eq(next_pos, 1e-4) {
+            transform.translation = next_pos;
+        }
         if body.look != Look::Boulder {
-            transform.look_to(Vec3::new(body.facing.x, 0.0, body.facing.y), Vec3::Y);
+            let dir = Vec3::new(body.facing.x, 0.0, body.facing.y);
+            if dir.length_squared() > 1e-6 {
+                let mut probe = Transform::IDENTITY;
+                probe.look_to(dir, Vec3::Y);
+                if !transform.rotation.abs_diff_eq(probe.rotation, 1e-4) {
+                    transform.rotation = probe.rotation;
+                }
+            }
         }
         visibility.set_if_neq(if body.alive() {
             Visibility::Inherited
@@ -920,8 +933,8 @@ fn flyers(
     let spin = Quat::from_rotation_y(elapsed * 3.0);
     let fast_spin = Quat::from_rotation_y(elapsed * 6.5) * Quat::from_rotation_x(elapsed * 3.2);
     let at = |p: Vec2, height: f32| Transform::from_xyz(p.x, height, p.y);
-    let mut wanted = Vec::new();
-    let mut enemy_shots = Vec::new();
+    let mut wanted: Vec<(&Handle<Mesh>, &Handle<Surface>, Transform)> = Vec::new();
+    let mut enemy_shots: Vec<(&Handle<Mesh>, &Handle<EditionMat>, Transform)> = Vec::new();
     let mut light_candidates: Vec<(f32, Vec2, Color, f32, f32)> = Vec::new();
     for shot in &world.shots {
         let pos = shot.prev_pos.lerp(shot.pos, alpha);
@@ -1008,8 +1021,12 @@ fn flyers(
     for (mut mesh, mut mat, mut transform, mut visibility) in &mut shot_pool {
         match enemy_iter.next() {
             Some((new_mesh, new_mat, new_transform)) => {
-                mesh.0 = new_mesh.clone();
-                mat.0 = new_mat.clone();
+                if mesh.0 != *new_mesh {
+                    mesh.0 = new_mesh.clone();
+                }
+                if mat.0 != *new_mat {
+                    mat.0 = new_mat.clone();
+                }
                 *transform = new_transform;
                 visibility.set_if_neq(Visibility::Inherited);
             }
@@ -1033,8 +1050,12 @@ fn flyers(
     for (mut mesh, mut material, mut transform, mut visibility) in &mut pool {
         match wanted.next() {
             Some((new_mesh, new_material, new_transform)) => {
-                mesh.0 = new_mesh.clone();
-                material.0 = new_material.clone();
+                if mesh.0 != *new_mesh {
+                    mesh.0 = new_mesh.clone();
+                }
+                if material.0 != *new_material {
+                    material.0 = new_material.clone();
+                }
                 *transform = new_transform;
                 visibility.set_if_neq(Visibility::Inherited);
             }
@@ -1059,14 +1080,23 @@ fn flyers(
     for (mut light, mut transform, mut vis) in &mut shot_lights {
         match lit.next() {
             Some((_, pos, col, base_lm, range)) => {
-                light.color = col;
-                light.intensity = base_lm * night_boost;
-                light.range = range;
+                let wanted_lm = base_lm * night_boost;
+                if light.color != col {
+                    light.color = col;
+                }
+                if (light.intensity - wanted_lm).abs() > 25.0 {
+                    light.intensity = wanted_lm;
+                }
+                if light.range != range {
+                    light.range = range;
+                }
                 transform.translation = Vec3::new(pos.x, LINE_HEIGHT + 0.12, pos.y);
                 vis.set_if_neq(Visibility::Inherited);
             }
             None => {
-                light.intensity = 0.0;
+                if light.intensity != 0.0 {
+                    light.intensity = 0.0;
+                }
                 vis.set_if_neq(Visibility::Hidden);
             }
         }
@@ -1289,10 +1319,14 @@ fn lasers(
     for (mut rig, mut vis) in &mut pool {
         let Some(seg) = wanted.next() else {
             vis.set_if_neq(Visibility::Hidden);
-            if let Ok(mut l) = lights.get_mut(rig.muzzle_light) {
+            if let Ok(mut l) = lights.get_mut(rig.muzzle_light)
+                && l.intensity != 0.0
+            {
                 l.intensity = 0.0;
             }
-            if let Ok(mut l) = lights.get_mut(rig.impact_light) {
+            if let Ok(mut l) = lights.get_mut(rig.impact_light)
+                && l.intensity != 0.0
+            {
                 l.intensity = 0.0;
             }
             continue;

@@ -2,7 +2,10 @@
 // lit from within by the region's glow, and stars seen through the gaps. Each layer slides at its
 // own rate under the camera, so the void has depth.
 
-import bevy_pbr::render::forward_io::VertexOutput;
+import bevy_pbr::render::{
+    forward_io::VertexOutput,
+    mesh_view_bindings as view_bindings,
+};
 
 struct CloudUniform {
     // rgb: deep sky colour, a: elapsed seconds.
@@ -39,14 +42,19 @@ fn noise(p: vec2<f32>) -> f32 {
 fn fbm(p_in: vec2<f32>) -> f32 {
     var p = p_in;
     var sum = 0.0;
-    var amp = 0.5;
+    var amp = 0.54;
     let turn = mat2x2<f32>(0.80, -0.60, 0.60, 0.80);
-    for (var i = 0; i < 5; i++) {
+    for (var i = 0; i < 3; i++) {
         sum += noise(p) * amp;
         p = turn * p * 2.03 + vec2<f32>(11.3, 5.7);
         amp *= 0.5;
     }
     return sum;
+}
+
+fn fbm2(p: vec2<f32>) -> f32 {
+    let turn = mat2x2<f32>(0.80, -0.60, 0.60, 0.80);
+    return noise(p) * 0.65 + noise(turn * p * 2.03 + vec2<f32>(11.3, 5.7)) * 0.35;
 }
 
 fn stars(p: vec2<f32>, t: f32, share: f32) -> f32 {
@@ -63,7 +71,7 @@ fn stars(p: vec2<f32>, t: f32, share: f32) -> f32 {
 @fragment
 fn fragment(vertex: VertexOutput) -> @location(0) vec4<f32> {
     let world = vertex.world_position.xz;
-    let t = cloud.deep.a;
+    let t = view_bindings::globals.time;
     let player = cloud.at.xy;
     let dark = cloud.glow.a;
 
@@ -72,23 +80,24 @@ fn fragment(vertex: VertexOutput) -> @location(0) vec4<f32> {
     let middle = world - player * 0.45;
     let near = world - player * 0.15;
 
-    var color = cloud.deep.rgb * (0.55 + 0.45 * fbm(far * 0.02));
+    var color = cloud.deep.rgb * (0.55 + 0.45 * fbm2(far * 0.02));
     let pin = stars(far * 0.75, t, 0.22) * 0.8 + stars(middle * 0.33 + 17.0, t, 0.14);
     color += mix(vec3<f32>(1.0), cloud.glow.rgb, 0.45) * pin * (0.55 + 1.6 * dark);
 
-    // A deep nebula of mist.
-    let warp = vec2<f32>(fbm(far * 0.045 + t * 0.008), fbm(far * 0.045 + vec2<f32>(7.0, 3.0) - t * 0.006));
-    let deep_cloud = fbm(far * 0.055 + warp * 2.2 + vec2<f32>(t * 0.01, 0.0));
+    // Deep nebula and wisps: two octaves each keeps the soft void look at half the ALU cost.
+    let warp = vec2<f32>(noise(far * 0.045 + t * 0.008), noise(far * 0.045 + vec2<f32>(7.0, 3.0) - t * 0.006));
+    let deep_cloud = fbm2(far * 0.055 + warp * 2.2 + vec2<f32>(t * 0.01, 0.0));
     color = mix(color, cloud.mist.rgb * 0.55, smoothstep(0.42, 0.72, deep_cloud) * 0.85);
     let heart = smoothstep(0.60, 0.80, deep_cloud);
     color += cloud.glow.rgb * heart * heart * (0.10 + 0.12 * dark);
 
     // Wisps passing close under the plinth.
-    let swirl = fbm(near * 0.09 - vec2<f32>(t * 0.03, t * 0.012));
-    let wisp = fbm(middle * 0.11 + swirl * 2.6 + vec2<f32>(t * 0.022, 0.0));
+    let swirl = noise(near * 0.09 - vec2<f32>(t * 0.03, t * 0.012));
+    let wisp = fbm2(middle * 0.11 + swirl * 2.6 + vec2<f32>(t * 0.022, 0.0));
     let veil = smoothstep(0.50, 0.82, wisp);
     color = mix(color, cloud.mist.rgb, veil * 0.62);
-    color += cloud.glow.rgb * pow(veil, 3.0) * 0.08;
+    let s = max(veil, 0.0);
+    color += cloud.glow.rgb * (s * s * s) * 0.08;
 
     // A luminous collar where the plinth sinks into the mist.
     let radial = distance(world, cloud.at.zw);

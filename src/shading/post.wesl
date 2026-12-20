@@ -100,12 +100,10 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
         color = vec3<f32>(r, sampled_g.g, b);
     }
 
-    // Gentle 4-tap unsharp mask so bevels, brass inlays and opal edges stay crisp without shimmer.
-    let n = textureSample(screen_texture, texture_sampler, clamp(base_uv + vec2<f32>(0.0, -texel.y), vec2<f32>(0.001), vec2<f32>(0.999))).rgb;
-    let s = textureSample(screen_texture, texture_sampler, clamp(base_uv + vec2<f32>(0.0, texel.y), vec2<f32>(0.001), vec2<f32>(0.999))).rgb;
-    let e = textureSample(screen_texture, texture_sampler, clamp(base_uv + vec2<f32>(texel.x, 0.0), vec2<f32>(0.001), vec2<f32>(0.999))).rgb;
-    let w = textureSample(screen_texture, texture_sampler, clamp(base_uv + vec2<f32>(-texel.x, 0.0), vec2<f32>(0.001), vec2<f32>(0.999))).rgb;
-    let avg = (n + s + e + w) * 0.25;
+    // Gentle 2-tap diagonal unsharp mask keeps bevels, brass inlays and opal edges crisp.
+    let a = textureSample(screen_texture, texture_sampler, clamp(base_uv + texel, vec2<f32>(0.001), vec2<f32>(0.999))).rgb;
+    let b = textureSample(screen_texture, texture_sampler, clamp(base_uv - texel, vec2<f32>(0.001), vec2<f32>(0.999))).rgb;
+    let avg = (a + b) * 0.5;
     color = max(color + (color - avg) * 0.16, vec3<f32>(0.0));
 
     let grade = post.params.w;
@@ -132,7 +130,8 @@ fn fragment(in: FullscreenVertexOutput) -> @location(0) vec4<f32> {
 
     // Subtle warm sun-wash (kept restrained so corners never look milky or washed out).
     let sun_d = length((in.uv - vec2<f32>(0.08, 0.04)) * vec2<f32>(0.9, 1.15));
-    let sun_wash = pow(max(1.0 - sun_d * 0.85, 0.0001), 2.8);
+    let sun_s = max(1.0 - sun_d * 0.85, 0.0);
+    let sun_wash = sun_s * sun_s * sun_s;
     color += vec3<f32>(0.045, 0.032, 0.014) * sun_wash * grade;
 
     // Cinematic radial vignette tinted subtly cool slate at the outer corners.

@@ -2,6 +2,7 @@
 //! banners and lanterns, built stone walls, ground traps, and ruined islands floating in the drop
 //! around it all. Every upright collision face sits exactly where the sim collides.
 
+mod floor_bake;
 mod furniture;
 mod landmarks;
 
@@ -77,6 +78,7 @@ struct Fill;
 
 pub fn plugin(app: &mut App) {
     app.insert_resource(DirectionalLightShadowMap { size: 2048 })
+        .add_plugins(floor_bake::plugin)
         .init_resource::<furniture::Models>()
         .add_systems(Startup, spawn_sun)
         .add_systems(
@@ -107,9 +109,9 @@ fn spawn_sun(mut commands: Commands) {
             ..default()
         },
         CascadeShadowConfigBuilder {
-            num_cascades: 2,
-            first_cascade_far_bound: 45.0,
-            maximum_distance: 90.0,
+            num_cascades: 1,
+            first_cascade_far_bound: 65.0,
+            maximum_distance: 65.0,
             ..default()
         }
         .build(),
@@ -131,12 +133,18 @@ fn aim_sun(
     sun: Single<(&mut Transform, &mut DirectionalLight), With<Sun>>,
     mut fill: Single<&mut DirectionalLight, (With<Fill>, Without<Sun>)>,
 ) {
-    fill.color = Color::from(
+    let fill_color = Color::from(
         day_cycle
             .ambient_color
             .mix(&day_cycle.sun_color, 0.35 * day_cycle.daylight),
     );
-    fill.illuminance = day_cycle.sun_illuminance * 0.3 + 500.0;
+    let fill_illum = day_cycle.sun_illuminance * 0.3 + 500.0;
+    if fill.color != fill_color {
+        fill.color = fill_color;
+    }
+    if (fill.illuminance - fill_illum).abs() > 0.5 {
+        fill.illuminance = fill_illum;
+    }
 
     let (mut transform, mut light) = sun.into_inner();
     let base_az = content
@@ -147,9 +155,17 @@ fn aim_sun(
         .map_or(135.0, |r| r.environment.sun_azimuth_deg);
     let az = base_az + day_cycle.azimuth_offset_deg;
     let elev = day_cycle.elevation_deg.clamp(20.0, 56.0);
-    transform.rotation = Quat::from_euler(EulerRot::YXZ, az.to_radians(), -elev.to_radians(), 0.0);
-    light.color = Color::from(day_cycle.sun_color);
-    light.illuminance = day_cycle.sun_illuminance;
+    let rot = Quat::from_euler(EulerRot::YXZ, az.to_radians(), -elev.to_radians(), 0.0);
+    if !transform.rotation.abs_diff_eq(rot, 1e-5) {
+        transform.rotation = rot;
+    }
+    let sun_color = Color::from(day_cycle.sun_color);
+    if light.color != sun_color {
+        light.color = sun_color;
+    }
+    if (light.illuminance - day_cycle.sun_illuminance).abs() > 0.5 {
+        light.illuminance = day_cycle.sun_illuminance;
+    }
 }
 
 fn floor_mesh(arena: &Arena) -> Mesh {
@@ -275,13 +291,22 @@ impl Builder<'_, '_, '_> {
         );
     }
 
-    /// One floating island with whatever survives on top of it.
-    fn island(&mut self, at: Vec3, radius: f32, seed: u32, style: &Style) {
+    /// One floating island with whatever survives on top of it, welded into a drift group.
+    fn island(
+        &mut self,
+        at: Vec3,
+        radius: f32,
+        seed: u32,
+        style: &Style,
+        group: &mut Welds<Surface>,
+    ) {
         let (rock_mesh, crown) = island(radius, radius * 1.9 + 1.2, seed);
-        let mut parts: Vec<(Mesh, Handle<Surface>, Transform)> = vec![
-            (rock_mesh, style.wall.clone(), Transform::default()),
-            (crown, style.grass.clone(), Transform::default()),
-        ];
+        let base = Transform::from_translation(at);
+        let mut add = |mesh: Mesh, material: &Handle<Surface>, local: Transform| {
+            weld(group, mesh, material, base * local);
+        };
+        add(rock_mesh, &style.wall, Transform::default());
+        add(crown, &style.grass, Transform::default());
         let spot = |roll: u32, reach: f32| {
             let p = Vec2::from_angle(scatter(roll) * TAU) * radius * reach * scatter(roll + 1);
             Vec3::new(p.x, 0.0, p.y)
@@ -289,23 +314,23 @@ impl Builder<'_, '_, '_> {
         for i in 0..4 {
             let roll = seed + 200 + i * 5;
             let size = radius * (0.1 + scatter(roll + 2) * 0.16);
-            parts.push((
+            add(
                 rock(size, roll),
-                style.pale.clone(),
+                &style.pale,
                 Transform::from_translation(spot(roll, 0.7) + Vec3::Y * size * 0.3),
-            ));
+            );
         }
         // Round shrubs, clustered towards one side.
         for i in 0..5 {
             let roll = seed + 400 + i * 5;
             let size = (radius * (0.14 + scatter(roll + 2) * 0.16)).min(0.8);
-            let mut at = spot(roll, 0.55) + spot(seed + 450, 0.35);
-            at.y = size * 0.55;
-            parts.push((
+            let mut p = spot(roll, 0.55) + spot(seed + 450, 0.35);
+            p.y = size * 0.55;
+            add(
                 rock(size, roll),
-                style.grass.clone(),
-                Transform::from_translation(at).with_scale(Vec3::new(1.0, 0.8, 1.0)),
-            ));
+                &style.grass,
+                Transform::from_translation(p).with_scale(Vec3::new(1.0, 0.8, 1.0)),
+            );
         }
         let fate = scatter(seed + 9);
         if fate < 0.34 {
@@ -315,18 +340,18 @@ impl Builder<'_, '_, '_> {
                 let size = 0.22 + scatter(roll + 2) * 0.24;
                 let lean = Quat::from_rotation_z((scatter(roll + 3) - 0.5) * 0.7)
                     * Quat::from_rotation_x((scatter(roll + 4) - 0.5) * 0.7);
-                parts.push((
+                add(
                     faceted(
                         Sphere::new(size)
                             .mesh()
                             .ico(0)
                             .expect("no subdivision is always valid"),
                     ),
-                    style.fissure.clone(),
+                    &style.fissure,
                     Transform::from_translation(spot(roll, 0.35) + Vec3::Y * size * 1.4)
                         .with_rotation(lean)
                         .with_scale(Vec3::new(0.45, 2.2, 0.45)),
-                ));
+                );
             }
         } else if fate < 0.62 && radius > 1.8 {
             // A broken arch.
@@ -334,74 +359,48 @@ impl Builder<'_, '_, '_> {
             let half = turn * Vec3::X * radius * 0.45;
             let tall = 1.2 + scatter(seed + 15) * 1.8;
             for (side, height) in [(-1.0, tall), (1.0, tall * (0.5 + scatter(seed + 17) * 0.5))] {
-                parts.push((
+                add(
                     Cuboid::new(0.55, height, 0.55).into(),
-                    style.wall.clone(),
+                    &style.wall,
                     Transform::from_translation(half * side + Vec3::Y * height * 0.5)
                         .with_rotation(turn),
-                ));
-                parts.push((
+                );
+                add(
                     Cuboid::new(0.72, 0.18, 0.72).into(),
-                    style.wall_top.clone(),
+                    &style.wall_top,
                     Transform::from_translation(half * side + Vec3::Y * height).with_rotation(turn),
-                ));
+                );
             }
-            parts.push((
+            add(
                 Cuboid::new(radius * 0.7, 0.28, 0.5).into(),
-                style.wall_top.clone(),
+                &style.wall_top,
                 Transform::from_translation(-half * 0.35 + Vec3::Y * (tall + 0.2))
                     .with_rotation(turn * Quat::from_rotation_z(-0.07)),
-            ));
-        }
-        let root = self
-            .commands
-            .spawn((
-                ArenaPart,
-                Drift {
-                    height: at.y,
-                    phase: scatter(seed + 21) * TAU,
-                },
-                Transform::from_translation(at),
-                Visibility::default(),
-            ))
-            .id();
-        // An island drifts as one piece.
-        let mut welded = Welds::new();
-        for (mesh, material, transform) in parts {
-            weld(&mut welded, mesh, &material, transform);
-        }
-        for (material, mesh) in welded {
-            let child = self
-                .commands
-                .spawn((
-                    Mesh3d(self.meshes.add(mesh)),
-                    MeshMaterial3d(material),
-                    NotShadowCaster,
-                ))
-                .id();
-            self.commands.entity(root).add_child(child);
+            );
         }
     }
 
-    /// A loose chunk of rock drifting on its own.
-    fn boulder(&mut self, at: Vec3, radius: f32, seed: u32, style: &Style) {
+    /// A loose chunk of rock drifting with a group.
+    fn boulder(
+        &mut self,
+        at: Vec3,
+        radius: f32,
+        seed: u32,
+        style: &Style,
+        group: &mut Welds<Surface>,
+    ) {
         let turn = Quat::from_euler(
             EulerRot::YXZ,
             scatter(seed + 1) * TAU,
             scatter(seed + 2) - 0.5,
             scatter(seed + 3) - 0.5,
         );
-        self.commands.spawn((
-            ArenaPart,
-            Drift {
-                height: at.y,
-                phase: scatter(seed + 4) * TAU,
-            },
-            Mesh3d(self.meshes.add(rock(radius, seed))),
-            MeshMaterial3d(style.wall.clone()),
+        weld(
+            group,
+            rock(radius, seed),
+            &style.wall,
             Transform::from_translation(at).with_rotation(turn),
-            NotShadowCaster,
-        ));
+        );
     }
 
     /// A soft cushion of moss and a few pebbles resting on a stone top.
@@ -1030,9 +1029,12 @@ fn island(radius: f32, depth: f32, seed: u32) -> (Mesh, Mesh) {
     (mesh(rock), mesh(crown))
 }
 
-/// Ruined islands hanging in the drop all round the clearing.
+/// Ruined islands hanging in the drop all round the clearing, welded into a few drift groups
+/// so dozens of distant rocks share a handful of draw calls and transform updates.
 fn islands(build: &mut Builder, arena: &Arena, style: &Style) {
     const SPACING: f32 = 6.5;
+    const GROUPS: usize = 4;
+    let mut groups: [Welds<Surface>; GROUPS] = std::array::from_fn(|_| Welds::new());
     let points = &arena.boundary;
     let mut seed = 4000;
     for i in 0..points.len() {
@@ -1057,12 +1059,38 @@ fn islands(build: &mut Builder, arena: &Arena, style: &Style) {
                 }
                 let y = -0.6 - depth - scatter(seed + 5) * 2.6;
                 let at = Vec3::new(p.x, y, p.y);
+                let bucket = ((scatter(seed + 21) * GROUPS as f32) as usize).min(GROUPS - 1);
                 if tier < 2 {
-                    build.island(at, radius, seed, style);
+                    build.island(at, radius, seed, style, &mut groups[bucket]);
                 } else {
-                    build.boulder(at, radius, seed, style);
+                    build.boulder(at, radius, seed, style, &mut groups[bucket]);
                 }
             }
+        }
+    }
+    for (bucket, welded) in groups.into_iter().enumerate() {
+        if welded.is_empty() {
+            continue;
+        }
+        let root = build
+            .commands
+            .spawn((
+                ArenaPart,
+                Drift {
+                    height: 0.0,
+                    phase: bucket as f32 * TAU / GROUPS as f32,
+                },
+                Transform::IDENTITY,
+                Visibility::default(),
+            ))
+            .id();
+        for (material, mesh) in welded {
+            build.commands.spawn((
+                ChildOf(root),
+                Mesh3d(build.meshes.add(mesh)),
+                MeshMaterial3d(material),
+                NotShadowCaster,
+            ));
         }
     }
 }
@@ -1317,15 +1345,26 @@ fn rebuild(
             NotShadowCaster,
         ));
         if patch.kind == PatchKind::Spike {
-            let cone = meshes.add(
-                Cone {
-                    radius: 0.18,
-                    height: 0.95,
+            let cone = Cone {
+                radius: 0.18,
+                height: 0.95,
+            }
+            .mesh()
+            .resolution(6)
+            .build();
+            let mut spikes = Welds::new();
+            for sx in [-1.0_f32, 0.0, 1.0] {
+                for sz in [-1.0_f32, 0.0, 1.0] {
+                    let ox = sx * patch.half.x * 0.56;
+                    let oz = sz * patch.half.y * 0.56;
+                    weld(
+                        &mut spikes,
+                        cone.clone(),
+                        &style.brass,
+                        Transform::from_xyz(ox, 0.45, oz),
+                    );
                 }
-                .mesh()
-                .resolution(6)
-                .build(),
-            );
+            }
             let root = commands
                 .spawn((
                     ArenaPart,
@@ -1338,16 +1377,10 @@ fn rebuild(
                     Visibility::default(),
                 ))
                 .id();
-            for sx in [-1.0_f32, 0.0, 1.0] {
-                for sz in [-1.0_f32, 0.0, 1.0] {
-                    let ox = sx * patch.half.x * 0.56;
-                    let oz = sz * patch.half.y * 0.56;
-                    commands.entity(root).with_child((
-                        Mesh3d(cone.clone()),
-                        MeshMaterial3d(style.brass.clone()),
-                        Transform::from_xyz(ox, 0.45, oz),
-                    ));
-                }
+            for (material, mesh) in spikes {
+                commands
+                    .entity(root)
+                    .with_child((Mesh3d(meshes.add(mesh)), MeshMaterial3d(material)));
             }
         }
     }
@@ -1358,6 +1391,8 @@ fn rebuild(
         surfaces: Welds::new(),
         stones: Welds::new(),
     };
+    let mut mirror_panes = Welds::new();
+    let mut unshadowed = Welds::new();
     rim(&mut build, arena, &style);
     for wall in arena.walls.iter().filter(|w| w.alive) {
         let [a, b] = wall.seg;
@@ -1398,29 +1433,27 @@ fn rebuild(
                 for i in 0..panes {
                     let at = a.lerp(b, (i as f32 + 0.5) / panes as f32);
                     let askew = if i % 2 == 0 { 0.09 } else { -0.09 };
-                    build.commands.spawn((
-                        ArenaPart,
-                        Mesh3d(build.meshes.add(Cuboid::new(wide, 0.92, 0.2))),
-                        MeshMaterial3d(mirror_ed.clone()),
+                    weld(
+                        &mut mirror_panes,
+                        Cuboid::new(wide, 0.92, 0.2).into(),
+                        &mirror_ed,
                         Transform::from_xyz(at.x, 0.68, at.y)
                             .with_rotation(Quat::from_rotation_y(yaw + askew)),
-                    ));
+                    );
                 }
-                build.commands.spawn((
-                    ArenaPart,
-                    Mesh3d(build.meshes.add(Cuboid::new(len + 0.3, 0.11, 0.44))),
-                    MeshMaterial3d(style.brass.clone()),
+                build.add(
+                    Cuboid::new(len + 0.3, 0.11, 0.44).into(),
+                    &style.brass,
                     Transform::from_xyz(mid.x, 1.18, mid.y)
                         .with_rotation(Quat::from_rotation_y(yaw)),
-                ));
-                build.commands.spawn((
-                    ArenaPart,
-                    Mesh3d(build.meshes.add(Cuboid::new(len + 0.2, 0.06, 0.12))),
-                    MeshMaterial3d(mirror_trim.clone()),
+                );
+                weld(
+                    &mut unshadowed,
+                    Cuboid::new(len + 0.2, 0.06, 0.12).into(),
+                    &mirror_trim,
                     Transform::from_xyz(mid.x, 1.26, mid.y)
                         .with_rotation(Quat::from_rotation_y(yaw)),
-                    NotShadowCaster,
-                ));
+                );
             }
             WallKind::Cracked => {
                 // Loose, uneven rubble split by ember-bright fissures: this one can be broken.
@@ -1445,51 +1478,42 @@ fn rebuild(
                     );
                 }
                 let width = if damaged { 0.15 } else { 0.085 };
-                build.commands.spawn((
-                    ArenaPart,
-                    Mesh3d(build.meshes.add(fissures(
-                        [a, b],
-                        WALL_HALF_THICKNESS,
-                        &heights,
-                        seed,
-                        width,
-                    ))),
-                    MeshMaterial3d(style.fissure.clone()),
-                    NotShadowCaster,
-                ));
+                weld(
+                    &mut unshadowed,
+                    fissures([a, b], WALL_HALF_THICKNESS, &heights, seed, width),
+                    &style.fissure,
+                    Transform::IDENTITY,
+                );
             }
             WallKind::Grate => {
                 // Bronze ironwork lattice: blocks walkers, clearly open for shells and bullets!
                 build.block_at(&fp, 0.0, 0.16, 0.02, &style.slate, &style.brass);
                 for end in [a, b] {
-                    build.commands.spawn((
-                        ArenaPart,
-                        Mesh3d(build.meshes.add(Cuboid::new(0.46, 1.38, 0.46))),
-                        MeshMaterial3d(style.wall_alt.clone()),
+                    build.add(
+                        Cuboid::new(0.46, 1.38, 0.46).into(),
+                        &style.wall_alt,
                         Transform::from_xyz(end.x, 0.69, end.y)
                             .with_rotation(Quat::from_rotation_y(yaw)),
-                    ));
+                    );
                 }
                 for rail_y in [0.58_f32, 1.18] {
-                    build.commands.spawn((
-                        ArenaPart,
-                        Mesh3d(build.meshes.add(Cuboid::new(len + 0.15, 0.08, 0.16))),
-                        MeshMaterial3d(style.brass.clone()),
+                    build.add(
+                        Cuboid::new(len + 0.15, 0.08, 0.16).into(),
+                        &style.brass,
                         Transform::from_xyz(mid.x, rail_y, mid.y)
                             .with_rotation(Quat::from_rotation_y(yaw)),
-                    ));
+                    );
                 }
                 let bars = ((len / 0.82).floor() as usize).max(2);
                 for i in 1..bars {
                     let t = i as f32 / bars as f32;
                     let p = a.lerp(b, t);
-                    build.commands.spawn((
-                        ArenaPart,
-                        Mesh3d(build.meshes.add(Cuboid::new(0.08, 1.18, 0.08))),
-                        MeshMaterial3d(style.brass.clone()),
+                    build.add(
+                        Cuboid::new(0.08, 1.18, 0.08).into(),
+                        &style.brass,
                         Transform::from_xyz(p.x, 0.68, p.y)
                             .with_rotation(Quat::from_rotation_y(yaw)),
-                    ));
+                    );
                 }
             }
         }
@@ -1528,6 +1552,21 @@ fn rebuild(
             );
         }
     }
+    for (material, mesh) in mirror_panes {
+        build.commands.spawn((
+            ArenaPart,
+            Mesh3d(build.meshes.add(mesh)),
+            MeshMaterial3d(material),
+        ));
+    }
+    for (material, mesh) in unshadowed {
+        build.commands.spawn((
+            ArenaPart,
+            Mesh3d(build.meshes.add(mesh)),
+            MeshMaterial3d(material),
+            NotShadowCaster,
+        ));
+    }
     build.finish();
 }
 
@@ -1541,21 +1580,37 @@ fn drift_islands(time: Res<Time>, mut islands: Query<(&Drift, &mut Transform)>) 
 fn update_arena_lights(
     time: Res<Time>,
     day_cycle: Res<crate::style::DayCycle>,
-    mut lights: Query<(&ArenaLight, &mut PointLight, &Transform)>,
+    mut lights: Query<(
+        &ArenaLight,
+        &mut PointLight,
+        &Transform,
+        Option<&mut Visibility>,
+    )>,
     mut glows: ResMut<Glows>,
 ) {
     let t = time.elapsed_secs();
     let flame = LinearRgba::from(Color::srgb(1.0, 0.58, 0.2));
-    for (spec, mut light, at) in &mut lights {
+    for (spec, mut light, at, vis) in &mut lights {
         let on = day_cycle.lantern_factor(spec.threshold_offset);
         if on <= 0.001 {
-            light.intensity = 0.0;
+            if light.intensity != 0.0 {
+                light.intensity = 0.0;
+            }
+            if let Some(mut v) = vis {
+                v.set_if_neq(Visibility::Hidden);
+            }
             continue;
+        }
+        if let Some(mut v) = vis {
+            v.set_if_neq(Visibility::Inherited);
         }
         // Subtle warm brazier flame breath so lit courtyards feel alive without strobing.
         let flicker =
             0.90 + 0.07 * (t * 4.3 + spec.phase).sin() + 0.03 * (t * 9.7 + spec.phase * 1.9).cos();
-        light.intensity = spec.base_intensity * on * flicker;
+        let wanted = spec.base_intensity * on * flicker;
+        if (light.intensity - wanted).abs() > 25.0 {
+            light.intensity = wanted;
+        }
         // A candle cluster gets a smaller halo than a brazier.
         let halo = (spec.base_intensity / 160_000.0).clamp(0.35, 1.0);
         glows.air(
@@ -1582,16 +1637,19 @@ fn animate_patches(
         if patch.kind != PatchKind::Spike {
             continue;
         }
-        let Some(mut mat) = patch_mats.get_mut(&view.mat) else {
-            continue;
-        };
-        mat.data.params.y = match patch.phase {
+        let wanted = match patch.phase {
             SpikePhase::Idle => 0.0,
             SpikePhase::Armed => (1.0 - patch.timer / SPIKE_ARM_SECS).clamp(0.05, 1.0),
             SpikePhase::Active => 2.0,
             SpikePhase::Cooldown => -1.0,
             SpikePhase::Disabled => -2.0,
         };
+        let dirty = patch_mats
+            .get(&view.mat)
+            .is_some_and(|m| (m.data.params.y - wanted).abs() > 1e-3);
+        if dirty && let Some(mut mat) = patch_mats.get_mut(&view.mat) {
+            mat.data.params.y = wanted;
+        }
     }
     let dt = time.delta_secs().min(0.05);
     for (cluster, mut transform) in &mut spikes {

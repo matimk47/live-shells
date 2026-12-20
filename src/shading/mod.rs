@@ -135,6 +135,14 @@ impl Material for FxMat {
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Blend
     }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }
 
 #[derive(ShaderType, Reflect, Debug, Clone, Default)]
@@ -161,6 +169,14 @@ impl Material for PatchMat {
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Blend
     }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }
 
 /// Uniforms for the mist and stars in the drop around the arena.
@@ -186,6 +202,14 @@ impl Material for CloudMat {
     fn fragment_shader() -> ShaderRef {
         "embedded://live_shells/shading/clouds.wesl".into()
     }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }
 
 #[derive(ShaderType, Reflect, Debug, Clone)]
@@ -204,6 +228,8 @@ pub struct GroundUniform {
     pub glow: Vec4,
     /// Edge, post and inlay counts, then whether the hub compass replaces the medallion.
     pub counts: Vec4,
+    /// xy: baked floor min xz, zw: inverse size xz (zw > 0 enables baked sampling).
+    pub bake_bounds: Vec4,
     /// Centre x and z, radius.
     pub ponds: [Vec4; PONDS],
     /// Centre x and z, age in seconds, strength.
@@ -229,6 +255,7 @@ impl Default for GroundUniform {
             moss: Vec4::ZERO,
             glow: Vec4::ZERO,
             counts: Vec4::ZERO,
+            bake_bounds: Vec4::ZERO,
             ponds: [Vec4::ZERO; PONDS],
             rings: [Vec4::ZERO; RINGS],
             edges: [Vec4::ZERO; EDGES],
@@ -243,6 +270,59 @@ impl Default for GroundUniform {
 pub struct Ground {
     #[uniform(100)]
     pub floor: GroundUniform,
+    #[texture(101)]
+    #[sampler(102)]
+    pub albedo: Option<Handle<Image>>,
+    #[texture(103)]
+    #[sampler(104)]
+    pub normal: Option<Handle<Image>>,
+}
+
+#[derive(ShaderType, Reflect, Debug, Clone)]
+pub struct GroundBakeUniform {
+    pub base: Vec4,
+    pub bounds: Vec4,
+    pub shade: Vec4,
+    pub marks: Vec4,
+    pub trim: Vec4,
+    pub moss: Vec4,
+    pub counts: Vec4,
+    pub ponds: [Vec4; PONDS],
+    pub edges: [Vec4; EDGES],
+    pub posts: [Vec4; POSTS],
+    pub designs: [Vec4; INLAYS],
+    pub cuts: [Vec4; INLAYS],
+}
+
+impl Default for GroundBakeUniform {
+    fn default() -> Self {
+        Self {
+            base: Vec4::ZERO,
+            bounds: Vec4::new(0.0, 0.0, 1.0, 1.0),
+            shade: Vec4::ZERO,
+            marks: Vec4::ZERO,
+            trim: Vec4::ZERO,
+            moss: Vec4::ZERO,
+            counts: Vec4::ZERO,
+            ponds: [Vec4::ZERO; PONDS],
+            edges: [Vec4::ZERO; EDGES],
+            posts: [Vec4::ZERO; POSTS],
+            designs: [Vec4::ZERO; INLAYS],
+            cuts: [Vec4::ZERO; INLAYS],
+        }
+    }
+}
+
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct GroundBakeMat {
+    #[uniform(0)]
+    pub data: GroundBakeUniform,
+}
+
+impl bevy::sprite_render::Material2d for GroundBakeMat {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://live_shells/shading/ground_bake.wesl".into()
+    }
 }
 
 impl MaterialExtension for Ground {
@@ -298,6 +378,14 @@ impl Material for LaserMat {
     fn alpha_mode(&self) -> AlphaMode {
         AlphaMode::Add
     }
+
+    fn enable_prepass() -> bool {
+        false
+    }
+
+    fn enable_shadows() -> bool {
+        false
+    }
 }
 
 pub fn make_laser_mat(
@@ -315,29 +403,6 @@ pub fn make_laser_mat(
             accent: Vec4::new(accent.red, accent.green, accent.blue, 0.0),
             params: Vec4::new(mode, length, pulse, seed),
         },
-    }
-}
-
-/// Keeps every live `EditionMat`, `FxMat`, `PatchMat`, and `LaserMat` smoothly animated.
-fn tick_shaders(
-    time: Res<Time>,
-    mut editions: ResMut<Assets<EditionMat>>,
-    mut fx_mats: ResMut<Assets<FxMat>>,
-    mut patch_mats: ResMut<Assets<PatchMat>>,
-    mut laser_mats: ResMut<Assets<LaserMat>>,
-) {
-    let t = time.elapsed_secs();
-    for (_, mat) in editions.iter_mut() {
-        mat.extension.data.params.z = t;
-    }
-    for (_, mat) in fx_mats.iter_mut() {
-        mat.data.accent.w = t;
-    }
-    for (_, mat) in patch_mats.iter_mut() {
-        mat.data.accent.w = t;
-    }
-    for (_, mat) in laser_mats.iter_mut() {
-        mat.data.accent.w = t;
     }
 }
 
@@ -416,6 +481,7 @@ impl Material for OnTopMat {
 pub fn plugin(app: &mut App) {
     embedded_asset!(app, "on_top.wesl");
     embedded_asset!(app, "ground.wesl");
+    embedded_asset!(app, "ground_bake.wesl");
     embedded_asset!(app, "stone.wesl");
     embedded_asset!(app, "post.wesl");
     embedded_asset!(app, "clouds.wesl");
@@ -433,6 +499,5 @@ pub fn plugin(app: &mut App) {
         MaterialPlugin::<PatchMat>::default(),
         MaterialPlugin::<LaserMat>::default(),
         FullscreenMaterialPlugin::<Film>::default(),
-    ))
-    .add_systems(Update, tick_shaders);
+    ));
 }

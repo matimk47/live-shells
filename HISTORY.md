@@ -2,6 +2,14 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## 2026-12-20 — Performance pass (1.56×–2.14× faster)
+
+- Baked static floor albedo/AO (`1536²`) and normals (`1024²`) once per room via `src/arena/floor_bake.rs` and `ground_bake.wesl`, waiting on `PipelineCache` readiness so `upscaling` never skips the bake.
+- Switched custom shaders to `view_bindings::globals.time` (removed `tick_shaders`), enabled `NoIndirectDrawing`, `ClusterConfig::FixedZ { total: 256, z_slices: 1 }`, 1 shadow cascade (`65 m`), `Bloom.max_mip_dimension = 256`, and dropped `ChromaticAberration`.
+- Welded floating islands into 4 phase groups and static furniture into 1 mesh per material; replaced title/death 5-stop `BackgroundGradient` overlays with stretched `1×64` `ImageNode` textures.
+- Guarded material, light, fog, and UI mutations; added zero-alloc `Brush::swap_into`, lighter dynamic VFX meshes, cheaper `clouds`/`slab`/`post` shaders, and squared-distance/fast-path sim hot loops.
+- Measured 1.56×–2.14× faster across all 14 release scenarios (`demo-day-1440`: 377→678 fps, `hub-night-1440`: 311→664 fps, `title-1440`: 330→664 fps, `smoke-test`: 4.14→2.65 s).
+
 ## 2026-12-20 — Plan 1 controller aiming
 
 - Projected right-stick aim through the camera Jacobian on `AIM_HEIGHT`; movement and mouse unchanged.

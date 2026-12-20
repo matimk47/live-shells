@@ -279,19 +279,31 @@ fn draw(
     mut brushes: Local<[Brush; 3]>,
     mut turn: Local<usize>,
     mut drawn: Local<[f32; SLICES]>,
+    mut movers: Local<Vec<(Vec2, f32)>>,
+    mut was_empty: Local<[[bool; 3]; SLICES]>,
+    mut next_slice_at: Local<f32>,
 ) {
     let key = (session.layout, session.game.arena.version);
     let fresh = garden.built != Some(key);
+    let now = time.elapsed_secs();
     if fresh {
         garden.built = Some(key);
         grow(&mut garden, &session);
+        *was_empty = [[false; 3]; SLICES];
+        *next_slice_at = 0.0;
+    } else if now < *next_slice_at {
+        return;
     }
-    let now = time.elapsed_secs();
+    // Cap garden rebuilds at 60 slices/sec (15 Hz per slice for slow wind sway) so high-refresh
+    // frames skip uploading huge static-ish foliage meshes.
+    *next_slice_at = now + 1.0 / 60.0;
+
     let game = &session.game;
     let focus = game.player.pos;
 
     // What parts the grass.
-    let mut movers = vec![(focus, 1.2)];
+    movers.clear();
+    movers.push((focus, 1.2));
     movers.extend(
         game.shells
             .iter()
@@ -327,7 +339,7 @@ fn draw(
             brush.clear();
         }
         let [leaves, bright, halos] = &mut *brushes;
-        let ease = 1.0 - (-7.0 * (now - drawn[slice])).exp();
+        let ease = 1.0 - (-7.0 * (now - drawn[slice]).max(0.0)).exp();
         drawn[slice] = now;
         for plant in garden.plants.iter_mut().skip(slice).step_by(SLICES) {
             let off = (plant.pos - focus).abs();
@@ -336,10 +348,11 @@ fn draw(
             }
             let mut push = Vec2::ZERO;
             if !matches!(plant.kind, Kind::Lily | Kind::Leaf) {
-                for &(pos, reach) in &movers {
+                for &(pos, reach) in movers.iter() {
                     let delta = plant.pos - pos;
-                    let distance = delta.length();
-                    if distance < reach {
+                    let dist2 = delta.length_squared();
+                    if dist2 < reach * reach {
+                        let distance = dist2.sqrt();
                         push += delta.normalize_or(Vec2::X) * (1.0 - distance / reach) * 0.6;
                     }
                 }
@@ -374,15 +387,18 @@ fn draw(
                     spot,
                     FACING,
                     0.16,
-                    10,
+                    8,
                     times(glow, 0.22 * blink * strength).with_alpha(1.0),
                 );
             }
         }
 
-        for (brush, handle) in brushes.iter().zip(&target.0[slice]) {
+        for (layer, (brush, handle)) in brushes.iter_mut().zip(&target.0[slice]).enumerate() {
+            if brush.is_empty() && was_empty[slice][layer] {
+                continue;
+            }
             if let Some(mut mesh) = meshes.get_mut(handle) {
-                brush.write(&mut mesh);
+                was_empty[slice][layer] = brush.swap_into(&mut mesh);
             }
         }
     }

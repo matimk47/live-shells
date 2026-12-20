@@ -14,15 +14,18 @@ use crate::tuning::shell::{MAX_CLIP, START_CLIP};
 pub fn input(game: &Game, step: u64) -> Input {
     let secs = step as f32 / STEP_HZ as f32;
     let phase = step % 360;
-    let alive: Vec<Vec2> = game
-        .world
-        .bodies()
-        .filter(|b| !b.floor)
-        .map(|b| b.pos)
-        .collect();
-    let aim = match alive.len() {
-        0 => Vec2::from_angle(secs * 1.7),
-        n => alive[(step / 45) as usize % n] - game.player.pos,
+    let count = game.world.bodies().filter(|b| !b.floor).count();
+    let aim = if count == 0 {
+        Vec2::from_angle(secs * 1.7)
+    } else {
+        let pick = (step / 45) as usize % count;
+        let pos = game
+            .world
+            .bodies()
+            .filter(|b| !b.floor)
+            .nth(pick)
+            .map_or(game.player.pos, |b| b.pos);
+        pos - game.player.pos
     };
     Input {
         move_dir: Vec2::from_angle(secs * 0.8) * 0.9,

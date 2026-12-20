@@ -44,7 +44,7 @@ fn fragment(
 
     let mode = i32(round(edition.params.x));
     let strength = edition.params.y;
-    let t = edition.params.z;
+    let t = view_bindings::globals.time;
     // How squarely the facet meets a fixed key from the upper left.
     let key_dir = normalize(vec3<f32>(-0.45, 0.8, 0.4));
     let key = dot(n, key_dir) * 0.5 + 0.5;

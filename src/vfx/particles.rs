@@ -445,6 +445,9 @@ fn seed_motes(store: &mut ParticleStore, session: &Session, density: f32) {
 struct ParticleBrushes {
     paint: Brush,
     glow: Brush,
+    paint_empty: bool,
+    glow_empty: bool,
+    pending_dt: f32,
 }
 
 fn update_and_draw(
@@ -458,7 +461,7 @@ fn update_and_draw(
     mut meshes: ResMut<Assets<Mesh>>,
     mut brushes: Local<ParticleBrushes>,
 ) {
-    let dt = time.delta_secs();
+    let raw_dt = time.delta_secs();
     let elapsed = time.elapsed_secs();
     let density = content
         .0
@@ -466,11 +469,23 @@ fn update_and_draw(
         .regions
         .get(session.region)
         .map_or(0.5, |r| r.environment.motes);
-    if store.last_layout != Some(session.layout) {
+    let fresh = store.last_layout != Some(session.layout);
+    if fresh {
         store.last_layout = Some(session.layout);
         store.items.clear();
         seed_motes(&mut store, &session, density);
+        brushes.paint_empty = false;
+        brushes.glow_empty = false;
+        brushes.pending_dt = 0.0;
     }
+    // Cap particle mesh rebuilds at 120 Hz (matching the sim tick) so high-fps frames don't
+    // re-upload vertex buffers multiple times per sim step.
+    brushes.pending_dt += raw_dt;
+    if !fresh && brushes.pending_dt < 1.0 / 120.0 {
+        return;
+    }
+    let dt = brushes.pending_dt;
+    brushes.pending_dt = 0.0;
 
     let right = camera.right().as_vec3();
     let up = camera.up().as_vec3();
@@ -479,6 +494,9 @@ fn update_and_draw(
     let ParticleBrushes {
         paint: paint_brush,
         glow: glow_brush,
+        paint_empty,
+        glow_empty,
+        ..
     } = &mut *brushes;
     paint_brush.clear();
     glow_brush.clear();
@@ -605,10 +623,14 @@ fn update_and_draw(
         glow_brush.disc(mote.pos, axes, mote.size, 5, mote_col.with_alpha(twinkle));
     }
 
-    if let Some(mut mesh) = meshes.get_mut(&targets.paint) {
-        paint_brush.write(&mut mesh);
+    if !(paint_brush.is_empty() && *paint_empty)
+        && let Some(mut mesh) = meshes.get_mut(&targets.paint)
+    {
+        *paint_empty = paint_brush.swap_into(&mut mesh);
     }
-    if let Some(mut mesh) = meshes.get_mut(&targets.glow) {
-        glow_brush.write(&mut mesh);
+    if !(glow_brush.is_empty() && *glow_empty)
+        && let Some(mut mesh) = meshes.get_mut(&targets.glow)
+    {
+        *glow_empty = glow_brush.swap_into(&mut mesh);
     }
 }
