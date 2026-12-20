@@ -10,6 +10,7 @@ What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md
 - Reproduced and fixed under Wine with Microsoft's `d3dcompiler_47`, which gives CI's error.
 - CI is too slow for the owner, so 0.3.0 was rebuilt here (`packaging/build-local.sh`). The
   macOS zip is still CI's, from before this fix, which Metal does not need.
+- The Release workflow no longer runs on a tag push, only by hand.
 
 ## 2026-12-20 — Leaderboards, wording and desktop fixes
 

@@ -1,10 +1,10 @@
 name: Release
 
-# Pushing a v* tag builds the game for Linux, Windows and macOS and leaves a draft release to
-# check and publish. A manual run builds without releasing.
+# Builds the game for Linux, Windows and macOS. It runs only when started by hand, from the
+# Actions page or with `gh workflow run release.yml --ref <branch or tag>`. Releases are built with
+# packaging/build-local.sh, so this is mostly for macOS. Started on a branch it only builds;
+# started on a v* tag it also leaves a new draft release.
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:

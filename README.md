@@ -58,4 +58,4 @@ cargo run -- --smoke-test  # simulates play without opening a window
 
 ## Release
 
-Set the version in `Cargo.toml`. `packaging/build-local.sh` builds and packs the Linux and Windows releases on a Linux machine (it needs Docker, cargo-xwin, Wine and 7z); upload them with `gh release upload`. macOS needs Apple's SDK, so it is built by GitHub Actions: pushing a tag such as `v0.2.0` builds all three platforms there and leaves a draft release to check and publish. Put `[skip ci]` in the tagged commit's message to skip that.
+Set the version in `Cargo.toml`. `packaging/build-local.sh` builds and packs the Linux and Windows releases on a Linux machine (it needs Docker, cargo-xwin, Wine and 7z); upload them with `gh release upload`. macOS needs Apple's SDK, so it is built by GitHub Actions, which only runs when started by hand: `gh workflow run release.yml --ref main` builds all three platforms without releasing, and you take the macOS file from that run. Started on a `v*` tag instead, it also leaves a new draft release.
