@@ -51,16 +51,6 @@ pub(crate) fn closing(shut: f32, open: f32, closed: f32) -> f32 {
     open + (closed - open) * shut.clamp(0.0, 1.0)
 }
 
-/// The edge of something that hurts on touch.
-fn teeth(body: &Body, out: &mut Vec<Mark>) {
-    if body.contact && body.stun <= 0.0 {
-        out.push(Mark::Teeth {
-            center: body.pos,
-            radius: body.radius + 0.1,
-        });
-    }
-}
-
 /// Returns normalized clearance `0..=1` along `dir` from `pos`, checking arena walls,
 /// pillars, solid non-floor obstacles, and open chasm drops.
 fn clearance_along(body: &Body, senses: &Senses, dir: Vec2, reach: f32) -> f32 {
@@ -382,10 +372,6 @@ impl Behavior for ShieldCrab {
     }
 
     /// Light blows on the front glance off. Heavy things, blasts and crushing get through.
-    fn marks(&self, body: &Body, out: &mut Vec<Mark>) {
-        teeth(body, out);
-    }
-
     fn resist(&self, body: &Body, damage: &Damage) -> f32 {
         let aimed = matches!(damage.cause, Cause::Shell | Cause::Shard | Cause::Beam);
         let guarded = body.facing.angle_to(damage.side).abs() <= self.half_arc;
@@ -582,10 +568,6 @@ impl Behavior for PebbleBot {
         let wish = navigate(body, senses, raw_dir, self.speed);
         steer(body, wish, 7.2, senses.dt);
         body.facing = chase;
-    }
-
-    fn marks(&self, body: &Body, out: &mut Vec<Mark>) {
-        teeth(body, out);
     }
 }
 

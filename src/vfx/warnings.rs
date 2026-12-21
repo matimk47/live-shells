@@ -228,19 +228,6 @@ pub fn strokes(mark: Mark, out: &mut Vec<Stroke>) {
                 along += 1.1;
             }
         }
-        Mark::Teeth { center, radius } => {
-            pen.height = FLOOR + 0.01;
-            pen.width = 0.07;
-            pen.alpha = 0.8;
-            let teeth = (radius * 9.0).round().max(7.0) as usize;
-            let at = |i: f32, r: f32| center + Vec2::from_angle(i / teeth as f32 * TAU) * r;
-            for i in 0..teeth {
-                let i = i as f32;
-                let tip = at(i + 0.5, radius + 0.26);
-                pen.line(at(i, radius), tip);
-                pen.line(tip, at(i + 1.0, radius));
-            }
-        }
     }
 }
 

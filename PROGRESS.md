@@ -168,6 +168,7 @@ Chosen during Phase 2, open to change:
 - Walkers steer round chasms; anything knocked hard enough still goes over.
 - Both aim guides use the same dash length and spacing. When the next bank cannot be
   predicted, the short guide fades with distance.
+- Enemies and Wardens share a matte ring in the warning colour. A thicker rim marks active contact damage.
 - Every shot warning is traced with `sim/trace.rs`, the rule shots fly by. Hostile shots are
   ivory with a vermilion band; turned ones show two open arcs.
 - Exits without a shell reward still animate their threshold, chevrons and veil on room clear.

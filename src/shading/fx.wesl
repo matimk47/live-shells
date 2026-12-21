@@ -1,6 +1,5 @@
 // Domain-warped animated VFX shader replacing flat circle decals and plain portal panes.
 // Modes (fx.params.x):
-//   0 = Enemy threat rune  (rotating double-chevron reticle + pulsing cardinal spikes)
 //   1 = Blast rune         (heat-warped molten amber star + expanding shockwaves)
 //   2 = Portal veil        (Hades-style swirling astral vortex curtain)
 //   3 = Thermal spiral     (twisted turquoise plasma/steam vortex)
@@ -16,7 +15,7 @@ struct FxUniform {
     color: vec4<f32>,
     // rgb: secondary accent colour, a: elapsed seconds
     accent: vec4<f32>,
-    // x: mode (0..4), y: progress (0..1 for transient bursts), z: phase offset, w: warp strength
+    // x: mode (1..=4), y: progress (0..1 for transient bursts), z: phase offset, w: warp strength
     params: vec4<f32>,
 }
 
@@ -87,31 +86,7 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     var rgb = vec3<f32>(0.0);
     var alpha = 0.0;
 
-    if mode == 0 {
-        // ENEMY THREAT SIGIL: sharp rotating geometric reticle + glowing spokes (not a plain circle!)
-        let pulse = 0.85 + 0.15 * sin(t * 4.2);
-        let wobble = 0.03 * sin(a * 8.0 + t * 3.0) * warp_amt;
-        let rw = r + wobble;
-
-        // Broken 4-arc outer runic ring.
-        let arc_mask = smoothstep(0.05, 0.25, abs(sin((a + t * 1.15) * 2.0)));
-        let outer = (1.0 - smoothstep(0.025, 0.075, abs(rw - 0.86))) * arc_mask;
-
-        // Crisp counter-rotating 8-point inner diamond ring.
-        let inner_r = 0.66 + 0.06 * cos((a - t * 1.8) * 4.0);
-        let inner = 1.0 - smoothstep(0.015, 0.055, abs(r - inner_r));
-
-        // 4 razor cardinal fang spikes pointing inward.
-        let spoke_ang = abs(sin((a + t * 0.55) * 2.0));
-        let spikes = smoothstep(0.92, 0.99, spoke_ang) * smoothstep(0.56, 0.72, r) * (1.0 - smoothstep(0.92, 1.0, r));
-
-        // Soft warning floor sheen inside.
-        let fill = (1.0 - smoothstep(0.0, 0.92, r)) * 0.16;
-
-        let energy = outer * 1.15 + inner * 0.85 + spikes * 1.35 + fill;
-        rgb = mix(fx.color.rgb, fx.accent.rgb, inner * 0.45 + spikes * 0.65) * energy * pulse;
-        alpha = clamp(energy * fx.color.a * pulse, 0.0, 0.95);
-    } else if mode == 1 {
+    if mode == 1 {
         // EXPLOSIVE CRYSTAL BLAST RUNE: heat-warped molten amber star + outward shockwave waves.
         let heat = vec2<f32>(sin(p.y * 6.0 - t * 2.4), cos(p.x * 6.0 + t * 2.1)) * 0.045 * warp_amt;
         let pw = p + heat;

@@ -2,6 +2,11 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Enemy highlights (2026-12-21)
+
+- Replaced rotating runes, red pools and the extra Warden aura with one shared faceted ring.
+- The ring thickens while contact damage is active and narrows during stun. Warden health tiles stay separate.
+
 ## Challenge exit crash (2026-12-21)
 
 - Fixed the room-clear animation indexing a missing reward orb on exits without rewards.

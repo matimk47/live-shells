@@ -64,6 +64,7 @@ pub struct Style {
     /// Sanctuary brazier crystal core: dims to warm glass by day, blazes orange-gold at dusk/night.
     pub lantern_ember: Handle<Surface>,
     pub target: Handle<Surface>,
+    pub threat_ring: Handle<Surface>,
     pub flash: Handle<Surface>,
     /// Reflective mirror glass.
     pub mirror: Handle<Surface>,
@@ -492,6 +493,7 @@ fn create(
         gold: new(),
         lantern_ember: new(),
         target: new(),
+        threat_ring: new(),
         flash: new(),
         mirror: new(),
         ink: new(),
@@ -795,6 +797,14 @@ fn recolor(
         0.92,
         0.0,
     );
+    if let Some(mut slot) = surfaces.get_mut(&style.threat_ring) {
+        *slot = StandardMaterial {
+            base_color: telegraph_color.with_alpha(0.78),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            ..default()
+        };
+    }
     if let Some(mut slot) = surfaces.get_mut(&style.fire) {
         *slot = StandardMaterial {
             base_color: (hex("#FF8A35") * 2.4).with_alpha(1.0).into(),

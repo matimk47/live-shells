@@ -811,7 +811,7 @@ impl World {
                 continue;
             }
             let normal = offset.normalize_or(Vec2::Y);
-            if body.contact && body.stun <= 0.0 {
+            if body.hurts_on_contact() {
                 hurt_from = Some(body.pos);
             }
             if distance < reach {

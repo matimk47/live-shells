@@ -92,7 +92,6 @@ impl MaterialExtension for Stone {
 /// Animated domain-warped VFX shader modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FxMode {
-    EnemyRune,
     BlastRune,
     PortalVeil,
     ThermalSpiral,
@@ -102,7 +101,6 @@ pub enum FxMode {
 impl FxMode {
     pub fn index(self) -> f32 {
         match self {
-            Self::EnemyRune => 0.0,
             Self::BlastRune => 1.0,
             Self::PortalVeil => 2.0,
             Self::ThermalSpiral => 3.0,
@@ -117,7 +115,7 @@ pub struct FxUniform {
     pub color: Vec4,
     /// rgb: secondary accent color, a: elapsed seconds.
     pub accent: Vec4,
-    /// x: mode (0..4), y: progress (0..1), z: phase offset, w: warp strength.
+    /// x: mode (1..=4), y: progress (0..1), z: phase offset, w: warp strength.
     pub params: Vec4,
 }
 

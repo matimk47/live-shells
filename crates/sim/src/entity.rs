@@ -161,6 +161,11 @@ impl Body {
         self.alive() && !self.floor
     }
 
+    /// Whether touching this body can hurt the skater right now.
+    pub fn hurts_on_contact(&self) -> bool {
+        self.contact && self.stun <= 0.0 && !self.airborne && self.solid()
+    }
+
     /// The two ends of a panel.
     pub fn ends(&self) -> Option<[Vec2; 2]> {
         (self.half_length > 0.0).then(|| {
@@ -329,11 +334,6 @@ pub enum Mark {
     Return {
         a: Vec2,
         b: Vec2,
-    },
-    /// The toothed edge of a body that hurts on touch.
-    Teeth {
-        center: Vec2,
-        radius: f32,
     },
     /// Part of a circle from angle `from` through `sweep`: an opening to aim for when
     /// `bright`, or with an arrow head, which way something is about to turn.

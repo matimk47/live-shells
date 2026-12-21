@@ -57,6 +57,7 @@ struct BodyView {
     /// A part posed on its own: a heron's head or a beetle's pot.
     limb: Option<Entity>,
     foe_radius: Option<f32>,
+    ring: Option<Entity>,
     /// Where it was drawn last, for rolling and hopping.
     last: Vec2,
 }
@@ -118,9 +119,30 @@ struct LaserAssets {
     ring_mirrored: Handle<StandardMaterial>,
 }
 
-#[derive(Component)]
-struct ThreatRing {
-    phase: f32,
+#[derive(Resource)]
+struct ThreatRings {
+    thin: Mesh3d,
+    contact: Mesh3d,
+}
+
+impl ThreatRings {
+    fn new(meshes: &mut Assets<Mesh>) -> Self {
+        let mut ring = |inner, outer| {
+            Mesh3d(meshes.add(Annulus::new(inner, outer).mesh().resolution(16).build()))
+        };
+        Self {
+            thin: ring(1.09, 1.22),
+            contact: ring(1.04, 1.32),
+        }
+    }
+
+    fn for_body(&self, body: &Body) -> &Mesh3d {
+        if body.hurts_on_contact() {
+            &self.contact
+        } else {
+            &self.thin
+        }
+    }
 }
 
 #[derive(Resource)]
@@ -134,7 +156,7 @@ pub fn plugin(app: &mut App) {
     app.add_systems(Startup, flyer_meshes)
         .add_systems(
             Update,
-            (death::advance, sync, animate, pulse_affordances).chain(),
+            (death::advance, sync, animate, update_vents).chain(),
         )
         .add_systems(Update, (flyers, lasers, marks));
 }
@@ -152,6 +174,8 @@ fn sync(
     views: Query<(Entity, &BodyView, &Transform)>,
     mut deaths: death::Deaths,
     mut layout: Local<Option<u32>>,
+    rings: Res<ThreatRings>,
+    ring_meshes: Query<&Mesh3d>,
 ) {
     let world = &session.game.world;
     let rebuild = *layout != Some(session.layout);
@@ -165,11 +189,18 @@ fn sync(
         {
             deaths.spawn(&mut commands, &session, view, root, pos, radius);
         }
-        let same = !rebuild
-            && world
-                .get(view.uid)
-                .is_some_and(|e| e.body.kind == view.kind);
-        if same {
+        if !rebuild
+            && let Some(e) = world.get(view.uid)
+            && e.body.kind == view.kind
+        {
+            if let Some(ring) = view.ring
+                && let Ok(mesh) = ring_meshes.get(ring)
+                && mesh != rings.for_body(&e.body)
+            {
+                commands
+                    .entity(ring)
+                    .insert(rings.for_body(&e.body).clone());
+            }
             shown.insert(view.uid);
         } else {
             commands.entity(entity).despawn();
@@ -252,6 +283,18 @@ fn sync(
             Vec::new()
         };
         let base = twin.then(|| fallen_base(&mut commands, &mut meshes, &style, body.radius));
+        let ring = body.foe.then(|| {
+            commands
+                .spawn((
+                    rings.for_body(body).clone(),
+                    MeshMaterial3d(style.threat_ring.clone()),
+                    Transform::from_xyz(0.0, 0.042, 0.0)
+                        .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2))
+                        .with_scale(Vec3::splat(body.radius)),
+                    NotShadowCaster,
+                ))
+                .id()
+        });
         let root = commands
             .spawn((
                 BodyView {
@@ -266,6 +309,7 @@ fn sync(
                     limb,
                     pips: pips.clone(),
                     base,
+                    ring,
                     foe_radius: body.foe.then_some(body.radius),
                     last: body.pos,
                 },
@@ -275,6 +319,9 @@ fn sync(
             .add_child(model)
             .add_children(&pips)
             .id();
+        if let Some(ring) = ring {
+            commands.entity(root).add_child(ring);
+        }
         if let Some((base, _)) = base {
             commands.entity(root).add_child(base);
         }
@@ -291,57 +338,7 @@ fn sync(
             commands.entity(shadow).insert(NotShadowCaster);
         }
 
-        // Unmistakable enemy threat signature: animated rotating geometric crimson rune on EVERY foe & warden.
-        // Neutral hazards NEVER receive a crimson sigil.
-        if body.foe {
-            let size = body.radius * 3.05;
-            let sigil = fx_mats.add(make_fx_mat(
-                Color::srgb(1.0, 0.16, 0.34),
-                Color::srgb(1.0, 0.62, 0.42),
-                1.05,
-                FxMode::EnemyRune,
-                0.0,
-                body.uid as f32 * 0.9,
-                1.0,
-            ));
-            let ring = commands
-                .spawn((
-                    ThreatRing {
-                        phase: body.uid as f32 * 0.9,
-                    },
-                    Mesh3d(meshes.add(Rectangle::new(size, size))),
-                    MeshMaterial3d(sigil),
-                    Transform::from_xyz(0.0, 0.042, 0.0)
-                        .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
-                    NotShadowCaster,
-                ))
-                .id();
-            commands.entity(root).add_child(ring);
-
-            // Sanctum Wardens also get an outer Balatro Polychrome ground aura ring!
-            if matches!(body.look, Look::Bastion | Look::Pendulum | Look::Weaver) {
-                let outer_r = body.radius * 1.56;
-                let aura_mat = editions.add(make_edition_mat(
-                    Color::srgb(0.95, 0.35, 0.55),
-                    LinearRgba::new(0.8, 0.15, 0.35, 1.0),
-                    0.22,
-                    0.65,
-                    EditionKind::Polychrome,
-                    1.25,
-                    body.uid as f32 * 0.3,
-                ));
-                let aura = commands
-                    .spawn((
-                        Mesh3d(meshes.add(Annulus::new(outer_r, outer_r + 0.14))),
-                        MeshMaterial3d(aura_mat),
-                        Transform::from_xyz(0.0, 0.032, 0.0)
-                            .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2)),
-                        NotShadowCaster,
-                    ))
-                    .id();
-                commands.entity(root).add_child(aura);
-            }
-        } else {
+        if !body.foe {
             // Diegetic neutral-object affordances using domain-warped FX shaders.
             match body.look {
                 Look::Crystal => {
@@ -505,18 +502,11 @@ fn sync(
     }
 }
 
-fn pulse_affordances(
-    time: Res<Time>,
+fn update_vents(
     session: Res<Session>,
     mut fx_mats: ResMut<Assets<FxMat>>,
-    mut threats: Query<(&ThreatRing, &mut Transform)>,
     vents: Query<&VentSpiral>,
 ) {
-    let t = time.elapsed_secs();
-    for (ring, mut at) in &mut threats {
-        let s = 1.0 + 0.045 * (t * 3.8 + ring.phase).sin();
-        at.scale = Vec3::new(s, s, 1.0);
-    }
     let vent_alpha = if session.game.world.cleared {
         0.16
     } else {
@@ -609,7 +599,7 @@ fn health_arc(
     const SWEEP: f32 = 1.5 * std::f32::consts::PI;
     let count = body.max_health.ceil().max(1.0) as usize;
     let step = SWEEP / count as f32;
-    // Outside the ground rings every Warden has.
+    // Leave space between the footprint and the health tiles.
     let inner = body.radius * 1.56 + 0.3;
     let tile = meshes.add(arc(2, step * 0.34, inner, inner + 0.3, 0.14));
     (0..count)
@@ -685,7 +675,6 @@ fn animate(
     mut models: Query<&mut Transform, Without<BodyView>>,
     mut flags: Query<&mut Visibility, Without<BodyView>>,
     mut skins: Query<&mut MeshMaterial3d<Surface>>,
-    mut glows: ResMut<Glows>,
     mut struck: Local<Vec<u32>>,
     mut attacked: Local<Vec<u32>>,
 ) {
@@ -783,11 +772,6 @@ fn animate(
             }
         }
         let pos = body.prev_pos.lerp(body.pos, alpha);
-        // A red pool under everything that means harm.
-        if body.foe && body.alive() {
-            let tint = LinearRgba::from(style.telegraph_color);
-            glows.floor(pos, body.radius * 2.8, tint, 0.2);
-        }
         let travelled = pos - view.last;
         view.last = pos;
         let next_pos = Vec3::new(pos.x, 0.0, pos.y);
@@ -970,6 +954,7 @@ fn flyer_meshes(
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
 ) {
+    commands.insert_resource(ThreatRings::new(&mut meshes));
     commands.insert_resource(LaserAssets {
         beam_cyl: meshes.add(
             Cylinder::new(1.0, 1.0)
@@ -1610,5 +1595,26 @@ fn marks(session: Res<Session>, style: Res<Style>, mut gizmos: Gizmos) {
         draw_mark(&mut gizmos, mark, &style, 1.0, |p, height| {
             Vec3::new(p.x, height, p.y)
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn contact_rim_follows_stun_and_airborne_state() {
+        let mut meshes = Assets::<Mesh>::default();
+        let rings = ThreatRings::new(&mut meshes);
+        let mut body = Body::new("foe", Vec2::ZERO, 0.5);
+        assert_eq!(rings.for_body(&body), &rings.thin);
+        body.contact = true;
+        assert_eq!(rings.for_body(&body), &rings.contact);
+        body.stun = 0.1;
+        assert_eq!(rings.for_body(&body), &rings.thin);
+        body.stun = 0.0;
+        assert_eq!(rings.for_body(&body), &rings.contact);
+        body.airborne = true;
+        assert_eq!(rings.for_body(&body), &rings.thin);
     }
 }
