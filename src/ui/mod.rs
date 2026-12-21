@@ -4,6 +4,7 @@
 mod board;
 mod gallery;
 mod hub_ui;
+pub(crate) use hub_ui::{SEALS_PAGES, stage_seals_page};
 mod kit;
 mod loadout;
 mod plates;
@@ -247,6 +248,12 @@ impl MenuPage {
 /// Demo only: open the pause menu at this page as soon as play starts, for screenshots.
 #[derive(Resource)]
 pub struct StagedMenu(pub MenuPage);
+
+#[derive(Resource, Clone, Copy, Debug)]
+pub(crate) enum StagedStatsTab {
+    Bests,
+    Current,
+}
 
 #[derive(Resource, Default)]
 struct MenuState {
@@ -2411,6 +2418,7 @@ struct ToggleSettings<'w> {
     cap: Res<'w, FrameCap>,
     profiles: Res<'w, ProfileStore>,
     panel: Res<'w, Panel>,
+    stats_tab: Option<Res<'w, StagedStatsTab>>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2468,15 +2476,25 @@ fn toggle(
     menu.standalone = staged.is_some();
     menu.page = staged.as_ref().map_or_else(MenuPage::default, |s| s.0);
     menu.stats = stats::View::default();
+    if let Some(tab) = settings.stats_tab.as_deref() {
+        menu.stats.select(match tab {
+            StagedStatsTab::Bests => stats::Tab::Bests,
+            StagedStatsTab::Current => stats::Tab::Run,
+        });
+        commands.remove_resource::<StagedStatsTab>();
+    }
     if staged.is_some() {
         commands.remove_resource::<StagedMenu>();
     }
     menu.mirror_turn = 0.;
+    let rows = menu.page.rows();
     menu.focus = if menu.preview(&session) {
-        menu.page
-            .rows()
-            .iter()
+        rows.iter()
             .position(|row| matches!(row, MenuRow::Apparel(_)))
+            .unwrap_or(0)
+    } else if menu.page == MenuPage::Stats {
+        rows.iter()
+            .position(|row| matches!(row, MenuRow::StatsTab(tab) if *tab == menu.stats.tab))
             .unwrap_or(0)
     } else {
         0
@@ -3187,6 +3205,32 @@ mod tests {
                 .next()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn staged_stats_opens_the_requested_tab() {
+        for (stage, tab, focus) in [
+            (StagedStatsTab::Bests, stats::Tab::Bests, 1),
+            (StagedStatsTab::Current, stats::Tab::Run, 2),
+        ] {
+            let (mut app, _, _) = cap_input_app(None);
+            app.world_mut().resource_mut::<Session>().run.phase = RunPhase::Playing;
+            app.world_mut().resource_mut::<Paused>().0 = false;
+            let overlay = app
+                .world_mut()
+                .query_filtered::<Entity, With<Overlay>>()
+                .single(app.world())
+                .unwrap();
+            app.world_mut().despawn(overlay);
+            app.insert_resource(StagedMenu(MenuPage::Stats));
+            app.insert_resource(stage);
+            app.update();
+
+            let menu = app.world().resource::<MenuState>();
+            assert_eq!(menu.stats.tab, tab);
+            assert_eq!(menu.focus, focus);
+            assert!(!app.world().contains_resource::<StagedStatsTab>());
+        }
     }
 
     #[test]

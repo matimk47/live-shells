@@ -617,14 +617,14 @@ impl World {
             .filter_map(|e| Some((e.body.pos, e.mind.drop_radius(&e.body)?)))
             .collect();
         let peers: Vec<Peer> = shells.iter().map(Shell::peer).collect();
-        let attack_dt = if self.seals.has(ChallengeSeal::FastAttacks) {
-            dt * 1.3
+        let attack_speed = if self.seals.has(ChallengeSeal::FastAttacks) {
+            1.3
         } else {
-            dt
+            1.0
         };
         let senses = Senses {
             dt,
-            attack_dt,
+            attack_dt: dt * attack_speed,
             hazards_hurt: self.seals.has(ChallengeSeal::HazardDamage),
             tempo: self.tempo.0,
             time,
@@ -666,7 +666,7 @@ impl World {
                             .map(|&shot| FollowUp {
                                 shot,
                                 owner: body.uid,
-                                delay: 0.18,
+                                delay: 0.18 / attack_speed,
                             }),
                     );
                 }

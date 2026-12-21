@@ -93,6 +93,15 @@ struct SealsUiState {
     was_open: bool,
 }
 
+pub(crate) const SEALS_PAGES: usize = ChallengeSeal::ALL.len().div_ceil(SEALS_PER_PAGE);
+
+pub(crate) fn stage_seals_page(app: &mut App, page: usize) {
+    app.insert_resource(SealsUiState {
+        focus: (page - 1) * SEALS_PER_PAGE,
+        ..default()
+    });
+}
+
 pub fn plugin(app: &mut App) {
     app.init_resource::<SealsUiState>()
         .add_systems(Startup, (spawn_prompt, spawn_active_seals_badge))
@@ -550,7 +559,7 @@ fn sync_seals_overlay(
                     art.slab(Slab::Tile),
                 ))
                 .observe(move |_: On<PointerClick>, mut ui: ResMut<SealsUiState>| {
-                    let pages = ChallengeSeal::ALL.len().div_ceil(SEALS_PER_PAGE);
+                    let pages = SEALS_PAGES;
                     let page = ui.focus / SEALS_PER_PAGE;
                     ui.focus = (page as isize + direction).rem_euclid(pages as isize) as usize
                         * SEALS_PER_PAGE;
@@ -581,7 +590,7 @@ fn sync_seals_overlay(
 
     let selected = session.run.selected_seals;
     let page = ui.focus / SEALS_PER_PAGE;
-    let pages = ChallengeSeal::ALL.len().div_ceil(SEALS_PER_PAGE);
+    let pages = SEALS_PAGES;
     if let Ok(mut summary) = summary.single_mut() {
         let wanted = format!(
             "{}/{} · {} · SCORE {}",

@@ -1729,6 +1729,36 @@ fn challenge_speed_and_attack_timing_are_independent() {
 }
 
 #[test]
+fn fast_attacks_preserve_the_lancer_sweep() {
+    use sim::modes::{ChallengeSeal, SealSet};
+
+    let catalog = catalog();
+    let sweep = |seals| {
+        let mut game = room();
+        game.world.seals = seals;
+        let uid = place(&mut game, &catalog, "prism_lancer", 0.0, 0.0);
+        let mut first: Option<Vec2> = None;
+        let mut last = Vec2::ZERO;
+        let mut ticks = 0;
+        for _ in 0..600 {
+            step(&mut game, Input::default());
+            if game.world.lasers.iter().any(|beam| beam.hot) {
+                last = body(&game, uid).unwrap().facing;
+                first.get_or_insert(last);
+                ticks += 1;
+            } else if let Some(first) = first {
+                return (ticks, first.angle_to(last).abs());
+            }
+        }
+        panic!("lancer did not finish its sweep");
+    };
+    let (ticks, angle) = sweep(SealSet::NONE);
+    let (fast_ticks, fast_angle) = sweep(SealSet::single(ChallengeSeal::FastAttacks));
+    assert!(fast_ticks < ticks);
+    assert!(angle > 0.2 && (fast_angle - angle).abs() < 0.04);
+}
+
+#[test]
 fn challenge_catch_damage_waits_for_the_late_tap() {
     use sim::modes::{ChallengeSeal, SealSet};
 

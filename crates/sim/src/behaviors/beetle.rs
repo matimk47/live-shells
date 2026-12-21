@@ -87,7 +87,7 @@ impl KilnBeetle {
 
 impl Behavior for KilnBeetle {
     fn step(&mut self, body: &mut Body, senses: &Senses, fx: &mut Effects) {
-        self.out = (self.out - senses.dt).max(0.0);
+        self.out = (self.out - senses.attack_dt).max(0.0);
         let towards = senses.player_pos - body.pos;
         let distance = towards.length();
         let radial = towards.normalize_or(body.facing);
@@ -205,7 +205,7 @@ impl Behavior for KilnPot {
             body.dead = true;
             return;
         }
-        self.left -= senses.dt;
+        self.left -= senses.attack_dt;
         if self.left <= 0.0 {
             body.dead = true;
             fx.impacts.push(Impact {

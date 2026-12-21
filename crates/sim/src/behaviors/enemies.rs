@@ -688,12 +688,19 @@ impl Behavior for Charger {
                 // Homing-missile steering with capped turn rate: curves menacingly toward a
                 // running target, yet a crisp perpendicular dash or pillar wrap jukes it past!
                 let angle_err = dir.angle_to(radial);
-                let max_turn = self.turn_rate * senses.dt;
+                let max_turn = self.turn_rate * senses.attack_dt;
                 dir = Vec2::from_angle(angle_err.clamp(-max_turn, max_turn))
                     .rotate(dir)
                     .normalize_or(dir);
                 body.facing = dir;
-                steer(body, dir * self.charge_speed, 96.0, senses.dt);
+                // Cover the same ground before detonation when the attack clock is faster.
+                let pace = senses.attack_dt / senses.dt.max(f32::MIN_POSITIVE);
+                steer(
+                    body,
+                    dir * self.charge_speed * pace,
+                    96.0,
+                    senses.attack_dt * pace,
+                );
 
                 let hit_player = dist <= body.radius + 1.05;
                 let hit_wall = senses
@@ -984,7 +991,7 @@ impl Behavior for PrismLancer {
                 sweep_sign,
             } => {
                 steer(body, Vec2::ZERO, 9.0, senses.dt);
-                dir = Vec2::from_angle(sweep_sign * self.sweep_rate * senses.dt)
+                dir = Vec2::from_angle(sweep_sign * self.sweep_rate * senses.attack_dt)
                     .rotate(dir)
                     .normalize_or(dir);
                 body.facing = dir;

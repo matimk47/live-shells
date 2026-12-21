@@ -540,6 +540,19 @@ impl Session {
         });
     }
 
+    fn check_run_loss(&mut self, events: &[Event], dt: f32, is_demo: bool) -> bool {
+        if !events.contains(&Event::RunLost) {
+            return false;
+        }
+        self.run.lost_fade = dt.max(0.01);
+        self.run.phase = RunPhase::Dying { timer: 0.0 };
+        self.run.transition = TransitionPhase::None;
+        if !is_demo {
+            self.queue_run_record(false);
+        }
+        true
+    }
+
     /// Replaces the current session state with a resumed saved run (used by the Hub Resume gate).
     pub fn resume_saved_run(&mut self, save: RunSave, catalog: &Catalog) -> bool {
         let Some(resumed) = Self::resume(save, catalog) else {
@@ -1245,6 +1258,7 @@ pub(crate) fn step(
         RunPhase::Playing => {}
     }
 
+    let is_demo = demo.is_some();
     // Hades-style seamless exit sweep -> chamber swap -> entrance glide.
     match session.run.transition {
         TransitionPhase::Exiting { arch_index, timer } => {
@@ -1256,8 +1270,12 @@ pub(crate) fn step(
                 ..Input::default()
             };
             session.game.step(&glide, dt, &mut events);
+            let lost = session.check_run_loss(&events, dt, is_demo);
             out.write_batch(events.drain(..).map(SimEvent));
             intent.take();
+            if lost {
+                return;
+            }
             if next_t >= EXIT_TRANSITION_SECS {
                 session.transition_via(arch_index, &content.0);
                 session.run.transition = TransitionPhase::Entering { timer: 0.0 };
@@ -1285,6 +1303,7 @@ pub(crate) fn step(
                 ..Input::default()
             };
             session.game.step(&input, dt, &mut events);
+            session.check_run_loss(&events, dt, is_demo);
             out.write_batch(events.drain(..).map(SimEvent));
             intent.take();
             return;
@@ -1326,7 +1345,6 @@ pub(crate) fn step(
         }
     }
 
-    let is_demo = demo.is_some();
     let input = match demo {
         Some(mut demo) => {
             demo.0 += 1;
@@ -1349,12 +1367,9 @@ pub(crate) fn step(
         session.run.best_score = session.run.best_score.max(session.game.score);
         session.run.best_combo = session.run.best_combo.max(session.game.best_combo);
     }
-    if events.contains(&Event::RunLost) {
-        session.run.lost_fade = dt.max(0.01);
-        session.run.phase = RunPhase::Dying { timer: 0.0 };
-        if !is_demo {
-            session.queue_run_record(false);
-        }
+    if session.check_run_loss(&events, dt, is_demo) {
+        out.write_batch(events.drain(..).map(SimEvent));
+        return;
     }
     let cleared = events.contains(&Event::RoomCleared);
     if cleared && !session.hub {
@@ -1439,6 +1454,63 @@ mod tests {
         assert_eq!(
             world.resource::<Time<Fixed>>().timestep(),
             Time::<Fixed>::from_hz(STEP_HZ).timestep(),
+        );
+    }
+
+    #[test]
+    fn all_seals_apply_to_the_run_without_leaking_into_a_resume() {
+        let catalog = catalog();
+        let mut session = fresh(&catalog);
+        let save = session.snapshot();
+        session.run.selected_seals = SealSet::ALL;
+        session.start_mode_run(GameMode::Endless, &catalog);
+        assert_eq!(session.game.world.seals, SealSet::ALL);
+        assert_eq!(session.game.tunables.score_percent, 255);
+        assert!(!session.run.save_enabled);
+        session.queue_run_record(false);
+        let record = session.run.pending_record.as_ref().unwrap();
+        assert_eq!(SealSet::from_key(&record.challenge), SealSet::ALL);
+        assert_eq!(record.challenge.len(), 44);
+
+        assert!(session.resume_saved_run(save, &catalog));
+        assert_eq!(session.game.world.seals, SealSet::NONE);
+        assert_eq!(session.game.tunables.score_percent, 100);
+        assert!(session.run.save_enabled);
+    }
+
+    #[test]
+    fn lethal_catch_during_exit_ends_the_run_before_the_room_swap() {
+        use bevy::ecs::system::RunSystemOnce;
+        use sim::shell::ShellState;
+
+        let catalog = catalog();
+        let mut session = fresh(&catalog);
+        session.run.selected_seals = SealSet::from_key("GP+PC");
+        session.start_mode_run(GameMode::Endless, &catalog);
+        session.run.transition = TransitionPhase::Exiting {
+            arch_index: 0,
+            timer: EXIT_TRANSITION_SECS,
+        };
+        session.game.player.invuln = 0.0;
+        session.game.world.entities.clear();
+        session.game.shells[0].state = ShellState::Caught;
+        session.game.shells[0].state_secs = sim::catch::LATE_SECS;
+        let layout = session.layout;
+
+        let mut app = App::new();
+        app.insert_resource(session)
+            .insert_resource(GameContent(catalog))
+            .insert_resource(Time::<()>::default())
+            .init_resource::<Intent>()
+            .add_message::<SimEvent>();
+        app.world_mut().run_system_once(step).unwrap();
+        let session = app.world().resource::<Session>();
+        assert!(matches!(session.run.phase, RunPhase::Dying { .. }));
+        assert_eq!(session.run.transition, TransitionPhase::None);
+        assert_eq!(session.layout, layout);
+        assert_eq!(
+            session.run.pending_record.as_ref().unwrap().challenge,
+            "GP+PC"
         );
     }
 

@@ -91,8 +91,10 @@ struct Args {
     retro: bool,
     /// Open the pause menu at this page.
     menu: Option<ui::MenuPage>,
+    stats_tab: Option<ui::StagedStatsTab>,
     /// Open one of the full-screen panels.
     panel: Option<ui::Panel>,
+    seals_page: Option<usize>,
     seals: Option<sim::modes::SealSet>,
     /// Stand still just short of the first door or foe, or at `x,y`.
     near: Option<String>,
@@ -123,11 +125,22 @@ impl Args {
                 "--pixel" => parsed.pixel = true,
                 "--retro" => parsed.retro = true,
                 "--menu" => {
-                    parsed.menu = Some(match args.next().as_deref() {
+                    let page = args.next();
+                    parsed.stats_tab = match page.as_deref() {
+                        Some("stats-bests") => Some(ui::StagedStatsTab::Bests),
+                        Some("stats-current") => Some(ui::StagedStatsTab::Current),
+                        _ => None,
+                    };
+                    parsed.menu = Some(match page.as_deref() {
                         Some("main") => ui::MenuPage::Main,
                         Some("video") => ui::MenuPage::Video,
-                        Some("stats") => ui::MenuPage::Stats,
-                        _ => return Err("--menu needs main, video or stats".into()),
+                        Some("stats" | "stats-bests" | "stats-current") => ui::MenuPage::Stats,
+                        _ => {
+                            return Err(
+                                "--menu needs main, video, stats, stats-bests or stats-current"
+                                    .into(),
+                            );
+                        }
                     });
                 }
                 "--panel" => {
@@ -137,6 +150,13 @@ impl Args {
                         Some("seals") => ui::Panel::Seals,
                         _ => return Err("--panel needs achievements, leaderboard or seals".into()),
                     });
+                }
+                "--seals-page" => {
+                    let page = number(&arg, args.next())?;
+                    if !(1..=ui::SEALS_PAGES).contains(&page) {
+                        return Err(format!("--seals-page needs 1 through {}", ui::SEALS_PAGES));
+                    }
+                    parsed.seals_page = Some(page);
                 }
                 "--seals" => {
                     use sim::modes::{ChallengeSeal, SealSet};
@@ -170,6 +190,9 @@ impl Args {
         }
         if parsed.seals.is_some() && !parsed.demo {
             return Err("--seals requires --demo".into());
+        }
+        if parsed.seals_page.is_some() && (!parsed.demo || parsed.panel != Some(ui::Panel::Seals)) {
+            return Err("--seals-page requires --demo --panel seals".into());
         }
         Ok(parsed)
     }
@@ -326,11 +349,17 @@ fn main() -> AppExit {
         && let Some(page) = args.menu
     {
         app.insert_resource(ui::StagedMenu(page));
+        if let Some(tab) = args.stats_tab {
+            app.insert_resource(tab);
+        }
     }
     if args.demo
         && let Some(panel) = args.panel
     {
         app.insert_resource(panel);
+        if let Some(page) = args.seals_page {
+            ui::stage_seals_page(&mut app, page);
+        }
     }
     if let Some(phase) = args.hour {
         // An endless cycle never moves on from where it starts.
