@@ -131,6 +131,7 @@ pub enum Event {
     },
     Destroyed {
         uid: u32,
+        foe: bool,
         pos: Vec2,
     },
     Deflected {
@@ -177,6 +178,7 @@ pub enum Event {
     },
     Collected {
         pos: Vec2,
+        trinket: bool,
     },
     PlayerHit {
         pos: Vec2,

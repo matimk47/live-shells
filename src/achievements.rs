@@ -36,6 +36,31 @@ pub enum Stat {
     Unscathed,
     Kills,
     ReflectedKills,
+    RunsStarted,
+    RunsLost,
+    ModeStarts(GameMode),
+    PlayNanos,
+    Shots,
+    ChargedShots,
+    Recalls,
+    Catches,
+    Recoveries,
+    ShellHits,
+    Dashes,
+    HitsTaken,
+    PetalsLost,
+    PetalsRegrown,
+    Traps,
+    Blasts,
+    ShotsBroken,
+    ShotsConverted,
+    Trinkets,
+    LongestTrickChain,
+    MostKillsAtOnce,
+    BestRecall,
+    BestClearStreak,
+    LongestRunMillis,
+    FastestWinMillis(GameMode),
     ChallengeVariety,
     Win(GameMode),
     SealChambers(ChallengeSeal),
@@ -71,6 +96,31 @@ impl Stat {
             Self::Unscathed => "unscathed",
             Self::Kills => "kills",
             Self::ReflectedKills => "reflected_kills",
+            Self::RunsStarted => "runs_started",
+            Self::RunsLost => "runs_lost",
+            Self::PlayNanos => "play_nanos",
+            Self::Shots => "shots",
+            Self::ChargedShots => "charged_shots",
+            Self::Recalls => "recalls",
+            Self::Catches => "catches",
+            Self::Recoveries => "recoveries",
+            Self::ShellHits => "shell_hits",
+            Self::Dashes => "dashes",
+            Self::HitsTaken => "hits_taken",
+            Self::PetalsLost => "petals_lost",
+            Self::PetalsRegrown => "petals_regrown",
+            Self::Traps => "traps",
+            Self::Blasts => "blasts",
+            Self::ShotsBroken => "shots_broken",
+            Self::ShotsConverted => "shots_converted",
+            Self::Trinkets => "trinkets",
+            Self::LongestTrickChain => "longest_trick_chain",
+            Self::MostKillsAtOnce => "most_kills_at_once",
+            Self::BestRecall => "best_recall",
+            Self::BestClearStreak => "best_clear_streak",
+            Self::LongestRunMillis => "longest_run_millis",
+            Self::ModeStarts(mode) => return format!("starts_{}", mode.id()),
+            Self::FastestWinMillis(mode) => return format!("fastest_{}_millis", mode.id()),
             Self::ChallengeVariety => "challenge_variety",
             Self::Win(mode) => return format!("win_{}", mode.id()),
             Self::SealChambers(seal) => return format!("seal_{}", seal.code()),
@@ -90,15 +140,18 @@ impl ProfileData {
             // Kept since before the others, under its own name.
             Stat::Wardens => u64::from(self.wardens_defeated),
             Stat::ShellsCarried => self.shells_seen.len() as u64,
+            Stat::BestClearStreak => u64::from(self.best_streak),
             _ => self.stats.get(&stat.key()).copied().unwrap_or(0),
         }
     }
 
     pub fn add_stat(&mut self, stat: Stat, amount: u64) {
+        let amount32 = u32::try_from(amount).unwrap_or(u32::MAX);
         match stat {
             Stat::Wardens => {
-                self.wardens_defeated = self.wardens_defeated.saturating_add(amount as u32);
+                self.wardens_defeated = self.wardens_defeated.saturating_add(amount32);
             }
+            Stat::BestClearStreak => self.best_streak = self.best_streak.saturating_add(amount32),
             Stat::ShellsCarried | Stat::ChallengeVariety => {}
             _ => {
                 let value = self.stats.entry(stat.key()).or_default();
@@ -259,7 +312,7 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         500,
     ),
     entry(
-        Mastery,
+        Wardens,
         "flawless_warden_veteran",
         "Untouchable",
         "Defeat 10 Wardens without taking a hit",
@@ -814,12 +867,20 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         5,
     ),
     entry(
-        Challenges,
+        Journey,
         "challenge_variety",
         "Change of Pace",
-        "Clear chambers across 8 different challenges",
+        "Clear chambers across 12 different challenges",
         Stat::ChallengeVariety,
-        8,
+        12,
+    ),
+    entry(
+        Mastery,
+        "simultaneous_four",
+        "Clean Sweep",
+        "Defeat 4 enemies at once",
+        Stat::MostKillsAtOnce,
+        4,
     ),
     entry(
         Challenges,
@@ -887,44 +948,123 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
 
 /// Profile counters and records for the statistics screen.
 pub fn stats_sections(profile: &ProfileData) -> Vec<(&'static str, Vec<(&'static str, String)>)> {
-    let rows = |items: &[(&'static str, Stat)]| {
+    let rows = |items: &[(&'static str, Stat)]| -> Vec<_> {
         items
             .iter()
             .map(|(label, stat)| (*label, profile.stat(*stat).to_string()))
             .collect()
     };
+    let journey = rows(&[
+        ("Runs started", Stat::RunsStarted),
+        ("Runs ended in defeat", Stat::RunsLost),
+        ("Chambers cleared", Stat::Chambers),
+        ("Risk chambers cleared", Stat::RiskChambers),
+        ("Chambers cleared without damage", Stat::Unscathed),
+        ("Trinkets collected", Stat::Trinkets),
+    ]);
+    let wardens = rows(&[
+        ("Wardens defeated", Stat::Wardens),
+        ("Flawless Warden clears", Stat::FlawlessWardens),
+        ("Bastion Crab clears", Stat::Bastion),
+        ("Twin Pendulums clears", Stat::Pendulums),
+        ("Prism Weaver clears", Stat::Weaver),
+    ]);
+    let shells = rows(&[
+        ("Shell types equipped", Stat::ShellsCarried),
+        ("Shots fired", Stat::Shots),
+        ("Supercharged shots fired", Stat::ChargedShots),
+        ("Shell hits", Stat::ShellHits),
+        ("Shell bounces", Stat::Bounces),
+        ("Recalls started", Stat::Recalls),
+        ("Catches", Stat::Catches),
+        ("Perfect catches", Stat::Perfects),
+        ("Shells picked up", Stat::Recoveries),
+        ("Double skewers", Stat::Skewer2),
+        ("Triple skewers", Stat::Skewer3),
+        ("Grand skewers", Stat::Skewer4),
+    ]);
+    let combat = rows(&[
+        ("Enemies defeated", Stat::Kills),
+        ("Reflected kills", Stat::ReflectedKills),
+        ("Close calls", Stat::CloseCalls),
+        ("Dashes", Stat::Dashes),
+        ("Hits taken", Stat::HitsTaken),
+        ("Petals lost", Stat::PetalsLost),
+        ("Petals regrown", Stat::PetalsRegrown),
+        ("Shots destroyed", Stat::ShotsBroken),
+        ("Enemy shots converted", Stat::ShotsConverted),
+    ]);
+    let arena = rows(&[
+        ("Boulder crushes", Stat::Boulders),
+        ("Pit punts", Stat::Punts),
+        ("Blasts", Stat::Blasts),
+        ("Chain blasts", Stat::Chains),
+        ("Traps triggered", Stat::Traps),
+        ("Props broken", Stat::Props),
+        ("Walls broken", Stat::Walls),
+    ]);
+    let challenges = rows(&[("Challenges cleared", Stat::ChallengeVariety)]);
+    let mut bests = rows(&[
+        ("Furthest chamber", Stat::Reach),
+        ("Score", Stat::Score),
+        ("Combo", Stat::Combo),
+        ("Chambers cleared in one run", Stat::BestClearStreak),
+        ("Longest trick chain", Stat::LongestTrickChain),
+        ("Most enemies killed at once", Stat::MostKillsAtOnce),
+        ("Most enemies killed in one recall", Stat::BestRecall),
+        ("Seals active on one clear", Stat::SealStack),
+    ]);
+    let mut journey = journey;
+    journey.push(("Runs finished", profile.runs_completed.to_string()));
+    journey.push((
+        "Time played",
+        format_duration(profile.stat(Stat::PlayNanos) / 1_000_000),
+    ));
+    bests.push((
+        "Longest run",
+        format_duration(profile.stat(Stat::LongestRunMillis)),
+    ));
+    let mut challenges = challenges;
+    challenges.extend(ChallengeSeal::ALL.into_iter().map(|seal| {
+        (
+            seal.label(),
+            profile.stat(Stat::SealChambers(seal)).to_string(),
+        )
+    }));
+    let starts = GameMode::ALL.map(|mode| (mode.label(), Stat::ModeStarts(mode)));
+    let wins = GameMode::ALL[1..]
+        .iter()
+        .map(|&mode| (mode.label(), Stat::Win(mode)))
+        .collect::<Vec<_>>();
+    let fastest = GameMode::ALL[1..]
+        .iter()
+        .map(|&mode| {
+            (
+                mode.label(),
+                format_duration(profile.stat(Stat::FastestWinMillis(mode))),
+            )
+        })
+        .collect();
     vec![
-        (
-            "Journey",
-            rows(&[
-                ("Chambers cleared", Stat::Chambers),
-                ("Furthest chamber", Stat::Reach),
-                ("Risk chambers", Stat::RiskChambers),
-                ("Wardens defeated", Stat::Wardens),
-                ("Flawless Wardens", Stat::FlawlessWardens),
-            ]),
-        ),
-        (
-            "Combat",
-            rows(&[
-                ("Enemies defeated", Stat::Kills),
-                ("Perfect catches", Stat::Perfects),
-                ("Close calls", Stat::CloseCalls),
-                ("Chain blasts", Stat::Chains),
-                ("Bounces", Stat::Bounces),
-                ("Props broken", Stat::Props),
-                ("Walls broken", Stat::Walls),
-            ]),
-        ),
-        (
-            "Personal bests",
-            rows(&[
-                ("Score", Stat::Score),
-                ("Combo", Stat::Combo),
-                ("Seals active on a clear", Stat::SealStack),
-            ]),
-        ),
+        ("Journey", journey),
+        ("Wardens", wardens),
+        ("Shells", shells),
+        ("Combat", combat),
+        ("Arena", arena),
+        ("Runs started by mode", rows(&starts)),
+        ("Mode wins", rows(&wins)),
+        ("Fastest wins", fastest),
+        ("Challenge chamber clears", challenges),
+        ("Personal bests", bests),
     ]
+}
+
+fn format_duration(millis: u64) -> String {
+    if millis == 0 {
+        return "—".to_owned();
+    }
+    let secs = millis / 1000;
+    format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
 /// Unlocks everything the profile's stats now meet, and returns what is new.
@@ -1014,7 +1154,7 @@ mod tests {
     }
 
     #[test]
-    fn ids_are_unique_and_every_seal_and_gate_has_its_own_achievement() {
+    fn achievement_ids_and_unlock_rewards_are_unique() {
         let ids: BTreeSet<&str> = ACHIEVEMENTS.iter().map(|a| a.id).collect();
         assert_eq!(ids.len(), ACHIEVEMENTS.len());
         assert!(ACHIEVEMENTS.len() >= 60);

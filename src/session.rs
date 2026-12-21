@@ -251,6 +251,8 @@ pub struct Session {
     refill: practice::Refill,
     /// Set for a demo: nothing it plays is saved or ranked, whichever door it goes through.
     pub throwaway: bool,
+    pub(crate) stats_start_pending: bool,
+    pub(crate) stats_active_tick: bool,
 }
 
 impl Session {
@@ -568,6 +570,7 @@ impl Session {
 
     /// Generates depth 0 of the run and moves the current loadout into it.
     fn open_first_clearing(&mut self, catalog: &Catalog) {
+        self.stats_start_pending = true;
         let loadout = self.loadout();
         let rules = self.run.rules;
         let plan = worldgen::generate_with_rules(
@@ -646,8 +649,8 @@ impl Session {
             best_combo: save.best_combo,
             rules: RunRules::default(),
             selected_seals: SealSet::NONE,
-            run_time: 0.0,
-            damage_taken: 0,
+            run_time: save.played_millis as f32 / 1000.0,
+            damage_taken: save.damage_taken,
             pending_record: None,
             archways: plan.archways,
             altar: None,
@@ -819,6 +822,8 @@ impl Session {
             score: self.game.score,
             best_score: self.run.best_score.max(self.game.score),
             best_combo: self.run.best_combo.max(self.game.best_combo),
+            played_millis: (self.run.run_time * 1000.0).round() as u64,
+            damage_taken: self.run.damage_taken,
             petals: self
                 .game
                 .player
@@ -861,6 +866,8 @@ impl Session {
             live_run: false,
             refill: Default::default(),
             throwaway: false,
+            stats_start_pending: false,
+            stats_active_tick: false,
         }
     }
 
@@ -977,7 +984,7 @@ impl Session {
                     altar.mod_id.clear();
                 }
             }
-            events.push(Event::Collected { pos });
+            events.push(Event::Collected { pos, trinket: true });
         }
     }
 
@@ -1129,7 +1136,7 @@ pub fn plugin(app: &mut App) {
         .add_systems(FixedUpdate, step);
 }
 
-fn step(
+pub(crate) fn step(
     time: Res<Time>,
     content: Res<GameContent>,
     mut session: ResMut<Session>,
@@ -1138,6 +1145,7 @@ fn step(
     mut out: MessageWriter<SimEvent>,
     mut events: Local<Vec<Event>>,
 ) {
+    session.stats_active_tick = false;
     let dt = time.delta_secs();
     if session.run.banner_timer > 0.0 {
         session.run.banner_timer = (session.run.banner_timer - dt).max(0.0);
@@ -1305,6 +1313,7 @@ fn step(
         session.tend_hub(dt, &content.0, &mut events);
     }
     if session.live_run && !session.hub {
+        session.stats_active_tick = true;
         session.run.run_time += dt;
         let hits = events
             .iter()
@@ -1506,6 +1515,8 @@ mod tests {
             score: 0,
             best_score: 0,
             best_combo: 0,
+            played_millis: 12_345,
+            damage_taken: 2,
             petals: 3,
             shells: vec!["arc_shell".into(), STARTING_SHELL.into()],
             mods: Vec::new(),
@@ -1516,6 +1527,9 @@ mod tests {
             last_warden: None,
         };
         let session = Session::resume(save, &catalog).expect("resumes");
+        assert_eq!(session.snapshot().played_millis, 12_345);
+        assert_eq!(session.run.damage_taken, 2);
+        assert!(!session.stats_start_pending);
         // Vortex is the one shell this run has never had.
         assert!(offered(&session).contains(&"vortex_shell".to_string()));
         assert_eq!(session.run.equipped.len(), 5);

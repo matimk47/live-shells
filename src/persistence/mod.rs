@@ -17,6 +17,8 @@ pub struct RunSave {
     pub score: u64,
     pub best_score: u64,
     pub best_combo: u32,
+    pub played_millis: u64,
+    pub damage_taken: u32,
     pub petals: u8,
     pub shells: Vec<String>,
     pub mods: Vec<String>,
@@ -46,6 +48,8 @@ impl RunSave {
         out.push_str(&format!("score={}\n", self.score));
         out.push_str(&format!("best_score={}\n", self.best_score));
         out.push_str(&format!("best_combo={}\n", self.best_combo));
+        out.push_str(&format!("played_millis={}\n", self.played_millis));
+        out.push_str(&format!("damage_taken={}\n", self.damage_taken));
         out.push_str(&format!("petals={}\n", self.petals));
         out.push_str(&format!("shells={}\n", self.shells.join(",")));
         out.push_str(&format!("mods={}\n", self.mods.join(",")));
@@ -69,6 +73,8 @@ impl RunSave {
         let mut score = 0u64;
         let mut best_score = 0u64;
         let mut best_combo = 0u32;
+        let mut played_millis = 0u64;
+        let mut damage_taken = 0u32;
         let mut petals = 3u8;
         let mut shells = Vec::new();
         let mut mods = Vec::new();
@@ -101,6 +107,8 @@ impl RunSave {
                 "score" => score = val.trim().parse().ok()?,
                 "best_score" => best_score = val.trim().parse().ok()?,
                 "best_combo" => best_combo = val.trim().parse().ok()?,
+                "played_millis" => played_millis = val.trim().parse().ok()?,
+                "damage_taken" => damage_taken = val.trim().parse().ok()?,
                 "petals" => petals = val.trim().parse::<u8>().ok()?.clamp(1, 3),
                 "shells" => shells = list(val),
                 "mods" => mods = list(val),
@@ -125,6 +133,8 @@ impl RunSave {
             score,
             best_score,
             best_combo,
+            played_millis,
+            damage_taken,
             petals,
             shells,
             mods,
@@ -355,6 +365,8 @@ pub struct ProfileData {
     pub best_combo: u32,
     pub best_streak: u32,
     pub runs_completed: u32,
+    /// Highest counted clear for the current resumable run, keyed by its seed.
+    pub cleared_checkpoint: Option<(u64, u32)>,
     pub wardens_defeated: u32,
     /// Counters and bests the achievements are measured against, by `Stat::key`.
     pub stats: BTreeMap<String, u64>,
@@ -380,6 +392,7 @@ impl ProfileData {
             best_combo: 0,
             best_streak: 0,
             runs_completed: 0,
+            cleared_checkpoint: None,
             wardens_defeated: 0,
             stats: BTreeMap::new(),
             shells_seen: BTreeSet::new(),
@@ -428,6 +441,9 @@ impl ProfileData {
         out.push_str(&format!("best_combo={}\n", self.best_combo));
         out.push_str(&format!("best_streak={}\n", self.best_streak));
         out.push_str(&format!("runs_completed={}\n", self.runs_completed));
+        if let Some((seed, depth)) = self.cleared_checkpoint {
+            out.push_str(&format!("cleared_checkpoint={seed},{depth}\n"));
+        }
         out.push_str(&format!("wardens_defeated={}\n", self.wardens_defeated));
         out.push_str(&format!(
             "stats={}\n",
@@ -490,6 +506,11 @@ impl ProfileData {
                 "best_score" => profile.best_score = val.trim().parse().ok()?,
                 "best_combo" => profile.best_combo = val.trim().parse().ok()?,
                 "best_streak" => profile.best_streak = val.trim().parse().ok()?,
+                "cleared_checkpoint" => {
+                    profile.cleared_checkpoint = val
+                        .split_once(',')
+                        .and_then(|(seed, depth)| Some((seed.parse().ok()?, depth.parse().ok()?)));
+                }
                 "runs_completed" => profile.runs_completed = val.trim().parse().ok()?,
                 "wardens_defeated" => profile.wardens_defeated = val.trim().parse().ok()?,
                 // A damaged counter is dropped on its own rather than losing the profile.
@@ -855,6 +876,8 @@ mod tests {
             score: 3_450,
             best_score: 9_800,
             best_combo: 7,
+            played_millis: 30_550,
+            damage_taken: 2,
             petals: 2,
             shells: vec![
                 "prism_shell".into(),
@@ -872,6 +895,8 @@ mod tests {
         assert_eq!(RunSave::decode(&encoded), Some(run));
         let older = RunSave::decode("version=1\nshells=prism_shell\n").expect("still loads");
         assert!(older.equipped.is_empty());
+        assert_eq!(older.played_millis, 0);
+        assert_eq!(older.damage_taken, 0);
         assert!(!older.risky);
         assert_eq!(RunSave::decode("garbage"), None);
         assert_eq!(RunSave::decode("version=99\nseed=1\n"), None);

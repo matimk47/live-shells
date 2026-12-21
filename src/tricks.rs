@@ -16,6 +16,7 @@ const TRICK_TTL: f32 = 1.45;
 const UNLOCK_TTL: f32 = 3.0;
 const MAX_ACTIVE_TRICKS: usize = 2;
 const CHAIN_WINDOW_SECS: f32 = 0.70;
+const SAVE_INTERVAL_NANOS: u64 = 10_000_000_000;
 /// How many foes one recall has to drop for each skewer callout.
 const SKEWERS: [(u8, TrickKind, Stat); 3] = [
     (2, TrickKind::DoubleSkewer, Stat::Skewer2),
@@ -106,11 +107,16 @@ pub struct TrickFeed {
     last_blast_age: Option<f32>,
     /// Foes the current recall had dropped when last looked.
     recall_kills: u8,
-    /// Foes seen in this room, so that only their ends count as kills.
-    foes: HashSet<u32>,
-    foes_layout: u32,
+    /// Foes already counted in this room, including bosses that can revive.
+    defeated: HashSet<u32>,
+    layout: Option<u32>,
+    trick_age: f32,
+    trick_chain: u64,
+    play_nanos: u64,
+    longest_run_millis: u64,
     /// The profile whose counts are not on disk yet.
     unsaved: Option<String>,
+    profile_id: Option<String>,
 }
 
 impl TrickFeed {
@@ -136,6 +142,31 @@ impl TrickFeed {
         }
     }
 
+    fn record_trick(&mut self, kind: TrickKind, profile: &mut ProfileData) {
+        if self.trick_age > CHAIN_WINDOW_SECS {
+            self.trick_chain = 0;
+        }
+        self.trick_age = 0.0;
+        self.trick_chain = self.trick_chain.saturating_add(1);
+        profile.raise_stat(Stat::LongestTrickChain, self.trick_chain);
+        self.push_trick(kind);
+    }
+
+    fn reset_room(&mut self, layout: Option<u32>) {
+        self.layout = layout;
+        self.last_blast_age = None;
+        self.trick_chain = 0;
+        self.recall_kills = 0;
+        self.defeated.clear();
+    }
+
+    fn age_chain(&mut self, dt: f32) {
+        self.trick_age += dt;
+        if let Some(age) = &mut self.last_blast_age {
+            *age += dt;
+        }
+    }
+
     fn queue_unlock(&mut self, def: &Achievement) {
         let subtitle = match (def.reward, def.repair) {
             (Some(reward), _) => reward.label(),
@@ -152,9 +183,6 @@ impl TrickFeed {
 
     /// Ages the callouts, and the unlock card while `showing_card`.
     fn tick(&mut self, dt: f32, showing_card: bool) {
-        if let Some(age) = &mut self.last_blast_age {
-            *age += dt;
-        }
         for t in &mut self.tricks {
             t.age += dt;
         }
@@ -176,20 +204,39 @@ impl TrickFeed {
 
     /// Calls out the tricks in one batch of events and adds them to the profile's counts.
     fn observe(&mut self, events: &[Event], session: &Session, profile: &mut ProfileData) {
+        let mut kills_at_once = 0;
         for &event in events {
+            if let Event::Destroyed { uid, foe: true, .. } = event
+                && self.defeated.insert(uid)
+            {
+                kills_at_once += 1;
+            }
             self.observe_event(event, events, session, profile);
+        }
+        if kills_at_once > 0 {
+            profile.add_stat(Stat::Kills, kills_at_once);
+            profile.raise_stat(Stat::MostKillsAtOnce, kills_at_once);
         }
 
         let kills = session.game.recall_kills();
+        let mut skewer = None;
         for (needed, trick, stat) in SKEWERS {
             if kills >= needed && self.recall_kills < needed {
                 profile.add_stat(stat, 1);
-                self.push_trick(trick);
+                skewer = Some(trick);
             }
         }
+        if let Some(trick) = skewer {
+            self.record_trick(trick, profile);
+        }
         self.recall_kills = kills;
+        profile.raise_stat(Stat::BestRecall, u64::from(kills));
+        self.observe_records(session, profile);
+    }
 
-        profile.raise_stat(Stat::Combo, u64::from(session.game.combo));
+    fn observe_records(&self, session: &Session, profile: &mut ProfileData) {
+        profile.raise_stat(Stat::Reach, u64::from(session.run.depth) + 1);
+        profile.raise_stat(Stat::Combo, u64::from(session.game.best_combo));
         profile.raise_stat(Stat::Score, session.game.score);
         for kit in &session.game.kits {
             if !profile.shells_seen.contains(kit.id.as_ref()) {
@@ -208,11 +255,11 @@ impl TrickFeed {
         match event {
             Event::NearMiss { .. } => {
                 profile.add_stat(Stat::CloseCalls, 1);
-                self.push_trick(TrickKind::CloseCall);
+                self.record_trick(TrickKind::CloseCall, profile);
             }
             Event::PerfectCatch { .. } => {
                 profile.add_stat(Stat::Perfects, 1);
-                self.push_trick(TrickKind::PerfectCatch);
+                self.record_trick(TrickKind::PerfectCatch, profile);
             }
             Event::Smash { pos } => {
                 let hit_body = frame_events.iter().any(|e| match *e {
@@ -223,31 +270,52 @@ impl TrickFeed {
                 });
                 if hit_body {
                     profile.add_stat(Stat::Boulders, 1);
-                    self.push_trick(TrickKind::BoulderCrush);
+                    self.record_trick(TrickKind::BoulderCrush, profile);
                 }
             }
             Event::Fell { .. } => {
                 profile.add_stat(Stat::Punts, 1);
-                self.push_trick(TrickKind::CliffPunt);
+                self.record_trick(TrickKind::CliffPunt, profile);
             }
             Event::ReflectedKill { .. } => {
                 profile.add_stat(Stat::ReflectedKills, 1);
-                self.push_trick(TrickKind::ReflectKill);
+                self.record_trick(TrickKind::ReflectKill, profile);
             }
             Event::Blast { .. } => {
+                profile.add_stat(Stat::Blasts, 1);
                 if self
                     .last_blast_age
                     .is_some_and(|age| age <= CHAIN_WINDOW_SECS)
                 {
                     profile.add_stat(Stat::Chains, 1);
-                    self.push_trick(TrickKind::ChainBlast);
+                    self.record_trick(TrickKind::ChainBlast, profile);
                 }
                 self.last_blast_age = Some(0.0);
             }
-            Event::Destroyed { uid, .. } => {
-                if self.foes.remove(&uid) {
-                    profile.add_stat(Stat::Kills, 1);
+            Event::Fired { supercharged, .. } => {
+                profile.add_stat(Stat::Shots, 1);
+                if supercharged {
+                    profile.add_stat(Stat::ChargedShots, 1);
                 }
+            }
+            Event::RecallStarted { .. } => profile.add_stat(Stat::Recalls, 1),
+            Event::Caught { .. } => profile.add_stat(Stat::Catches, 1),
+            Event::Recovered { .. } => profile.add_stat(Stat::Recoveries, 1),
+            Event::ShellHit { .. } => profile.add_stat(Stat::ShellHits, 1),
+            Event::Dashed => profile.add_stat(Stat::Dashes, 1),
+            Event::PlayerHit { .. } => profile.add_stat(Stat::HitsTaken, 1),
+            Event::PetalLost { .. } => profile.add_stat(Stat::PetalsLost, 1),
+            Event::PetalRegrown { .. } => profile.add_stat(Stat::PetalsRegrown, 1),
+            Event::ShotBroken { .. } => profile.add_stat(Stat::ShotsBroken, 1),
+            Event::ShotTurned {
+                converted: true, ..
+            } => profile.add_stat(Stat::ShotsConverted, 1),
+            Event::TrapTriggered { .. } => profile.add_stat(Stat::Traps, 1),
+            Event::Collected { trinket: true, .. } => profile.add_stat(Stat::Trinkets, 1),
+            Event::RunLost => {
+                profile.runs_completed = profile.runs_completed.saturating_add(1);
+                profile.add_stat(Stat::RunsLost, 1);
+                profile.raise_stat(Stat::LongestRunMillis, run_millis(session));
             }
             Event::PropBroken { .. } => profile.add_stat(Stat::Props, 1),
             Event::WallBroken { .. } => profile.add_stat(Stat::Walls, 1),
@@ -260,8 +328,17 @@ impl TrickFeed {
     fn observe_clear(&mut self, session: &Session, profile: &mut ProfileData) {
         let run = &session.run;
         let flawless = !session.game.took_hit_this_room;
+        if run.rules.saves_progress {
+            if profile
+                .cleared_checkpoint
+                .is_some_and(|(seed, depth)| seed == run.seed && depth >= run.depth)
+            {
+                return;
+            }
+            profile.cleared_checkpoint = Some((run.seed, run.depth));
+        }
         profile.add_stat(Stat::Chambers, 1);
-        profile.raise_stat(Stat::Reach, u64::from(run.depth) + 1);
+        profile.raise_stat(Stat::BestClearStreak, u64::from(run.streak) + 1);
         if run.risky {
             profile.add_stat(Stat::RiskChambers, 1);
         }
@@ -282,17 +359,27 @@ impl TrickFeed {
         }
         if flawless {
             profile.add_stat(Stat::Unscathed, 1);
-            self.push_trick(TrickKind::Unscathed);
+            self.record_trick(TrickKind::Unscathed, profile);
         }
         let seals = run.rules.seals;
+        let mut active_seals = 0;
         for seal in sim::modes::ChallengeSeal::ALL {
-            if seals.has(seal) {
+            if seals.has(seal) && seals.bonus_percent(seal) > 0 {
                 profile.add_stat(Stat::SealChambers(seal), 1);
+                active_seals += 1;
             }
         }
-        profile.raise_stat(Stat::SealStack, u64::from(seals.count()));
+        profile.raise_stat(Stat::SealStack, active_seals);
         if run.rules.is_finale_depth(run.depth) {
+            profile.runs_completed = profile.runs_completed.saturating_add(1);
             profile.add_stat(Stat::Win(run.rules.mode), 1);
+            let elapsed = run_millis(session);
+            profile.raise_stat(Stat::LongestRunMillis, elapsed);
+            let fastest = Stat::FastestWinMillis(run.rules.mode);
+            let best = profile.stat(fastest);
+            if elapsed > 0 && (best == 0 || elapsed < best) {
+                profile.stats.insert(fastest.key(), elapsed);
+            }
         }
     }
 
@@ -310,36 +397,60 @@ impl TrickFeed {
     }
 
     /// Writes out counts that are still only in memory.
-    fn save(&mut self, profiles: &ProfileStore) {
+    fn save(&mut self, profiles: &mut ProfileStore) {
         if let Some(id) = self.unsaved.take()
-            && let Some(profile) = profiles.profiles.iter().find(|p| p.id == id)
+            && let Some(profile) = profiles.profiles.iter_mut().find(|p| p.id == id)
         {
+            profile.add_stat(Stat::PlayNanos, self.play_nanos);
+            profile.raise_stat(Stat::LongestRunMillis, self.longest_run_millis);
             persistence::save_profile(profile);
         }
+        self.play_nanos = 0;
+        self.longest_run_millis = 0;
     }
+}
+
+fn run_millis(session: &Session) -> u64 {
+    (session.run.run_time * 1000.0).round() as u64
 }
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<TrickFeed>()
-        .add_systems(Update, track_tricks_and_achievements)
+        .add_systems(
+            FixedUpdate,
+            track_tricks_and_achievements.after(crate::session::step),
+        )
+        .add_systems(Update, tick_toasts)
         // After everything that might ask to quit.
         .add_systems(Last, save_on_exit);
 }
 
+fn tick_toasts(
+    time: Res<Time<Virtual>>,
+    session: Res<Session>,
+    mut profiles: ResMut<ProfileStore>,
+    mut feed: ResMut<TrickFeed>,
+) {
+    feed.tick(time.delta_secs(), session.run.phase == RunPhase::Playing);
+    if time.is_paused() || !session.live_run() {
+        feed.save(&mut profiles);
+    }
+}
+
 fn save_on_exit(
     mut exits: MessageReader<AppExit>,
-    profiles: Res<ProfileStore>,
+    mut profiles: ResMut<ProfileStore>,
     mut feed: ResMut<TrickFeed>,
 ) {
     if exits.read().count() > 0 {
-        feed.save(&profiles);
+        feed.save(&mut profiles);
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn track_tricks_and_achievements(
-    time: Res<Time>,
-    session: Res<Session>,
+    time: Res<Time<Fixed>>,
+    mut session: ResMut<Session>,
     sandbox: Res<Sandbox>,
     demo: Option<Res<Demo>>,
     mut profiles: ResMut<ProfileStore>,
@@ -347,54 +458,65 @@ fn track_tricks_and_achievements(
     mut events: MessageReader<SimEvent>,
     mut batch: Local<Vec<Event>>,
 ) {
-    let dt = time.delta_secs();
-    feed.tick(dt, session.run.phase == RunPhase::Playing);
-
     batch.clear();
     batch.extend(events.read().map(|e| e.0));
 
-    // Never farm tricks or achievements in the Hub, F1 Sandbox or on the title screen.
-    let counting = session.live_run() && !sandbox.active;
-    if !counting {
-        feed.foes.clear();
-        feed.recall_kills = 0;
-        feed.save(&profiles);
+    if feed.profile_id.as_deref() != Some(profiles.active().id.as_str()) {
+        feed.save(&mut profiles);
+        feed.profile_id = Some(profiles.active().id.clone());
+        feed.reset_room(None);
+        feed.tricks.clear();
+        feed.current_unlock = None;
+        feed.unlock_queue.clear();
+    }
+    if !session.live_run() || sandbox.active {
+        feed.reset_room(None);
+        feed.save(&mut profiles);
+        return;
+    }
+    if !session.stats_active_tick {
+        return;
+    }
+    let new_room = feed.layout != Some(session.layout);
+    if new_room {
+        feed.reset_room(Some(session.layout));
+    }
+    let started = std::mem::take(&mut session.stats_start_pending);
+
+    // One batch is exactly one gameplay step, independent of the number of steps per frame.
+    feed.age_chain((1.0 / sim::game::STEP_HZ) as f32);
+    if demo.is_some() || session.throwaway {
+        if !batch.is_empty() {
+            let mut scratch = profiles.active().clone();
+            feed.observe(&batch, &session, &mut scratch);
+        }
         return;
     }
 
+    let first_observation = started || new_room || feed.unsaved.is_none();
+    if started {
+        let profile = profiles.active_mut();
+        profile.add_stat(Stat::RunsStarted, 1);
+        profile.add_stat(Stat::ModeStarts(session.run.rules.mode), 1);
+    }
+    if first_observation {
+        feed.unsaved = Some(profiles.active().id.clone());
+        feed.observe_records(&session, profiles.active_mut());
+    }
+    feed.play_nanos += time.timestep().as_nanos() as u64;
+    feed.longest_run_millis = feed.longest_run_millis.max(run_millis(&session));
+    let boundary = batch
+        .iter()
+        .any(|e| matches!(e, Event::RoomCleared | Event::RunLost));
     if !batch.is_empty() {
-        if demo.is_some() {
-            // The scripted player gets its callouts, and nothing is kept.
-            let mut scratch = profiles.active().clone();
-            feed.observe(&batch, &session, &mut scratch);
-        } else {
-            if feed
-                .unsaved
-                .as_ref()
-                .is_some_and(|id| *id != profiles.active().id)
-            {
-                feed.save(&profiles);
-            }
-            feed.observe(&batch, &session, profiles.active_mut());
-            feed.unsaved = Some(profiles.active().id.clone());
-            let unlocked = feed.unlock(&mut profiles);
-            if unlocked
-                || batch
-                    .iter()
-                    .any(|e| matches!(e, Event::RoomCleared | Event::RunLost))
-            {
-                feed.save(&profiles);
-            }
-        }
+        feed.observe(&batch, &session, profiles.active_mut());
     }
-
-    // Noted after the events, so that a foe destroyed this frame is still known.
-    if feed.foes_layout != session.layout {
-        feed.foes_layout = session.layout;
-        feed.foes.clear();
+    if ((first_observation || !batch.is_empty()) && feed.unlock(&mut profiles))
+        || boundary
+        || feed.play_nanos >= SAVE_INTERVAL_NANOS
+    {
+        feed.save(&mut profiles);
     }
-    feed.foes
-        .extend(session.game.world.bodies().filter(|b| b.foe).map(|b| b.uid));
 }
 
 #[cfg(test)]
@@ -410,6 +532,86 @@ mod tests {
     }
 
     #[test]
+    fn multi_kill_record_uses_one_step_and_only_distinct_foes() {
+        let mut feed = TrickFeed::default();
+        let mut profile = ProfileData::new("p1", "Tester", 0);
+        let s = test_session(0);
+        let destroyed = |uid, foe| Event::Destroyed {
+            uid,
+            foe,
+            pos: Vec2::ZERO,
+        };
+        feed.observe(
+            &[destroyed(1, true), destroyed(2, true), destroyed(3, false)],
+            &s,
+            &mut profile,
+        );
+        feed.observe(&[destroyed(2, true), destroyed(4, true)], &s, &mut profile);
+        assert_eq!(profile.stat(Stat::Kills), 3);
+        assert_eq!(profile.stat(Stat::MostKillsAtOnce), 2);
+
+        feed.reset_room(Some(1));
+        feed.observe(&[destroyed(2, true)], &s, &mut profile);
+        assert_eq!(profile.stat(Stat::Kills), 4);
+        assert_eq!(profile.stat(Stat::MostKillsAtOnce), 2);
+    }
+
+    #[test]
+    fn trick_chain_uses_simulation_time_and_resets_at_room_boundaries() {
+        let mut feed = TrickFeed::default();
+        let mut profile = ProfileData::new("p1", "Tester", 0);
+        let s = test_session(0);
+        let close = Event::NearMiss { pos: Vec2::ZERO };
+        feed.observe(&[close, close], &s, &mut profile);
+        feed.age_chain(0.5);
+        feed.observe(&[close], &s, &mut profile);
+        feed.age_chain(0.71);
+        feed.observe(&[close, close], &s, &mut profile);
+        feed.reset_room(Some(1));
+        feed.observe(&[close, close], &s, &mut profile);
+        assert_eq!(profile.stat(Stat::LongestTrickChain), 3);
+        assert_eq!(profile.stat(Stat::CloseCalls), 7);
+    }
+
+    #[test]
+    fn replaying_a_saved_chamber_does_not_count_its_clear_twice() {
+        let mut feed = TrickFeed::default();
+        let mut profile = ProfileData::new("p1", "Tester", 0);
+        let mut s = test_session(3);
+        feed.observe(&[Event::RoomCleared], &s, &mut profile);
+
+        profile = ProfileData::decode(&profile.encode()).unwrap();
+        feed.reset_room(Some(1));
+        feed.observe(&[Event::RoomCleared], &s, &mut profile);
+        assert_eq!(profile.stat(Stat::Chambers), 1);
+
+        s.run.seed += 1;
+        feed.observe(&[Event::RoomCleared], &s, &mut profile);
+        assert_eq!(profile.stat(Stat::Chambers), 2);
+        let mut other = ProfileData::new("p2", "Other", 0);
+        feed.observe(&[Event::RoomCleared], &s, &mut other);
+        assert_eq!(other.stat(Stat::Chambers), 1);
+    }
+
+    #[test]
+    fn pending_play_time_is_written_to_its_original_profile_after_switching() {
+        let mut profiles = ProfileStore::memory();
+        let owner = profiles.active().id.clone();
+        let mut feed = TrickFeed {
+            unsaved: Some(owner.clone()),
+            play_nanos: 4_000_000_000,
+            ..Default::default()
+        };
+        profiles.create_profile(Some("Other"));
+        feed.save(&mut profiles);
+        assert_eq!(profiles.active().stat(Stat::PlayNanos), 0);
+        let previous = profiles.profiles.iter().find(|p| p.id == owner).unwrap();
+        assert_eq!(previous.stat(Stat::PlayNanos), 4_000_000_000);
+        feed.save(&mut profiles);
+        assert_eq!(feed.play_nanos, 0);
+    }
+
+    #[test]
     fn chain_blast_boulder_crush_and_close_call_emit_expected_tricks() {
         let mut feed = TrickFeed::default();
         let mut profile = ProfileData::new("p1", "Tester", 0);
@@ -421,7 +623,7 @@ mod tests {
         // Two blasts within the chain window emit CHAIN BLAST.
         let blast = |pos| Event::Blast { pos, radius: 3.0 };
         feed.observe(&[blast(Vec2::ZERO)], &s, &mut profile);
-        feed.tick(0.25, true);
+        feed.age_chain(0.25);
         feed.observe(&[blast(Vec2::X)], &s, &mut profile);
         assert_eq!(feed.tricks[0].kind, TrickKind::ChainBlast);
         assert_eq!(profile.stat(Stat::Chains), 1);
@@ -440,6 +642,36 @@ mod tests {
         feed.observe(&frame, &s, &mut profile);
         assert_eq!(feed.tricks[0].kind, TrickKind::BoulderCrush);
         assert_eq!(profile.stat(Stat::Boulders), 1);
+    }
+
+    #[test]
+    fn challenge_clear_only_counts_seals_that_contribute_to_the_run() {
+        use sim::modes::{ChallengeSeal, GameMode, RunRules, SealSet};
+
+        let mut feed = TrickFeed::default();
+        let mut profile = ProfileData::new("p1", "Tester", 0);
+        let mut s = test_session(0);
+        let mut seals = SealSet::single(ChallengeSeal::PureKinetic);
+        seals.toggle(ChallengeSeal::LockedLoadout);
+        seals.toggle(ChallengeSeal::GameSpeed);
+        s.run.rules = RunRules::for_mode(GameMode::Endless, seals);
+
+        for _ in 0..5 {
+            feed.observe(&[Event::RoomCleared], &s, &mut profile);
+            s.run.depth += 1;
+        }
+        assert_eq!(
+            profile.stat(Stat::SealChambers(ChallengeSeal::LockedLoadout)),
+            0
+        );
+        assert_eq!(
+            profile.stat(Stat::SealChambers(ChallengeSeal::GameSpeed)),
+            5
+        );
+        assert_eq!(profile.stat(Stat::SealStack), 2);
+        assert_eq!(profile.stat(Stat::ChallengeVariety), 2);
+        achievements::grant(&mut profile);
+        assert!(profile.achievements.contains("seal_game_speed"));
     }
 
     #[test]
@@ -481,6 +713,7 @@ mod tests {
                 Event::Deflected { pos: Vec2::ZERO },
                 Event::Destroyed {
                     uid: 99,
+                    foe: false,
                     pos: Vec2::X,
                 },
             ],

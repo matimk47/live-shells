@@ -23,7 +23,7 @@ impl Deaths<'_, '_> {
         self.events
             .read()
             .filter_map(|e| match e.0 {
-                Event::Destroyed { uid, pos } => Some((uid, pos)),
+                Event::Destroyed { uid, pos, .. } => Some((uid, pos)),
                 _ => None,
             })
             .collect()

@@ -336,7 +336,11 @@ impl World {
         } else {
             body.dead = true;
         }
-        events.push(Event::Destroyed { uid, pos });
+        events.push(Event::Destroyed {
+            uid,
+            pos,
+            foe: body.foe,
+        });
         let radius = body.radius * 1.6;
         fx.flashes.push(Flash::new(
             Mark::Ring {
@@ -516,7 +520,10 @@ impl World {
             if taken {
                 player.shimmer = tune::SHIMMER_SECS;
                 player.invuln = player.invuln.max(tune::SHIMMER_SECS);
-                events.push(Event::Collected { pos: p.pos });
+                events.push(Event::Collected {
+                    pos: p.pos,
+                    trinket: false,
+                });
             }
             !taken && p.left > 0.0
         });

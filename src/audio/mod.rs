@@ -404,7 +404,7 @@ fn forward_events(
                 pan: pan_for(pos.x, center_x),
                 attack,
             },
-            Event::Collected { pos } => SoundEvent::Collected {
+            Event::Collected { pos, .. } => SoundEvent::Collected {
                 pan: pan_for(pos.x, center_x),
             },
             Event::PlayerHit { pos } => SoundEvent::PlayerHit {
