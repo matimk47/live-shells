@@ -228,6 +228,70 @@ use Category::{Arena, Challenges, Journey, Mastery, Shellcraft, Wardens};
 pub const ACHIEVEMENTS: &[Achievement] = &[
     entry(
         Journey,
+        "veteran_chambers",
+        "Seasoned Traveller",
+        "Clear 100 chambers",
+        Stat::Chambers,
+        100,
+    ),
+    entry(
+        Journey,
+        "deep_explorer",
+        "Deep Explorer",
+        "Reach chamber 20",
+        Stat::Reach,
+        20,
+    ),
+    entry(
+        Mastery,
+        "enemy_hunter",
+        "Enemy Hunter",
+        "Defeat 500 enemies",
+        Stat::Kills,
+        500,
+    ),
+    entry(
+        Mastery,
+        "flawless_warden_veteran",
+        "Untouchable",
+        "Defeat 10 Wardens without taking a hit",
+        Stat::FlawlessWardens,
+        10,
+    ),
+    entry(
+        Shellcraft,
+        "perfect_catch_veteran",
+        "Sure Hands",
+        "Make 100 Perfect Catches",
+        Stat::Perfects,
+        100,
+    ),
+    entry(
+        Arena,
+        "close_call_veteran",
+        "Thread the Needle",
+        "Survive 50 close calls",
+        Stat::CloseCalls,
+        50,
+    ),
+    entry(
+        Arena,
+        "seal_stack_three",
+        "Triple Threat",
+        "Clear a chamber with three seals active",
+        Stat::SealStack,
+        3,
+    ),
+    entry(
+        Arena,
+        "seal_stack_five",
+        "Against the Odds",
+        "Clear a chamber with five seals active",
+        Stat::SealStack,
+        5,
+    ),
+    entry(
+        Journey,
         "first_clear",
         "First Light",
         "Clear a chamber",
@@ -788,6 +852,48 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
     )
     .unseals(Reward::Apparel(Piece::Fins)),
 ];
+
+/// Profile counters and records for the statistics screen.
+pub fn stats_sections(profile: &ProfileData) -> Vec<(&'static str, Vec<(&'static str, String)>)> {
+    let rows = |items: &[(&'static str, Stat)]| {
+        items
+            .iter()
+            .map(|(label, stat)| (*label, profile.stat(*stat).to_string()))
+            .collect()
+    };
+    vec![
+        (
+            "Journey",
+            rows(&[
+                ("Chambers cleared", Stat::Chambers),
+                ("Furthest chamber", Stat::Reach),
+                ("Risk chambers", Stat::RiskChambers),
+                ("Wardens defeated", Stat::Wardens),
+                ("Flawless Wardens", Stat::FlawlessWardens),
+            ]),
+        ),
+        (
+            "Combat",
+            rows(&[
+                ("Enemies defeated", Stat::Kills),
+                ("Perfect catches", Stat::Perfects),
+                ("Close calls", Stat::CloseCalls),
+                ("Chain blasts", Stat::Chains),
+                ("Bounces", Stat::Bounces),
+                ("Props broken", Stat::Props),
+                ("Walls broken", Stat::Walls),
+            ]),
+        ),
+        (
+            "Personal bests",
+            rows(&[
+                ("Score", Stat::Score),
+                ("Combo", Stat::Combo),
+                ("Seals active on a clear", Stat::SealStack),
+            ]),
+        ),
+    ]
+}
 
 /// Unlocks everything the profile's stats now meet, and returns what is new.
 pub fn grant(profile: &mut ProfileData) -> Vec<&'static Achievement> {
