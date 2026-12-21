@@ -66,7 +66,6 @@
             (id: "twin_pendulums", weight: 1.0),
         ],
         shells: [
-            (id: "kinetic_standard", weight: 0.7),
             (id: "heavy_slug", weight: 1.2),
             (id: "tether_shell", weight: 1.2),
             (id: "prism_shell", weight: 1.3),

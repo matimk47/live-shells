@@ -316,13 +316,32 @@ fn rebuild(
 
                 let mut spawned = vec![inlay, runner, left, right];
                 if !arch.shell.is_empty() {
-                    // Orb uses matching Balatro edition shader: dimmed preview while locked,
-                    // blazing when open.
-                    let behavior = content
-                        .0
-                        .shell_def(&arch.shell)
-                        .map_or("", |d| d.behavior_id.as_str());
-                    let (core, rim) = crate::shells::model(behavior, 0.42);
+                    // Trinkets use their dedicated geometric relic mesh; shells use the Balatro
+                    // edition orb preview.
+                    let (core, rim, edition, glow) = if arch.is_mod {
+                        let behavior = content
+                            .0
+                            .mod_def(&arch.shell)
+                            .map_or("", |d| d.behavior_id.as_str());
+                        (
+                            crate::altar::relic_mesh(behavior),
+                            None,
+                            crate::shells::edition_for_behavior("").0,
+                            if lit { 2.0 } else { 0.45 },
+                        )
+                    } else {
+                        let behavior = content
+                            .0
+                            .shell_def(&arch.shell)
+                            .map_or("", |d| d.behavior_id.as_str());
+                        let (c, r) = crate::shells::model(behavior, 0.42);
+                        (
+                            c,
+                            Some(r),
+                            crate::shells::edition_for_behavior(behavior).0,
+                            if lit { 1.65 } else { 0.25 },
+                        )
+                    };
                     let orb_col = reward_color(&content, &arch.shell, style.shell_color);
                     let orb_mat = editions.add(make_edition_mat(
                         if lit {
@@ -330,10 +349,10 @@ fn rebuild(
                         } else {
                             orb_col.mix(&Color::srgb(0.45, 0.48, 0.55), 0.48)
                         },
-                        LinearRgba::from(orb_col) * if lit { 1.65 } else { 0.25 },
+                        LinearRgba::from(orb_col) * glow,
                         0.15,
                         0.60,
-                        crate::shells::edition_for_behavior(behavior).0,
+                        edition,
                         if lit { 1.45 } else { 0.45 },
                         phase * 0.4,
                     ));
@@ -347,9 +366,12 @@ fn rebuild(
                         ))
                         .id();
 
-                    commands
-                        .entity(orb)
-                        .with_child((Mesh3d(meshes.add(rim)), MeshMaterial3d(style.brass.clone())));
+                    if let Some(rim) = rim {
+                        commands.entity(orb).with_child((
+                            Mesh3d(meshes.add(rim)),
+                            MeshMaterial3d(style.brass.clone()),
+                        ));
+                    }
                     spawned.push(orb);
                 }
                 if lit {

@@ -663,6 +663,19 @@ fn ground_marks(
         }
     }
 
+    // A crisp cyan ring while brief close-call grace protects.
+    if game.player.grace > 0.0 {
+        let fade = (game.player.grace / sim::tuning::world::NEAR_MISS_GRACE_SECS).clamp(0.0, 1.0);
+        gizmos.circle(
+            Isometry3d::new(
+                at(Vec2::ZERO) + Vec3::Y * 0.45,
+                Quat::from_rotation_x(FRAC_PI_2),
+            ),
+            tune::RADIUS + 0.28 + (1.0 - fade) * 0.12,
+            Color::srgba_u8(0x2E, 0xE6, 0xD6, (fade * 230.0) as u8),
+        );
+    }
+
     // A second ring while a catch's burst of speed lasts.
     if game.player.boost > 0.0 {
         gizmos.circle(

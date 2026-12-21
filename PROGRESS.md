@@ -188,22 +188,14 @@ Gotchas:
   contextual one-bounce preview and `Aim Guide` setting) is implemented and passes the gate.
   Owner playtest on controller (clutter check + aim assist `0.0` vs `0.5` in F1) remains before
   Plan 2.
-- The screen is not kept awake on Windows, macOS, X11 or GNOME.
-- A shader that Direct3D 12 rejects still ships, because the Windows screenshot step in
-  `release.yml` may fail. Before publishing, run the Windows build under Wine with Microsoft's
-  compiler: `winetricks d3dcompiler_47 vkd3d dxvk` in a spare `WINEPREFIX`,
+- `release.yml` now fails Windows builds if `game.log` reports shader/pipeline/DX12 errors or
+  panics even when the slow WARP screenshot step times out. Because `release.yml` runs only on
+  manual dispatch, verify with Wine + Microsoft's compiler before publishing:
+  `winetricks d3dcompiler_47 vkd3d dxvk` in a spare `WINEPREFIX`,
   `WGPU_BACKEND=dx12 WGPU_DX12_COMPILER=fxc`, one run at a time, frame taken after 35 s.
-- The "Reflect kill" callout fires when a shell is turned away by armour, which is not a shot
-  reflected back into a foe.
-- Shooting a door's pedestal does not equip its item. The spec allows it "while passing", but a
-  stray ricochet in a cleared room would then pick a door by accident.
-- The owner wants to keep upgrades, but since they left the doors a run cannot get one. How one
-  should be offered without reading as a second Kinetic is open.
-- Doors can still offer plain Kinetic later in a run, where it replaces the oldest shell, which
-  may be a better one.
-- Room changes use a curtain sweep, not the spec's stitched passages.
-- `SPEC.md` still describes older looks: section 3 the glossy detail, section 8 a toon shader
-  and outlines.
+- The Windows and macOS paths in `src/wake.rs` were added without compiling on those targets.
+- Check the new Trinket Altar (raised in cleared Warden chambers) and bottom-left Trinket HUD
+  slot by eye, and playtest swapping trinkets in a run.
 
 ## Playtest notes
 

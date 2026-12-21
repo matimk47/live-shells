@@ -21,7 +21,7 @@ pub enum GameMode {
     #[default]
     Endless,
     /// Structured 20-chamber roguelike run ending on Chamber 20 Warden Finale + Victory.
-    /// Enables `3 -> 6` clip, duplicates, and Frame Mod reward doors after Wardens.
+    /// Enables `3 -> 6` clip, duplicates, and trinket altars after Wardens.
     Ascent,
     /// Back-to-back Sanctum Wardens (6 bosses) scored by clear time and damage taken.
     Gauntlet,
@@ -241,7 +241,7 @@ pub struct RunRules {
     pub max_chambers: Option<u32>,
     /// True when doors prioritize unique shells not yet in the clip.
     pub unique_shells: bool,
-    /// True when Warden exit doors offer Frame Mod upgrades.
+    /// True when cleared Warden chambers raise a Trinket Altar.
     pub allow_mods: bool,
     /// True when every clearing is a Sanctum Warden encounter.
     pub all_wardens: bool,
@@ -273,7 +273,7 @@ impl RunRules {
                     ENDLESS_MAX_CLIP,
                     &ENDLESS_CLIP_DEPTHS[..],
                     true,
-                    false,
+                    true,
                     false,
                     None,
                 ),

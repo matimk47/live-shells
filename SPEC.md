@@ -53,21 +53,21 @@ Every shell follows: `IDLE_ON_PLAYER` → `LAUNCHED` → `FLYING` → `SITTING` 
 - **Restart & Persistence:** When the last shield petal shatters, glide gently to a halt, fade softly (<0.6s), and reset to the Region 1 starting archway—first stick/trigger input starts immediately. Auto-save active run state (region index, clearing count, equipped shells/mods, best streak/depth) as JSON/RON under the Linux XDG data directory (`$XDG_DATA_HOME/<game>/` or `~/.local/share/<game>/`) upon every clearing transition so closing the window loses zero progress.
 
 ### Seamless Procedural Clearings & In-World Choices
-- Zero loading screens or boxed doors. Clearings are open geometric arenas stitched together by short curved canyon/bridge passages.
+- Zero loading screens during play within a clearing. Moving between clearings uses a curtain sweep transition.
 - When the last enemy in the active clearing is defeated: warm harmonic chord plays, ambient light blooms briefly, and **2–3 stone archways open ahead**.
 - **Self-Demonstrating Pedestals (No UI Text):** Each exit archway holds a floating glowing **Shell** (or **Barrel/Frame Mod** after a Warden). Each pedestal continuously runs that item's live `demo_behavior()` loop right there in the world (e.g., Prism fires a tiny spark that splits off a stone post; Vortex gently pulls nearby dust/pebbles; Tether arcs electricity between two miniature posts).
-- Skating through an archway (or shooting its pedestal from afar while passing) equips it. If all 4 shell slots are full, the **oldest shell physically pops out onto the ground** behind you so you can grab it back before leaving if you change your mind.
+- Skating through an archway equips it (shooting its pedestal does not equip it, so stray ricochets cannot pick a door by accident). If all shell slots are full, the replaced shell is discarded.
 - **In-World Risk vs. Chill:** At least one archway leads to an open/bright clearing (breezier pacing); another may look narrower/amber-lit (tighter bounce corridors, richer hazards, rarer shell/mod weights).
 - **Endless Progression Without Stat Bloat:** As region count increases, scale challenge via **enemy composition, trickier cover/mirror geometry, layered telegraph rhythms, and optional hazard density**—keep HP/damage tightly bounded so skilled positioning always dominates.
 
 ---
 
 ## 3. Art Direction, Lighting & Shaders ("Architectural Sunlit Ruins")
-**Style:** Crisp, sunlit PBR top-down 2.5D architectural ruins inspired by *Hades*, *Fez*, and *Viewfinder*. Zero noisy photographic textures or hand-drawn pixel sprites—100% procedural beveled/monolithic geometry, brass inlays, tall cutaway plinths descending into a procedural cloud sea, long directional shadows, and expressive WGSL/WESL shaders.
+**Style:** Matte, faceted low-poly diorama inspired by *Hades*, *Fez*, and *Viewfinder*. Flat colour per face, no grain or noise textures, nothing glossy or metallic—100% procedural beveled/monolithic geometry, baked paving and inlays, tall cutaway plinths descending into a procedural cloud sea, long directional shadows, and expressive WGSL/WESL shaders.
 
 **Readability Contrast Rule:**
 - Environment/ground/walls = muted matte travertine, limestone, terracotta accents, and deep slate shadows.
-- Interactive elements (player, shells, enemies, hazards, telegraphs) = crisp, high-contrast saturated tones with glossy enamel/brass detail and bright emissive cores.
+- Interactive elements (player, shells, enemies, hazards, telegraphs) = crisp, high-contrast saturated matte tones; glow marks what matters in play.
 
 **Initial 3 Region Palettes (Smoothly interpolated on Sanctum transitions):**
 1. **Region 1 — Sunlit Sandstone Canyon:**
@@ -82,7 +82,7 @@ Every shell follows: `IDLE_ON_PLAYER` → `LAUNCHED` → `FLYING` → `SITTING` 
 - **Long Directional Shadows + Contact Shadows:** Consistent crisp tinted shadows from walls/pillars/characters, plus soft vertical contact shadows beneath every hovering shell and airborne enemy so ground alignment is crystal clear.
 - **Procedural World-Space Ground & Cloud-Sea Shaders:** PBR ashlar travertine flagstones with mortar seams, brass inlays, compass medallion, quintic gradient-noise wind-rippled sand, hairline stone cracks, recessed basin curbs, soft organic water caustics, concentric ripple rings, and a seamless layered domain-warped fBM cloud sea surrounding the arena plinth.
 - **Diegetic VFX:** Tapered glowing ribbon trails behind shells, ground-plane Recall preview ribbons with animated chevrons on hot lines, flowing spring-physics scarf on the player, drifting pollen/sand motes, reactive swaying grass tufts, expanding dust puffs on hard turns/dashes/blasts, and crisp 30–50ms hitstop + gentle micro screen-shake on multi-kills/shatters.
-- **Post-Processing:** `Msaa::Sample4`, selective additive bloom (emissives only), subtle edge chromatic aberration, gentle unsharp mask, filmic S-curve, cool-shadow/warm-highlight split toning, selective vibrance, warm sun wash, slate-tinted vignette, and static fine film grain. Keep an optional **Pixel Mode toggle** in the Pause menu rendering to a crisp `640×360` low-res target with nearest-neighbor upscaling (*A Short Hike* aesthetic).
+- **Post-Processing:** `Msaa::Sample4`, selective additive bloom (emissives only), gentle unsharp mask, filmic S-curve, cool-shadow/warm-highlight split toning, selective vibrance, warm sun wash, and slate-tinted vignette. Keep an optional **Pixel Mode toggle** in the Pause menu rendering to a crisp `640×360` low-res target with nearest-neighbor upscaling (*A Short Hike* aesthetic).
 
 ---
 
@@ -163,7 +163,7 @@ Complete strictly in order. Pass `cargo check` and `cargo test` at every phase g
 - **Phase 0 — Bootstrap & Audit:** Inspect toolchain/Bevy version/Linux deps; configure fast dev profiles; scaffold clean module folders + `assets/content/` schema; add `PROGRESS.md`.
 - **Phase 1 — Core Graybox & Physics Tests:** Tilted 2.5D camera, hover-skate player + KBM/gamepad controls, walls/pillars, orbiting 3–4 shell clip, continuous swept collision, Recall preview rays + LT Recall + Perfect Catch, dummy targets, and `F1` Sandbox Room. Write unit tests for bounce math, swept recall hit detection, and no-lost-ammo bounds recovery.
 - **Phase 2 — Extensible Content Registry & Core Verbs:** Implement universal tag/verb trait bus, `.ron` loader + startup validator (with unit tests), `ShellDefinition` lifecycle hooks + pedestal `demo_behavior`, all 6 shells, 4 enemies, 6 hazards, and 4 frame mods.
-- **Phase 3 — Art Direction, Shaders & Juice:** Extruded beveled low-poly geometry, custom WGSL stepped toon shader + outlines + procedural ground ripples/caustics, crisp directional shadows + contact shadows, ribbons, spring scarf, particles, swaying grass, hitstop, optional `640×360` Pixel Mode toggle.
+- **Phase 3 — Art Direction, Shaders & Juice:** Extruded beveled low-poly geometry, matte faceted diorama shading (flat colour per face, baked paving/inlays, no toon outlines or grain), crisp directional shadows + contact shadows, ribbons, spring scarf, particles, swaying grass, hitstop, optional `640×360` Pixel Mode toggle.
 - **Phase 4 — Procedural Audio:** Rust procedural PCM audio buffers, per-region pentatonic scales, wind/ambient bed, fire/bounce/recall/catch/shatter/chord cues, graceful headless fallback.
 - **Phase 5 — Seamless World Stitching, Wardens & Persistence:** Procedural clearing generator (shapes + stamps + exit archways + self-demoing pedestals + risk/chill forks), 3 Region palettes with smooth Sanctum transitions, all 3 Sanctum Wardens, diegetic shield petals/recovery, instant boot/restart, XDG auto-save/resume.
 - **Phase 6 — Pause Menu, Polish & Verification:** Minimal controller-navigable Pause overlay, aim-assist/deadzone tuning, final code audit (zero hardcoded pairwise hacks, zero warnings, verify `cargo test` + verify adding a dummy 4th test Region `.ron` loads cleanly with zero code changes—then document how to add new Regions/Shells/Hazards/Wardens in `CONTENT_GUIDE.md`).
@@ -184,13 +184,13 @@ Complete strictly in order. Pass `cargo check` and `cargo test` at every phase g
   - Enemy laser/shot telegraphs: `0.85s–1.20s` readable visual cue before firing.
   - Enemy projectiles travel calmly (`8.5–13.0 m/s`) and **can be destroyed/sliced by moving shells or Recall lines**.
   - *Twin Pendulums* anti-stalemate: a downed bell stays inactive for `4.5s` (with rising audio/visual reform cue) before reviving.
-- **Memory & Transitions:** Keep at most **2 clearings loaded** (`current` + `previous` bridge). Once the player crosses into the new clearing, close the trailing gate softly and despawn the previous clearing's entities. Quitting inside a Warden room resumes cleanly right outside that Sanctum archway.
+- **Memory & Transitions:** Room changes use a curtain sweep that cleanly replaces the previous clearing. Quitting inside a Warden room resumes cleanly right outside that Sanctum archway.
 - **Controller Polish:** Include subtle gamepad rumble/haptics on shell fire, boulder smash, crystal chain, Perfect Catch, and shield break (gracefully no-op if unsupported/disabled).
 
 ### Shader & Rendering Priority (Avoid Getting Stuck)
 1. **Must-Have:** Clean `StandardMaterial` or simple custom shader with directional sun lighting, crisp shadows + contact shadows under floating objects, tinted palette lerping, ribbons, and ground-plane recall preview rays.
-2. **Polish Pass:** Procedural sand-ripple / Voronoi-crack / water-caustic ground shader, stepped toon shading, spring-physics scarf, ambient motes, swaying grass.
-3. **Optional Bonus:** Silhouette outlines, selective bloom, subtle grain, and `640×360` nearest-neighbor Pixel Mode (keep isolated behind Pause toggle so failure to compile on an unusual GPU backend never breaks the core game).
+2. **Polish Pass:** Baked floor paving/inlays, water caustics, matte faceted diorama shading, spring-physics scarf, ambient motes, swaying grass.
+3. **Optional Bonus:** Selective bloom and `640×360` nearest-neighbor Pixel Mode (keep isolated behind Pause toggle so failure to compile on an unusual GPU backend never breaks the core game).
 
 ### Procedural Audio Architecture (No External Crates Needed)
 - Implement pure-Rust synthesis rendered into PCM buffers and played via Bevy's built-in `AudioSource` / custom `Decodable` trait (`app.add_audio_source`) — avoid pulling fragile third-party audio plugins unless version compatibility with installed Bevy is confirmed.

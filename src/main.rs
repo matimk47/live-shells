@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod achievements;
+mod altar;
 mod archways;
 mod arena;
 mod audio;
@@ -347,6 +348,7 @@ fn main() -> AppExit {
     ))
     .add_plugins((
         pedestals::plugin,
+        altar::plugin,
         frame_cap::plugin,
         hub::plugin,
         tricks::plugin,

@@ -22,6 +22,8 @@ pub struct Player {
     pub cooldown_left: f32,
     /// Seconds during which nothing can hurt.
     pub invuln: f32,
+    /// Brief protection granted by a close call (no hurt blink).
+    pub grace: f32,
     /// Seconds left of a collected shimmer's protection.
     pub shimmer: f32,
     /// Seconds left of a speed pulse.
@@ -48,6 +50,7 @@ impl Player {
             dash_left: 0.0,
             cooldown_left: 0.0,
             invuln: 0.0,
+            grace: 0.0,
             shimmer: 0.0,
             boost: 0.0,
             petals: 3,
@@ -84,7 +87,7 @@ impl Player {
 
     /// Knocks the skater away from `from`, unless still recovering from the last knock.
     pub fn hurt(&mut self, from: Vec2, events: &mut Vec<Event>) {
-        if self.invuln > 0.0 {
+        if self.invuln > 0.0 || self.grace > 0.0 {
             return;
         }
         self.invuln = rules::HURT_INVULN_SECS;
@@ -120,6 +123,7 @@ impl Player {
         self.prev_pos = self.pos;
         self.cooldown_left = (self.cooldown_left - dt).max(0.0);
         self.invuln = (self.invuln - dt).max(0.0);
+        self.grace = (self.grace - dt).max(0.0);
         self.shimmer = (self.shimmer - dt).max(0.0);
         self.boost = (self.boost - dt).max(0.0);
         let surf = arena.surface_at(self.pos, tune::RADIUS);

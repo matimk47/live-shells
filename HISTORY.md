@@ -2,6 +2,16 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## 2026-12-21 — Bug fixes, close-call grace, and spec sync
+
+- Added `Event::ReflectedKill` in `crates/sim` when a friendly (reflected) shot destroys a foe, and switched `TrickKind::ReflectKill` in `src/tricks.rs` off `Event::Deflected` so armour deflections no longer trigger it.
+- Removed `kinetic_standard` from all three region `pools.shells` files so late-run doors no longer offer plain Kinetic to replace a better shell (Pure Kinetic seal unchanged).
+- Added `Player::grace` (`NEAR_MISS_GRACE_SECS = 0.5`) granted on `Event::NearMiss` (shots and lasers), blocking immediate follow-up hits without hurt blink, with a fading cyan ring in `src/player/mod.rs`.
+- Extended `src/wake.rs` for Linux X11 (`xdg-screensaver`), GNOME/session fallback (`gnome-session-inhibit` / `systemd-inhibit`), Windows (`SetThreadExecutionState`), and macOS (`caffeinate -d -i -w <pid>`).
+- Added a `Check Windows shader log` step in `.github/workflows/release.yml` so D3D12/shader/panic errors fail Windows builds even if WARP screenshots time out.
+- Updated `SPEC.md` (sections 2, 3, 8, 9) and `PROGRESS.md` for chosen behaviors (matte faceted diorama look, curtain sweep transitions, archway-only pedestal pickup).
+- Turned Frame Mods into Isaac-style single Trinkets: `Game::set_mod`, `allow_mods` enabled in Endless, dedicated `TrinketAltar` raised in cleared Warden chambers (`src/altar.rs` + flat-shaded relic meshes), skate-over equip/swap in `src/session.rs`, and bottom-left Trinket HUD slot in `src/ui/mod.rs`.
+
 ## 2026-12-20 — Higher-res baked floor and shadows
 
 - Raised baked floor albedo/AO and normal targets to `4096²` with `8×` anisotropy and updated `ground_bake.wesl` `aa` scaling (`/ 4096.0`).

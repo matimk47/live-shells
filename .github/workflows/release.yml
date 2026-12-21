@@ -73,6 +73,20 @@ jobs:
           echo "game exit status: $status"
           test "$status" = 0 && test -f "$shot"
 
+      # Fail Windows builds on D3D12/shader errors or panics even when the slow WARP screenshot
+      # step times out and continues on error.
+      - name: Check Windows shader log
+        if: ${{ !cancelled() && runner.os == 'Windows' }}
+        run: |
+          if [ ! -f game.log ]; then
+            echo "::warning::game.log was not written"
+            exit 0
+          fi
+          if grep -iE 'panicked at|wgpu error|Validation Error|Shader translation|HLSL|FXC|CreateGraphicsPipelineState|CreateComputePipelineState|failed to create .*pipeline' game.log; then
+            echo "::error::Windows log reported a shader, pipeline, or runtime crash error"
+            exit 1
+          fi
+
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && runner.os != 'Linux' }}
         with:

@@ -333,6 +333,18 @@ struct ComboHud;
 struct HealthHud;
 
 #[derive(Component)]
+struct TrinketHud;
+
+#[derive(Component)]
+struct TrinketGem;
+
+#[derive(Component)]
+struct TrinketName;
+
+#[derive(Resource, Default)]
+struct TrinketCache(Option<String>);
+
+#[derive(Component)]
 struct HealthPip(usize);
 
 #[derive(Component)]
@@ -405,6 +417,7 @@ pub fn plugin(app: &mut App) {
     app.init_resource::<Paused>()
         .init_resource::<Panel>()
         .init_resource::<MenuState>()
+        .init_resource::<TrinketCache>()
         .add_plugins((
             kit::plugin,
             loadout::plugin,
@@ -424,6 +437,7 @@ pub fn plugin(app: &mut App) {
                 spawn_combo_hud,
                 spawn_health_hud,
                 spawn_clip_hud,
+                spawn_trinket_hud,
                 spawn_transition_curtain,
                 spawn_chamber_banner,
                 spawn_title_overlay,
@@ -442,6 +456,7 @@ pub fn plugin(app: &mut App) {
                 update_combo_hud,
                 update_health_hud,
                 update_clip_hud,
+                update_trinket_hud,
                 toggle,
                 navigate,
                 quick_shortcuts,
@@ -1148,6 +1163,113 @@ fn update_clip_hud(
             size,
             ready && shell.supercharged,
         );
+    }
+}
+
+const TRINKET_GEM_SIZE: f32 = 20.0;
+
+fn spawn_trinket_hud(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art) {
+    let root = commands
+        .spawn((
+            TrinketHud,
+            GlobalZIndex(2),
+            Node {
+                position_type: PositionType::Absolute,
+                bottom: px(16),
+                left: px(22),
+                height: px(46),
+                padding: Slab::Chip.pad(12.0, 3.0),
+                align_items: AlignItems::Center,
+                column_gap: px(9),
+                ..default()
+            },
+            art.slab(Slab::Chip),
+        ))
+        .id();
+
+    let material = art
+        .kit
+        .own_gem(&mut art.materials, GEM_SOCKET, TRINKET_GEM_SIZE, false);
+    let gem = commands
+        .spawn((TrinketGem, kit::gem_node(TRINKET_GEM_SIZE), material))
+        .id();
+    let name = commands
+        .spawn((
+            TrinketName,
+            Text::new(""),
+            TextFont {
+                font: fonts.display.clone().into(),
+                font_size: FontSize::Px(13.0),
+                ..default()
+            },
+            LetterSpacing::Px(1.6),
+            TextColor(TEXT_IVORY),
+            TextShadow {
+                offset: Vec2::new(0.0, 2.0),
+                color: LETTER_EDGE,
+            },
+            Node {
+                display: Display::None,
+                ..default()
+            },
+        ))
+        .id();
+
+    commands.entity(root).add_children(&[gem, name]);
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn update_trinket_hud(
+    paused: Res<Paused>,
+    panel: Res<Panel>,
+    session: Res<Session>,
+    content: Res<GameContent>,
+    mut cache: ResMut<TrinketCache>,
+    mut art: Art,
+    mut hud: Single<&mut Visibility, With<TrinketHud>>,
+    gem: Single<&MaterialNode<SlabMaterial>, With<TrinketGem>>,
+    mut label: Single<(&mut Text, &mut Node), With<TrinketName>>,
+) {
+    let hide = paused.0 || *panel != Panel::None || session.run.phase != RunPhase::Playing;
+    hud.set_if_neq(if hide {
+        Visibility::Hidden
+    } else {
+        Visibility::Visible
+    });
+    if hide {
+        return;
+    }
+
+    let held = session.game.mods.first().map(|k| k.id.as_ref());
+    if cache.0.as_deref() == held {
+        return;
+    }
+    cache.0 = held.map(str::to_owned);
+
+    match held {
+        Some(id) => {
+            let def = content.0.mod_def(id);
+            let name = def.map_or(id, |d| d.name.as_str()).to_uppercase();
+            let color = def
+                .and_then(|d| d.color.as_deref())
+                .and_then(sim::content::parse_hex)
+                .map_or(GEM_GOLD, |[r, g, b]| Color::srgb_u8(r, g, b));
+            label.0.0 = name;
+            label.1.display = Display::Flex;
+            art.kit
+                .repaint(&mut art.materials, &gem, color, TRINKET_GEM_SIZE, true);
+        }
+        None => {
+            label.0.0.clear();
+            label.1.display = Display::None;
+            art.kit.repaint(
+                &mut art.materials,
+                &gem,
+                GEM_SOCKET,
+                TRINKET_GEM_SIZE,
+                false,
+            );
+        }
     }
 }
 
@@ -3171,6 +3293,7 @@ mod tests {
             .init_resource::<Panel>()
             .init_resource::<InputDevice>()
             .init_resource::<MenuState>()
+            .init_resource::<TrinketCache>()
             .init_resource::<AudioMix>()
             .init_resource::<PixelMode>()
             .init_resource::<crate::player::AimGuideSetting>()

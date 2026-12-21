@@ -130,6 +130,18 @@ pub fn gate_sink(transition: TransitionPhase) -> f32 {
 }
 
 /// Endless run metadata persisted across clearings via `persistence::RunSave`.
+/// Live state of a Warden chamber's dedicated Trinket Altar.
+#[derive(Debug, Clone)]
+pub struct AltarState {
+    pub pos: Vec2,
+    /// Currently resting trinket ID, or empty once taken with no previous trinket to swap back.
+    pub mod_id: String,
+    /// Seconds until skating over the altar can pick up or swap.
+    pub cooldown: f32,
+    /// Rises once the Warden chamber is cleared.
+    pub raised: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct RunState {
     pub seed: u64,
@@ -150,6 +162,7 @@ pub struct RunState {
     /// Queued leaderboard/stats submission drained by `profiles::record_finished_runs`.
     pub pending_record: Option<RunRecord>,
     pub archways: Vec<Archway>,
+    pub altar: Option<AltarState>,
     pub next_replace_slot: usize,
     /// Every shell equipped so far, so the doors can lead with others.
     pub equipped: BTreeSet<String>,
@@ -189,6 +202,7 @@ impl Default for RunState {
             damage_taken: 0,
             pending_record: None,
             archways: Vec::new(),
+            altar: None,
             next_replace_slot: 0,
             equipped: BTreeSet::new(),
             seen_wardens: Vec::new(),
@@ -310,6 +324,7 @@ impl Session {
         self.live_run = false;
         self.refill = Default::default();
         self.run.archways.clear();
+        self.run.altar = None;
         self.run.is_warden = false;
         self.run.risky = false;
         self.run.room_name = shape.name.clone();
@@ -576,6 +591,7 @@ impl Session {
         Loadout {
             equipped: self.run.equipped.clone(),
             held,
+            held_mod: self.game.mods.first().map(|k| k.id.to_string()),
             seen_wardens: self.run.seen_wardens.clone(),
             last_warden: self.run.last_warden.clone(),
         }
@@ -595,6 +611,7 @@ impl Session {
         let loadout = Loadout {
             equipped: equipped.clone(),
             held: held.iter().map(|&id| id.to_string()).collect(),
+            held_mod: save.mods.last().cloned(),
             seen_wardens: save.seen_wardens.clone(),
             last_warden: save.last_warden.clone(),
         };
@@ -606,8 +623,8 @@ impl Session {
                 game.load_shell(slot, catalog, STARTING_SHELL);
             }
         }
-        for mod_id in &save.mods {
-            game.add_mod(catalog, mod_id);
+        if let Some(mod_id) = save.mods.last() {
+            game.set_mod(catalog, mod_id);
         }
         game.player.petals = save.petals.clamp(1, game.player.max_petals);
         game.score = save.score;
@@ -633,6 +650,7 @@ impl Session {
             damage_taken: 0,
             pending_record: None,
             archways: plan.archways,
+            altar: None,
             next_replace_slot: save.next_replace,
             equipped,
             seen_wardens: save.seen_wardens,
@@ -737,6 +755,12 @@ impl Session {
         self.run.depth = plan.depth;
         self.run.best_depth = self.run.best_depth.max(plan.depth);
         self.run.archways = plan.archways;
+        self.run.altar = plan.altar.map(|a| AltarState {
+            pos: a.pos,
+            mod_id: a.id,
+            cooldown: 0.75,
+            raised: false,
+        });
         self.run.is_warden = plan.is_warden;
         self.run.room_name = plan.room.name;
         self.layout += 1;
@@ -753,8 +777,7 @@ impl Session {
             return;
         }
         if is_mod {
-            if !self.run.rules.pure_kinetic && !self.game.mods.iter().any(|m| m.id.as_ref() == id) {
-                self.game.add_mod(catalog, id);
+            if !self.run.rules.pure_kinetic && self.game.set_mod(catalog, id) {
                 self.run.equipped.insert(id.to_owned());
             }
             return;
@@ -870,6 +893,7 @@ impl Session {
         self.hub_boulders.clear();
         self.live_run = false;
         self.run.archways.clear();
+        self.run.altar = None;
         self.run.is_warden = false;
         self.layout += 1;
     }
@@ -882,6 +906,7 @@ impl Session {
         self.live_run = false;
         self.refill = Default::default();
         self.run.archways.clear();
+        self.run.altar = None;
         self.run.is_warden = false;
         self.layout += 1;
     }
@@ -915,6 +940,44 @@ impl Session {
         self.show_chamber_banner(catalog);
         if rules.saves_progress {
             self.save_run();
+        }
+    }
+
+    fn check_altar(&mut self, dt: f32, catalog: &Catalog, events: &mut Vec<Event>) {
+        let cleared = self.game.world.cleared;
+        let Some(altar) = self.run.altar.as_mut() else {
+            return;
+        };
+        if !cleared || self.run.transition != TransitionPhase::None {
+            return;
+        }
+        if !altar.raised {
+            altar.raised = true;
+            altar.cooldown = 0.75;
+            return;
+        }
+        altar.cooldown = (altar.cooldown - dt).max(0.0);
+        if altar.mod_id.is_empty() || altar.cooldown > 0.0 {
+            return;
+        }
+        let reach = sim::tuning::player::RADIUS + 1.05;
+        if self.game.player.pos.distance_squared(altar.pos) > reach * reach {
+            return;
+        }
+        let prev = self.game.mods.first().map(|k| k.id.to_string());
+        let picked = altar.mod_id.clone();
+        let pos = altar.pos;
+        if self.game.set_mod(catalog, &picked) {
+            self.run.equipped.insert(picked);
+            if let Some(altar) = self.run.altar.as_mut() {
+                if let Some(old) = prev {
+                    altar.mod_id = old;
+                    altar.cooldown = 1.1;
+                } else {
+                    altar.mod_id.clear();
+                }
+            }
+            events.push(Event::Collected { pos });
         }
     }
 
@@ -1270,7 +1333,14 @@ fn step(
             }
         } else {
             session.run.banner_title = "CHAMBER CLEARED".into();
-            session.run.banner_sub = if session.run.archways.is_empty() {
+            let has_altar = session
+                .run
+                .altar
+                .as_ref()
+                .is_some_and(|a| !a.mod_id.is_empty());
+            session.run.banner_sub = if has_altar {
+                "TRINKET ALTAR · PICK A DOOR".into()
+            } else if session.run.archways.is_empty() {
                 "YOU SKATE FASTER".into()
             } else {
                 "PICK A DOOR · YOU SKATE FASTER".into()
@@ -1280,6 +1350,7 @@ fn step(
     }
     if !session.hub {
         session.refill(dt, cleared, &content.0);
+        session.check_altar(dt, &content.0, &mut events);
         session.check_archways();
     }
     out.write_batch(events.drain(..).map(SimEvent));
@@ -1729,5 +1800,56 @@ mod tests {
                 .iter()
                 .all(|k| k.id.as_ref() == STARTING_SHELL)
         );
+    }
+
+    #[test]
+    fn trinket_altar_equips_one_and_swaps_like_isaac() {
+        let catalog = catalog();
+        assert!(catalog.content.mods.len() >= 2);
+        let first = catalog.content.mods[0].id.clone();
+        let second = catalog.content.mods[1].id.clone();
+        let mut session = Session::new_hub(&catalog).expect("hub loads");
+        session.hub = false;
+        session.game.world.cleared = true;
+        session.game.player.pos = Vec2::ZERO;
+        session.run.altar = Some(AltarState {
+            pos: Vec2::ZERO,
+            mod_id: first.clone(),
+            cooldown: 0.75,
+            raised: false,
+        });
+
+        let mut events = Vec::new();
+        // First tick raises the altar with a brief settle delay.
+        session.check_altar(0.016, &catalog, &mut events);
+        assert!(session.run.altar.as_ref().unwrap().raised);
+        assert!(session.game.mods.is_empty());
+
+        // After the settle delay, skating onto the altar equips the trinket and empties it.
+        session.check_altar(0.8, &catalog, &mut events);
+        assert_eq!(session.game.mods.len(), 1);
+        assert_eq!(session.game.mods[0].id.as_ref(), first);
+        assert!(session.run.altar.as_ref().unwrap().mod_id.is_empty());
+        assert!(events.iter().any(|e| matches!(e, Event::Collected { .. })));
+
+        // A second altar swaps: equips the new trinket and leaves the previous one on the altar.
+        session.run.altar = Some(AltarState {
+            pos: Vec2::ZERO,
+            mod_id: second.clone(),
+            cooldown: 0.0,
+            raised: true,
+        });
+        session.check_altar(0.016, &catalog, &mut events);
+        assert_eq!(session.game.mods.len(), 1);
+        assert_eq!(session.game.mods[0].id.as_ref(), second);
+        assert_eq!(session.run.altar.as_ref().unwrap().mod_id, first);
+
+        // Cooldown prevents immediate ping-pong swap; once expired, skating back swaps again.
+        session.check_altar(0.1, &catalog, &mut events);
+        assert_eq!(session.game.mods[0].id.as_ref(), second);
+        session.check_altar(1.2, &catalog, &mut events);
+        assert_eq!(session.game.mods.len(), 1);
+        assert_eq!(session.game.mods[0].id.as_ref(), first);
+        assert_eq!(session.run.altar.as_ref().unwrap().mod_id, second);
     }
 }

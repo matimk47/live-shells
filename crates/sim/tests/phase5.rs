@@ -1253,8 +1253,26 @@ fn ascent_and_gauntlet_plans_honor_mods_finale_and_bowling_alley() {
         worldgen::generate_with_rules(&cat, 42, 0, 5, false, &Loadout::default(), None, &ascent);
     assert!(warden_plan.is_warden);
     assert!(
-        warden_plan.archways.iter().all(|a| a.is_mod),
-        "Ascent warden doors should offer Frame Mods"
+        warden_plan.altar.is_some(),
+        "Ascent warden chambers should raise a dedicated Trinket Altar"
+    );
+    assert!(
+        warden_plan.archways.iter().all(|a| !a.is_mod),
+        "Trinket offers live on the altar, not disguised as exit doors"
+    );
+    let endless_warden = worldgen::generate_with_rules(
+        &cat,
+        42,
+        0,
+        5,
+        false,
+        &Loadout::default(),
+        None,
+        &RunRules::default(),
+    );
+    assert!(
+        endless_warden.altar.is_some(),
+        "Endless warden chambers should also raise a dedicated Trinket Altar"
     );
 
     let finale =
@@ -1367,14 +1385,21 @@ fn restricted_loadout_doors_collapse_to_one_empty_archway() {
         assert!(plan.archways[0].shell.is_empty());
     }
 
-    // Owning every Frame Mod collapses a Warden mod choice to one empty door.
+    // Even when every trinket has been seen, the altar still offers a different one to swap to.
+    let held = cat.content.mods[0].id.clone();
     let all_mods = Loadout {
         equipped: cat.content.mods.iter().map(|m| m.id.clone()).collect(),
+        held_mod: Some(held.clone()),
         ..Loadout::default()
     };
     let ascent = RunRules::for_mode(GameMode::Ascent, SealSet::NONE);
     let warden_done =
         worldgen::generate_with_rules(&cat, 42, 0, 5, false, &all_mods, None, &ascent);
-    assert_eq!(warden_done.archways.len(), 1);
-    assert!(warden_done.archways[0].shell.is_empty());
+    let altar = warden_done
+        .altar
+        .expect("warden chamber should still offer a swap altar");
+    assert_ne!(
+        altar.id, held,
+        "altar should prefer a trinket other than the one currently held"
+    );
 }

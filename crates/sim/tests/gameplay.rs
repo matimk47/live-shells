@@ -251,6 +251,62 @@ fn dashing_past_an_enemy_shot_emits_one_near_miss_and_bumps_combo() {
     assert_eq!(count, 1);
     assert_eq!(game.combo, 1);
     assert!(game.score >= 40);
+    assert!(
+        game.player.grace > 0.0,
+        "a close call should grant brief post-dodge protection"
+    );
+}
+
+#[test]
+fn close_call_blocks_an_immediate_follow_up_hit_until_grace_expires() {
+    let mut game = game();
+    let start = game.player.pos;
+    game.world.shots.push(sim::world::Shot::new(
+        start + Vec2::new(-0.2, 1.3),
+        Vec2::new(6.0, 0.0),
+    ));
+    let events = press(
+        &mut game,
+        Input {
+            move_dir: Vec2::X,
+            dash: true,
+            ..Input::default()
+        },
+    );
+    let mut all = events;
+    all.extend(run(&mut game, Input::default(), 0.22));
+    assert!(all.iter().any(|e| matches!(e, Event::NearMiss { .. })));
+    assert_eq!(game.player.dash_left.max(0.0), 0.0);
+    assert!(game.player.grace > 0.0);
+
+    let petals_before = game.player.petals;
+    let follow_up = game.player.pos;
+    game.world
+        .shots
+        .push(sim::world::Shot::new(follow_up, Vec2::ZERO));
+    let hit_events = run(&mut game, Input::default(), 0.05);
+    assert!(
+        !hit_events
+            .iter()
+            .any(|e| matches!(e, Event::PlayerHit { .. })),
+        "follow-up shot during close-call grace should not hurt"
+    );
+    assert_eq!(game.player.petals, petals_before);
+
+    // After grace runs out, a shot hurts again.
+    run(&mut game, Input::default(), 0.6);
+    assert_eq!(game.player.grace, 0.0);
+    let later = game.player.pos;
+    game.world
+        .shots
+        .push(sim::world::Shot::new(later, Vec2::ZERO));
+    let hurt_events = run(&mut game, Input::default(), 0.05);
+    assert!(
+        hurt_events
+            .iter()
+            .any(|e| matches!(e, Event::PlayerHit { .. }))
+    );
+    assert_eq!(game.player.petals, petals_before - 1);
 }
 
 #[test]

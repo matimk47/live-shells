@@ -124,6 +124,10 @@ pub enum Event {
     Deflected {
         pos: Vec2,
     },
+    /// A reflected enemy shot killed a foe.
+    ReflectedKill {
+        pos: Vec2,
+    },
     Smash {
         pos: Vec2,
     },
@@ -394,6 +398,22 @@ impl Game {
             return false;
         };
         let color = def.color.as_deref().and_then(crate::content::parse_hex);
+        self.mods.push(Kit {
+            id: id.into(),
+            color,
+            hooks,
+        });
+        true
+    }
+
+    /// Equips a single trinket mod, replacing any previously held mod.
+    /// Leaves the current mod intact if `id` is unknown.
+    pub fn set_mod(&mut self, catalog: &Catalog, id: &str) -> bool {
+        let (Some(def), Some(hooks)) = (catalog.mod_def(id), catalog.mod_hooks(id)) else {
+            return false;
+        };
+        let color = def.color.as_deref().and_then(crate::content::parse_hex);
+        self.mods.clear();
         self.mods.push(Kit {
             id: id.into(),
             color,

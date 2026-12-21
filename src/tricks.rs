@@ -22,7 +22,6 @@ const SKEWERS: [(u8, TrickKind, Stat); 3] = [
     (3, TrickKind::TripleSkewer, Stat::Skewer3),
     (4, TrickKind::GrandSkewer, Stat::Skewer4),
 ];
-const REFLECT_WINDOW_SECS: f32 = 1.20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrickKind {
@@ -103,9 +102,8 @@ pub struct TrickFeed {
     pub tricks: Vec<TrickToast>,
     pub unlock_queue: VecDeque<UnlockToast>,
     pub current_unlock: Option<UnlockToast>,
-    // Seconds since the last of each, to spot combos.
+    // Seconds since the last blast, to spot chain reactions.
     last_blast_age: Option<f32>,
-    last_deflect_age: Option<f32>,
     /// Foes the current recall had dropped when last looked.
     recall_kills: u8,
     /// Foes seen in this room, so that only their ends count as kills.
@@ -154,10 +152,7 @@ impl TrickFeed {
 
     /// Ages the callouts, and the unlock card while `showing_card`.
     fn tick(&mut self, dt: f32, showing_card: bool) {
-        for age in [&mut self.last_blast_age, &mut self.last_deflect_age]
-            .into_iter()
-            .flatten()
-        {
+        if let Some(age) = &mut self.last_blast_age {
             *age += dt;
         }
         for t in &mut self.tricks {
@@ -235,8 +230,8 @@ impl TrickFeed {
                 profile.add_stat(Stat::Punts, 1);
                 self.push_trick(TrickKind::CliffPunt);
             }
-            Event::Deflected { .. } => {
-                self.last_deflect_age = Some(0.0);
+            Event::ReflectedKill { .. } => {
+                self.push_trick(TrickKind::ReflectKill);
             }
             Event::Blast { .. } => {
                 if self
@@ -251,13 +246,6 @@ impl TrickFeed {
             Event::Destroyed { uid, .. } => {
                 if self.foes.remove(&uid) {
                     profile.add_stat(Stat::Kills, 1);
-                }
-                if self
-                    .last_deflect_age
-                    .is_some_and(|age| age <= REFLECT_WINDOW_SECS)
-                {
-                    self.last_deflect_age = None;
-                    self.push_trick(TrickKind::ReflectKill);
                 }
             }
             Event::PropBroken { .. } => profile.add_stat(Stat::Props, 1),
@@ -479,5 +467,36 @@ mod tests {
         let cards = feed.unlock_queue.len();
         assert!(!feed.unlock(&mut profiles), "each unlocks once");
         assert_eq!(feed.unlock_queue.len(), cards);
+    }
+
+    #[test]
+    fn reflect_kill_ignores_armour_deflect_and_fires_on_reflected_kill() {
+        let mut feed = TrickFeed::default();
+        let mut profiles = ProfileStore::memory();
+        let s = test_session(0);
+
+        feed.observe(
+            &[
+                Event::Deflected { pos: Vec2::ZERO },
+                Event::Destroyed {
+                    uid: 99,
+                    pos: Vec2::X,
+                },
+            ],
+            &s,
+            profiles.active_mut(),
+        );
+        assert!(
+            feed.tricks.is_empty(),
+            "armour deflect followed by a normal kill must not trigger DEFLECTED KILL"
+        );
+
+        feed.observe(
+            &[Event::ReflectedKill { pos: Vec2::X }],
+            &s,
+            profiles.active_mut(),
+        );
+        assert_eq!(feed.tricks.len(), 1);
+        assert_eq!(feed.tricks[0].kind, TrickKind::ReflectKill);
     }
 }

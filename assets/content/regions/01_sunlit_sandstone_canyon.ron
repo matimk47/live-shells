@@ -65,7 +65,6 @@
             (id: "prism_weaver", weight: 0.8),
         ],
         shells: [
-            (id: "kinetic_standard", weight: 1.0),
             (id: "heavy_slug", weight: 1.0),
             (id: "tether_shell", weight: 1.0),
             (id: "prism_shell", weight: 1.0),

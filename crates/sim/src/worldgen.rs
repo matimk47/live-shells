@@ -31,6 +31,8 @@ pub struct Loadout {
     pub equipped: BTreeSet<String>,
     /// The shells in the clip now.
     pub held: BTreeSet<String>,
+    /// The trinket currently held, if any (avoided on the next altar draw when alternatives exist).
+    pub held_mod: Option<String>,
     /// Wardens already faced in the current rotation bag (cleared once all have appeared).
     pub seen_wardens: Vec<String>,
     /// Most recently fought Warden, avoided on the first draw after a bag reshuffle.
@@ -61,6 +63,13 @@ pub struct Archway {
     pub next_depth: u32,
 }
 
+/// A dedicated altar that rises in a cleared Warden chamber, offering one trinket.
+#[derive(Debug, Clone)]
+pub struct TrinketAltar {
+    pub pos: Vec2,
+    pub id: String,
+}
+
 /// A deterministic layout for one clearing.
 #[derive(Debug, Clone)]
 pub struct ClearingPlan {
@@ -75,6 +84,8 @@ pub struct ClearingPlan {
     pub risky: bool,
     pub spawns: Vec<(String, Vec2, Vec2)>,
     pub archways: Vec<Archway>,
+    /// Optional trinket altar raised after the Warden falls.
+    pub altar: Option<TrinketAltar>,
 }
 
 /// Tiny deterministic xorshift64 PRNG (zero external crate).
@@ -622,70 +633,66 @@ pub fn generate_with_rules(
             }]
         };
         let doors = room.exits.len();
-        let offer_mods = warden.is_some() && rules.allow_mods && !catalog.content.mods.is_empty();
-        if offer_mods {
-            let has_unowned = catalog
-                .content
-                .mods
-                .iter()
-                .any(|m| !loadout.equipped.contains(&m.id));
-            if !has_unowned {
-                single_door()
-            } else {
-                let mod_pool: Vec<Weighted> = catalog
-                    .content
-                    .mods
-                    .iter()
-                    .map(|m| Weighted {
-                        id: m.id.clone(),
-                        weight: 1.0,
-                    })
-                    .collect();
-                let mods = rng.draw(&mod_pool, doors, |id| {
-                    u8::from(loadout.equipped.contains(id))
-                });
-                room.exits
-                    .iter()
-                    .zip(mods)
-                    .enumerate()
-                    .map(|(i, (&exit, id))| Archway {
-                        pos: Vec2::from(exit),
-                        shell: id,
-                        is_mod: true,
-                        risky: rules.force_risk || (i == doors - 1 && doors >= 2),
-                        next_region,
-                        next_depth,
-                    })
-                    .collect()
-            }
+        let grows_clip = rules.clip_size(next_depth) > rules.clip_size(depth);
+        let no_reward = rules.pure_kinetic || (rules.locked_loadout && !grows_clip);
+        if no_reward {
+            single_door()
         } else {
-            let grows_clip = rules.clip_size(next_depth) > rules.clip_size(depth);
-            let no_reward = rules.pure_kinetic || (rules.locked_loadout && !grows_clip);
-            if no_reward {
-                single_door()
-            } else {
-                let shells = rng.draw(&region.pools.shells, doors, |id| {
-                    if rules.unique_shells {
-                        loadout.shell_rank(id)
-                    } else {
-                        0
-                    }
-                });
-                room.exits
-                    .iter()
-                    .zip(shells)
-                    .enumerate()
-                    .map(|(i, (&exit, shell))| Archway {
-                        pos: Vec2::from(exit),
-                        shell,
-                        is_mod: false,
-                        risky: rules.force_risk || (i == doors - 1 && doors >= 2),
-                        next_region,
-                        next_depth,
-                    })
-                    .collect()
-            }
+            let shells = rng.draw(&region.pools.shells, doors, |id| {
+                if rules.unique_shells {
+                    loadout.shell_rank(id)
+                } else {
+                    0
+                }
+            });
+            room.exits
+                .iter()
+                .zip(shells)
+                .enumerate()
+                .map(|(i, (&exit, shell))| Archway {
+                    pos: Vec2::from(exit),
+                    shell,
+                    is_mod: false,
+                    risky: rules.force_risk || (i == doors - 1 && doors >= 2),
+                    next_region,
+                    next_depth,
+                })
+                .collect()
         }
+    };
+
+    // Cleared non-finale Warden chambers raise a dedicated Trinket Altar on the arena floor,
+    // separate from the exit doors, offering one trinket to equip or swap like Isaac.
+    let altar = if warden.is_some()
+        && rules.allow_mods
+        && !rules.is_finale_depth(depth)
+        && !catalog.content.mods.is_empty()
+    {
+        let mod_pool: Vec<Weighted> = catalog
+            .content
+            .mods
+            .iter()
+            .map(|m| Weighted {
+                id: m.id.clone(),
+                weight: 1.0,
+            })
+            .collect();
+        let picked = rng.draw(&mod_pool, 1, |id| {
+            if loadout.held_mod.as_deref() == Some(id) {
+                2
+            } else {
+                u8::from(loadout.equipped.contains(id))
+            }
+        });
+        picked.into_iter().next().map(|id| {
+            let arena = Arena::from_shape(&room);
+            TrinketAltar {
+                pos: altar_pos(&arena, &room),
+                id,
+            }
+        })
+    } else {
+        None
     };
 
     ClearingPlan {
@@ -698,7 +705,32 @@ pub fn generate_with_rules(
         risky,
         spawns,
         archways,
+        altar,
     }
+}
+
+/// Picks a clear spot near the middle of the arena for a Trinket Altar.
+fn altar_pos(arena: &Arena, room: &ShapeDefinition) -> Vec2 {
+    let entrance = Vec2::from(room.entrance);
+    let clear = |p: Vec2| {
+        arena.is_free(p, 1.8)
+            && p.distance(entrance) >= 4.0
+            && room.exits.iter().all(|&e| p.distance(Vec2::from(e)) >= 4.0)
+    };
+    if clear(Vec2::ZERO) {
+        return Vec2::ZERO;
+    }
+    for radius in [2.2, 3.8, 5.4] {
+        for i in 0..12 {
+            let angle = (i as f32 / 12.0) * std::f32::consts::TAU;
+            let p = Vec2::from_angle(angle) * radius;
+            if clear(p) {
+                return p;
+            }
+        }
+    }
+    // Fall back to the room's spawn center shifted slightly away from the entrance.
+    Vec2::new(0.0, (entrance.y * -0.25).clamp(-3.0, 3.0))
 }
 
 /// Picks a single centered exit spot when a chamber offers no loadout reward.

@@ -363,7 +363,7 @@ fn forward_events(
             Event::PerfectCatch { shell } => SoundEvent::PerfectCatch {
                 pan: shell_pan(shell),
             },
-            Event::ShellHit { .. } => continue,
+            Event::ShellHit { .. } | Event::ReflectedKill { .. } => continue,
             Event::Struck { pos, .. } => SoundEvent::Struck {
                 pan: pan_for(pos.x, center_x),
             },

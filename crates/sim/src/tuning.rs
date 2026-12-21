@@ -87,5 +87,7 @@ pub mod world {
     pub const PICKUP_RADIUS: f32 = 0.5;
     /// Protection given by collecting a shimmer.
     pub const SHIMMER_SECS: f32 = 2.0;
+    /// Brief protection after a close call so a follow-up hit cannot punish the dodge right away.
+    pub const NEAR_MISS_GRACE_SECS: f32 = 0.5;
     pub const DUMMY_RESPAWN_SECS: f32 = 3.0;
 }
