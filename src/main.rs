@@ -125,7 +125,8 @@ impl Args {
                     parsed.menu = Some(match args.next().as_deref() {
                         Some("main") => ui::MenuPage::Main,
                         Some("video") => ui::MenuPage::Video,
-                        _ => return Err("--menu needs main or video".into()),
+                        Some("stats") => ui::MenuPage::Stats,
+                        _ => return Err("--menu needs main, video or stats".into()),
                     });
                 }
                 "--panel" => {

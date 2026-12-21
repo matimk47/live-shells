@@ -7,6 +7,7 @@ mod hub_ui;
 mod kit;
 mod loadout;
 mod plates;
+mod stats;
 mod tricks;
 
 pub use loadout::LoadoutOpen;
@@ -118,6 +119,8 @@ enum MenuRow {
     Video,
     Profile,
     Achievements,
+    Stats,
+    StatsTab(stats::Tab),
     Leaderboard,
     Hub,
     Restart,
@@ -148,6 +151,8 @@ impl MenuRow {
             Self::Video => "Video Options",
             Self::Profile => "Profile",
             Self::Achievements => "Achievements",
+            Self::Stats => "Stats",
+            Self::StatsTab(tab) => tab.title(),
             Self::Leaderboard => "Leaderboard",
             Self::Hub => "Back to Courtyard",
             Self::Restart => "Restart Run",
@@ -177,6 +182,7 @@ pub enum MenuPage {
     Main,
     Video,
     Profile,
+    Stats,
 }
 
 impl MenuPage {
@@ -191,12 +197,19 @@ impl MenuPage {
                 Video,
                 Profile,
                 Achievements,
+                Stats,
                 Leaderboard,
                 Hub,
                 Restart,
                 Quit,
             ],
             Self::Video => &[PixelMode, Retro, Screenshake, AimGuide, FrameCap, Back],
+            Self::Stats => &[
+                StatsTab(stats::Tab::Lifetime),
+                StatsTab(stats::Tab::Bests),
+                StatsTab(stats::Tab::Run),
+                Back,
+            ],
             Self::Profile => &[
                 ActiveProfile,
                 Nickname,
@@ -218,6 +231,15 @@ impl MenuPage {
             Self::Main => "PAUSED",
             Self::Video => "VIDEO",
             Self::Profile => "PROFILE",
+            Self::Stats => "STATS",
+        }
+    }
+    fn parent_row(self) -> MenuRow {
+        match self {
+            Self::Main => MenuRow::Resume,
+            Self::Profile => MenuRow::Profile,
+            Self::Video => MenuRow::Video,
+            Self::Stats => MenuRow::Stats,
         }
     }
 }
@@ -233,6 +255,7 @@ struct MenuState {
     standalone: bool,
     mirror_turn: f32,
     focus: usize,
+    stats: stats::View,
     clicked: Option<usize>,
     /// The panel has to be built again, for another page.
     redraw: bool,
@@ -269,6 +292,16 @@ impl Mirror<'_> {
 impl MenuState {
     fn preview(&self, session: &Session) -> bool {
         self.page == MenuPage::Profile && session.in_hub()
+    }
+
+    fn row_slab(&self, idx: usize) -> Slab {
+        if idx == self.focus {
+            Slab::Lit
+        } else if self.page.rows().get(idx) == Some(&MenuRow::StatsTab(self.stats.tab)) {
+            Slab::Earned
+        } else {
+            Slab::Tile
+        }
     }
 
     /// Shows `page` with the focus on `row`.
@@ -664,17 +697,6 @@ pub(super) fn format_score(n: u64) -> String {
         out.push(ch);
     }
     out
-}
-
-fn footer_line(session: &Session) -> String {
-    format!(
-        "Chamber {} · Furthest {}    Score {} · Best {} · Best combo ×{}",
-        session.run.depth + 1,
-        session.run.best_depth.max(session.run.depth) + 1,
-        format_score(session.game.score),
-        format_score(session.run.best_score.max(session.game.score)),
-        session.run.best_combo.max(session.game.best_combo).max(1),
-    )
 }
 
 fn spawn_score_hud(mut commands: Commands, fonts: Res<UiFonts>, kit: Res<Kit>) {
@@ -1932,9 +1954,11 @@ fn row_value(
                 "Short Dashes".into()
             }
         }
-        MenuRow::Video | MenuRow::Profile | MenuRow::Achievements | MenuRow::Leaderboard => {
-            "›".into()
-        }
+        MenuRow::Video
+        | MenuRow::Profile
+        | MenuRow::Achievements
+        | MenuRow::Stats
+        | MenuRow::Leaderboard => "›".into(),
         MenuRow::Screenshake => SHAKE_LEVELS[shake_index(shake.scale)].1.into(),
         MenuRow::ActiveProfile => format!(
             "{} ({}/{})",
@@ -1965,6 +1989,7 @@ fn row_value(
         | MenuRow::NewProfile
         | MenuRow::Restart
         | MenuRow::Quit
+        | MenuRow::StatsTab(_)
         | MenuRow::Back => String::new(),
     }
 }
@@ -2036,6 +2061,8 @@ fn apply_adjust(
         | MenuRow::Video
         | MenuRow::Profile
         | MenuRow::Achievements
+        | MenuRow::Stats
+        | MenuRow::StatsTab(_)
         | MenuRow::Leaderboard
         | MenuRow::Hub
         | MenuRow::FrameCap
@@ -2224,6 +2251,19 @@ fn spawn_overlay(
         ))
         .id();
 
+    if menu.page == MenuPage::Stats {
+        stats::spawn(
+            commands,
+            root,
+            menu,
+            profiles.active(),
+            session,
+            fonts,
+            &art.kit,
+        );
+        return;
+    }
+
     let panel = commands
         .spawn((
             Node {
@@ -2241,7 +2281,7 @@ fn spawn_overlay(
 
     for (idx, row) in menu.page.rows().iter().copied().enumerate() {
         let focused = idx == menu.focus;
-        let slab = if focused { Slab::Lit } else { Slab::Tile };
+        let slab = menu.row_slab(idx);
         let btn = commands
             .spawn((
                 RowButton(idx),
@@ -2335,24 +2375,18 @@ fn spawn_overlay(
         commands.entity(btn).add_child(value);
     }
 
-    let footer = commands
-        .spawn((
+    if menu.page == MenuPage::Profile {
+        let footer = kit::text(commands, &fonts.ui, "", 12.5, TEXT_MUTED);
+        commands.entity(footer).insert((
             FooterText,
-            Text::new(footer_line(session)),
-            TextFont {
-                font: fonts.ui.clone().into(),
-                font_size: FontSize::Px(12.5),
-                ..default()
-            },
-            TextColor(TEXT_MUTED),
             TextLayout::justify(Justify::Center),
             Node {
-                margin: UiRect::top(px(12)),
+                margin: UiRect::top(px(8)),
                 ..default()
             },
-        ))
-        .id();
-    commands.entity(panel).add_child(footer);
+        ));
+        commands.entity(panel).add_child(footer);
+    }
     // Last, so that it is drawn over the rows it sits above.
     kit::heading(
         commands,
@@ -2420,11 +2454,7 @@ fn toggle(
         // When opened directly (e.g. Profile Mirror or any standalone StagedMenu), Escape, B,
         // and Start all close straight back into the game.
         if !menu.standalone && !start && menu.page != MenuPage::Main {
-            let target = match menu.page {
-                MenuPage::Profile => MenuRow::Profile,
-                MenuPage::Video => MenuRow::Video,
-                MenuPage::Main => unreachable!(),
-            };
+            let target = menu.page.parent_row();
             menu.turn_to(MenuPage::Main, target);
         } else if escape || start || cancel {
             resume_game(&mut paused, &mut time, &mut commands, &overlay);
@@ -2437,6 +2467,7 @@ fn toggle(
     paused.0 = true;
     menu.standalone = staged.is_some();
     menu.page = staged.as_ref().map_or_else(MenuPage::default, |s| s.0);
+    menu.stats = stats::View::default();
     if staged.is_some() {
         commands.remove_resource::<StagedMenu>();
     }
@@ -2650,13 +2681,24 @@ fn navigate(
         return;
     }
     let rows = state.page.rows();
-    if move_y != 0 {
+    let mut focus_step = move_y;
+    if state.page == MenuPage::Stats {
+        focus_step = move_x;
+        let page_step = move_y.signum() + std::mem::take(&mut state.stats.clicked_page);
+        if state
+            .stats
+            .step(page_step, settings.profiles.active(), &session)
+        {
+            state.redraw = true;
+        }
+    }
+    if focus_step != 0 {
         let len = rows.len() as i32;
-        state.focus = (state.focus as i32 + i32::from(move_y)).rem_euclid(len) as usize;
+        state.focus = (state.focus as i32 + i32::from(focus_step)).rem_euclid(len) as usize;
     }
 
     let row = rows[state.focus];
-    if move_x != 0 {
+    if move_x != 0 && state.page != MenuPage::Stats {
         let dir = move_x.signum();
         match row {
             MenuRow::FrameCap => *settings.cap = step_cap(*settings.cap, dir),
@@ -2733,16 +2775,18 @@ fn activate_row(
         MenuRow::AimGuide => aim_guide.bank_preview = !aim_guide.bank_preview,
         MenuRow::Video => menu.turn_to(MenuPage::Video, MenuRow::PixelMode),
         MenuRow::Profile => menu.turn_to(MenuPage::Profile, MenuRow::ActiveProfile),
+        MenuRow::Stats => {
+            menu.stats = stats::View::default();
+            menu.turn_to(MenuPage::Stats, MenuRow::StatsTab(stats::Tab::Lifetime));
+        }
+        MenuRow::StatsTab(tab) => {
+            menu.redraw = menu.stats.select(tab) || menu.redraw;
+        }
         MenuRow::Back => {
             if menu.standalone {
                 resume_game(paused, time, commands, overlay);
             } else {
-                let target = if menu.page == MenuPage::Profile {
-                    MenuRow::Profile
-                } else {
-                    MenuRow::Video
-                };
-                menu.turn_to(MenuPage::Main, target);
+                menu.turn_to(MenuPage::Main, menu.page.parent_row());
             }
         }
         MenuRow::Screenshake => cycle_shake(shake, 1),
@@ -2830,11 +2874,7 @@ fn sync_overlay(
         return;
     }
     for (btn, mut slab) in &mut buttons {
-        let wanted = kit.slab(if btn.0 == menu.focus {
-            Slab::Lit
-        } else {
-            Slab::Tile
-        });
+        let wanted = kit.slab(menu.row_slab(btn.0));
         if slab.0 != wanted.0 {
             *slab = wanted;
         }
@@ -2880,7 +2920,7 @@ fn sync_overlay(
         } else if menu.preview(&session) {
             "Choose a look · Changes save automatically".into()
         } else {
-            footer_line(&session)
+            String::new()
         };
         // Why a name is not the one asked for matters more than the standing line.
         if menu.page == MenuPage::Profile
@@ -3091,6 +3131,124 @@ mod tests {
         assert!(app.world().resource::<Paused>().0);
 
         tap(&mut app, KeyCode::Escape, Key::Escape);
+        assert!(!app.world().resource::<Paused>().0);
+    }
+
+    #[test]
+    fn stats_opens_from_pause_and_shows_profile_and_run_data() {
+        use crate::achievements::Stat;
+
+        let (mut app, window, _) = cap_input_app(None);
+        app.insert_resource(ProfileStore::memory());
+        let profile = app
+            .world_mut()
+            .resource_mut::<ProfileStore>()
+            .into_inner()
+            .active_mut();
+        profile.add_stat(Stat::RunsStarted, 1379);
+        profile.raise_stat(Stat::LongestTrickChain, 17);
+        app.world_mut().resource_mut::<Session>().game.score = 12345;
+        let tap = |app: &mut App, code, logical| key_tap(app, window, code, logical, None);
+        let text_shown = |app: &mut App, expected: &str| {
+            app.world_mut()
+                .query::<&Text>()
+                .iter(app.world())
+                .any(|t| t.0 == expected)
+        };
+        let stats_index = MenuPage::Main
+            .rows()
+            .iter()
+            .position(|row| *row == MenuRow::Stats)
+            .unwrap();
+        for _ in 0..stats_index {
+            tap(&mut app, KeyCode::ArrowDown, Key::ArrowDown);
+        }
+        tap(&mut app, KeyCode::Enter, Key::Enter);
+        assert_eq!(app.world().resource::<MenuState>().page, MenuPage::Stats);
+        assert!(text_shown(&mut app, "1,379"));
+        tap(&mut app, KeyCode::ArrowDown, Key::ArrowDown);
+        assert!(text_shown(&mut app, "Wardens"));
+        tap(&mut app, KeyCode::ArrowRight, Key::ArrowRight);
+        tap(&mut app, KeyCode::Enter, Key::Enter);
+        assert!(text_shown(&mut app, "Longest trick chain"));
+        assert!(text_shown(&mut app, "17"));
+        tap(&mut app, KeyCode::ArrowRight, Key::ArrowRight);
+        tap(&mut app, KeyCode::Enter, Key::Enter);
+        assert!(text_shown(&mut app, "12,345"));
+        tap(&mut app, KeyCode::Escape, Key::Escape);
+        let menu = app.world().resource::<MenuState>();
+        assert_eq!(menu.page, MenuPage::Main);
+        assert_eq!(menu.focus, stats_index);
+        assert!(app.world().resource::<Paused>().0);
+        assert!(
+            app.world_mut()
+                .query_filtered::<Entity, With<FooterText>>()
+                .iter(app.world())
+                .next()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn staged_stats_accepts_gamepad_and_pointer_navigation() {
+        use bevy::camera::RenderTarget;
+        use bevy::input::gamepad::{RawGamepadButtonChangedEvent, RawGamepadEvent};
+        use bevy::picking::{
+            backend::HitData,
+            events::Pointer,
+            pointer::{Location, PointerButton, PointerId},
+        };
+
+        let (mut app, window, _) = cap_input_app(None);
+        app.world_mut().resource_mut::<Session>().run.phase = RunPhase::Playing;
+        app.world_mut().resource_mut::<Paused>().0 = false;
+        let overlay = app
+            .world_mut()
+            .query_filtered::<Entity, With<Overlay>>()
+            .single(app.world())
+            .unwrap();
+        app.world_mut().despawn(overlay);
+        app.insert_resource(StagedMenu(MenuPage::Stats));
+        app.update();
+        assert_eq!(app.world().resource::<MenuState>().page, MenuPage::Stats);
+        let pad = app.world_mut().spawn(Gamepad::default()).id();
+        let press = |app: &mut App, button| {
+            app.world_mut().write_message(RawGamepadEvent::Button(
+                RawGamepadButtonChangedEvent::new(pad, button, 1.0),
+            ));
+            app.update();
+        };
+        press(&mut app, GamepadButton::DPadRight);
+        press(&mut app, GamepadButton::South);
+        assert_eq!(
+            app.world().resource::<MenuState>().stats.tab,
+            stats::Tab::Bests
+        );
+
+        let back = app
+            .world_mut()
+            .query::<(Entity, &RowButton)>()
+            .iter(app.world())
+            .find(|(_, button)| MenuPage::Stats.rows()[button.0] == MenuRow::Back)
+            .unwrap()
+            .0;
+        app.world_mut().trigger(PointerClick {
+            entity: back,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: RenderTarget::Window(bevy::window::WindowRef::Entity(window))
+                        .normalize(Some(window))
+                        .unwrap(),
+                    position: Vec2::ZERO,
+                },
+            ),
+            button: PointerButton::Primary,
+            hit: HitData::new(window, 0.0, None, None),
+            duration: std::time::Duration::ZERO,
+            count: 1,
+        });
+        app.update();
         assert!(!app.world().resource::<Paused>().0);
     }
 
