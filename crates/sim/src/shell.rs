@@ -74,8 +74,8 @@ pub struct Shell {
     /// Seconds since this shell was last fired.
     pub age: f32,
     pub bounces: u32,
-    /// True once this flight has bounced off a wall, mirror, or reflector body.
-    pub ricocheted: bool,
+    /// Includes mirrors, which do not consume the normal bounce budget.
+    pub ricochets: u32,
     /// The next launch is boosted (earned by a Perfect Catch).
     pub supercharged: bool,
     /// The current flight is boosted.
@@ -99,7 +99,7 @@ impl Default for Shell {
             state_secs: 0.0,
             age: 0.0,
             bounces: 0,
-            ricocheted: false,
+            ricochets: 0,
             supercharged: false,
             overdrive: false,
             stats: ShellStats::default(),
@@ -209,7 +209,7 @@ impl Shell {
         self.vel = dir * speed;
         self.age = 0.0;
         self.bounces = 0;
-        self.ricocheted = false;
+        self.ricochets = 0;
         self.touched.clear();
         events.push(Event::Fired {
             shell: index,
@@ -252,10 +252,20 @@ impl Shell {
         }
     }
 
+    // Give short-lived shells enough bounces to meet the higher Bank Shots tiers.
+    pub(crate) fn bounce_limit(&self, world: &World) -> u32 {
+        let tier = world.seals.tier(crate::modes::ChallengeSeal::RicochetOnly);
+        if tier > 1 {
+            self.stats.max_bounces.max(u32::from(tier))
+        } else {
+            self.stats.max_bounces
+        }
+    }
+
     fn fly(&mut self, index: usize, dt: f32, flight: &mut Flight) {
         // Past its last bounce a shell brakes hard, but stays live until it is slow so it
         // cannot pass through a target at speed.
-        let drag = if self.bounces >= self.stats.max_bounces {
+        let drag = if self.bounces >= self.bounce_limit(flight.world) {
             GLIDE_DRAG
         } else {
             flight.flight_drag
@@ -330,7 +340,7 @@ impl Shell {
                     left *= 1.0 - hit.t;
                     if mirror {
                         // A mirror shot costs no bounce.
-                        self.ricocheted = true;
+                        self.ricochets += 1;
                         self.touched.clear();
                         flight.events.push(Event::Bounced {
                             shell: index,
@@ -365,14 +375,14 @@ impl Shell {
                 if !is_mirror {
                     self.bounces += 1;
                 }
-                self.ricocheted = true;
+                self.ricochets += 1;
                 self.touched.clear();
                 flight.events.push(Event::Bounced {
                     shell: index,
                     pos: self.pos,
                     speed: self.vel.length(),
                 });
-                if self.bounces >= self.stats.max_bounces + WEDGED_BOUNCES {
+                if self.bounces >= self.bounce_limit(flight.world) + WEDGED_BOUNCES {
                     self.vel = Vec2::ZERO;
                     return;
                 }
@@ -396,7 +406,17 @@ impl Shell {
     ) -> Outcome {
         flight.world.apply_force(uid, push);
         let foe = flight.world.get(uid).is_some_and(|e| e.body.foe);
-        if flight.ricochet_only && foe && !self.ricocheted {
+        if flight.ricochet_only
+            && foe
+            && self.ricochets
+                < u32::from(
+                    flight
+                        .world
+                        .seals
+                        .tier(crate::modes::ChallengeSeal::RicochetOnly)
+                        .max(1),
+                )
+        {
             flight.events.push(Event::Deflected {
                 pos: flight.world.get(uid).map_or(self.pos, |e| e.body.pos),
             });

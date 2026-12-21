@@ -439,7 +439,7 @@ fn place_squads(
     region: &RegionDefinition,
     room: &ShapeDefinition,
     depth: u32,
-    risky: bool,
+    squads: u32,
     rng: &mut Rng,
     spawns: &mut Vec<(String, Vec2, Vec2)>,
 ) {
@@ -476,7 +476,7 @@ fn place_squads(
         .map(|w| w.id.as_str());
     let fodder = |w: &&Weighted| def(&w.id).is_some_and(|d| d.role == Role::Swarm);
     let mut placed: Vec<&str> = Vec::new();
-    for squad in 0..progression::squads(depth, risky) {
+    for squad in 0..squads {
         let open: Vec<Weighted> = pool
             .iter()
             .filter(|w| match debut {
@@ -646,7 +646,9 @@ pub fn generate_with_rules(
         place_hazards(catalog, region, &room, risky, &mut rng, &mut spawns);
     } else {
         place_hazards(catalog, region, &room, risky, &mut rng, &mut spawns);
-        place_squads(catalog, region, &room, depth, risky, &mut rng, &mut spawns);
+        let squads = progression::squads(depth, risky)
+            + u32::from(rules.seals.tier(ChallengeSeal::AllRisk).saturating_sub(1));
+        place_squads(catalog, region, &room, depth, squads, &mut rng, &mut spawns);
     }
 
     // Bowling Alley seal: add extra heavy movable hazards via universal tags (no hardcoded IDs).
@@ -663,7 +665,7 @@ pub fn generate_with_rules(
             .collect();
         let arena = Arena::from_shape(&room);
         let mut taken: Vec<Vec2> = spawns.iter().map(|(_, p, _)| *p).collect();
-        for _ in 0..2 {
+        for _ in 0..2 * rules.seals.tier(ChallengeSeal::BowlingAlley).max(1) {
             if let Some(id) = rng.pick_weighted(&heavy_pool)
                 && let Some(pos) = open_spot(&arena, &room, &taken, 1.35, &mut rng)
             {
@@ -679,7 +681,7 @@ pub fn generate_with_rules(
         let arena = Arena::from_shape(&room);
         let mut positions = Rng::new(rng.0 ^ 0xD4BA_F675_8A85_233B);
         let mut taken: Vec<Vec2> = spawns.iter().map(|(_, pos, _)| *pos).collect();
-        for _ in 0..2 {
+        for _ in 0..2 * rules.seals.tier(ChallengeSeal::ExtraChargers) {
             if let Some(pos) = open_spot(&arena, &room, &taken, charger.radius, &mut positions) {
                 taken.push(pos);
                 spawns.push((charger.id.clone(), pos, Vec2::Y));

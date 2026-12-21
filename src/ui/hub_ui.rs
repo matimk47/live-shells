@@ -328,8 +328,8 @@ fn update_prompt(
 
 fn seals_hint_text(device: InputDevice) -> &'static str {
     match device {
-        InputDevice::Gamepad => "A  On / off · X  All off · B  Close",
-        InputDevice::Kbm => "ENTER  On / off · C  All off · ESC  Close",
+        InputDevice::Gamepad => "A  Cycle tier · X  All off · B  Close",
+        InputDevice::Kbm => "ENTER  Cycle tier · C  All off · ESC  Close",
     }
 }
 
@@ -337,10 +337,10 @@ fn seal_open(session: &Session, profiles: &ProfileStore, seal: ChallengeSeal) ->
     session.staged_seals || achievements::seal_open(profiles.active(), seal)
 }
 
-/// Turns a seal on or off, if the profile has unsealed it.
+/// Cycles a seal through its tiers and off, if the profile has unsealed it.
 fn toggle_seal(session: &mut Session, profiles: &ProfileStore, seal: ChallengeSeal) {
     if seal_open(session, profiles, seal) {
-        session.run.selected_seals.toggle(seal);
+        session.run.selected_seals.cycle(seal);
     }
 }
 
@@ -628,7 +628,7 @@ fn sync_seals_overlay(
             let wanted = if bonus == 0 {
                 format!("{} · +0% with Basic Shells", seal.desc())
             } else {
-                format!("{} · +{bonus}% score", seal.desc())
+                format!("{} · +{bonus}% score", selected.description(seal))
             };
             if text.0 != wanted {
                 text.0 = wanted;
@@ -641,6 +641,8 @@ fn sync_seals_overlay(
         let active = session.run.selected_seals.has(seal);
         let wanted = if !seal_open(&session, &profiles, seal) {
             "LOCKED"
+        } else if seal.max_tier() > 1 {
+            ["0 / 3", "1 / 3", "2 / 3", "3 / 3"][usize::from(selected.tier(seal))]
         } else if active {
             "ON"
         } else {

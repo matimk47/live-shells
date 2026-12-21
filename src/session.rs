@@ -1166,10 +1166,12 @@ pub fn plugin(app: &mut App) {
 }
 
 fn set_game_speed(session: Res<Session>, mut fixed: ResMut<Time<Fixed>>) {
-    let fast = !session.hub
-        && matches!(session.run.phase, RunPhase::Playing)
-        && session.run.rules.seals.has(ChallengeSeal::GameSpeed);
-    let hz = if fast { STEP_HZ * 1.25 } else { STEP_HZ };
+    let tier = if !session.hub && matches!(session.run.phase, RunPhase::Playing) {
+        session.run.rules.seals.tier(ChallengeSeal::GameSpeed)
+    } else {
+        0
+    };
+    let hz = STEP_HZ * (1.0 + 0.25 * f64::from(tier));
     if fixed.timestep() != Time::<Fixed>::from_hz(hz).timestep() {
         fixed.set_timestep_hz(hz);
     }
@@ -1449,6 +1451,12 @@ mod tests {
             Time::<Fixed>::from_hz(150.0).timestep(),
         );
 
+        world.resource_mut::<Session>().run.rules.seals = SealSet::from_key("GY");
+        world.run_system_once(set_game_speed).unwrap();
+        assert_eq!(
+            world.resource::<Time<Fixed>>().timestep(),
+            Time::<Fixed>::from_hz(210.0).timestep()
+        );
         world.resource_mut::<Session>().hub = true;
         world.run_system_once(set_game_speed).unwrap();
         assert_eq!(

@@ -1237,7 +1237,7 @@ fn ricochet_only_and_conductive_seals_apply_universally() {
         "banked shot should damage foe (target was {target}, after={after:?}, shell={:?}, events={events:?})",
         (
             game.shells[1].pos,
-            game.shells[1].ricocheted,
+            game.shells[1].ricochets,
             game.shells[1].bounces
         )
     );
@@ -1410,21 +1410,22 @@ fn challenge_chargers_are_added_to_normal_and_warden_rooms() {
 
     let catalog = catalog();
     let loadout = Loadout::default();
-    let rules = RunRules::for_mode(
-        GameMode::Endless,
-        SealSet::single(ChallengeSeal::ExtraChargers),
-    );
-    for region in 0..catalog.content.regions.len() {
-        for depth in [0, WARDEN_INTERVAL] {
-            let base = worldgen::generate(&catalog, 1337, region, depth, false, &loadout);
-            let extra = worldgen::generate_with_rules(
-                &catalog, 1337, region, depth, false, &loadout, None, &rules,
-            );
-            assert_eq!(base.shape_id, extra.shape_id);
-            assert_eq!(&extra.spawns[..base.spawns.len()], base.spawns.as_slice());
-            let additions = &extra.spawns[base.spawns.len()..];
-            assert_eq!(additions.len(), 2);
-            assert!(additions.iter().all(|(id, ..)| id == "ember_charger"));
+    let mut seals = SealSet::NONE;
+    for tier in 1..=3 {
+        seals.cycle(ChallengeSeal::ExtraChargers);
+        let rules = RunRules::for_mode(GameMode::Endless, seals);
+        for region in 0..catalog.content.regions.len() {
+            for depth in [0, WARDEN_INTERVAL] {
+                let base = worldgen::generate(&catalog, 1337, region, depth, false, &loadout);
+                let extra = worldgen::generate_with_rules(
+                    &catalog, 1337, region, depth, false, &loadout, None, &rules,
+                );
+                assert_eq!(base.shape_id, extra.shape_id);
+                assert_eq!(&extra.spawns[..base.spawns.len()], base.spawns.as_slice());
+                let additions = &extra.spawns[base.spawns.len()..];
+                assert_eq!(additions.len(), 2 * tier);
+                assert!(additions.iter().all(|(id, ..)| id == "ember_charger"));
+            }
         }
     }
 }

@@ -2,6 +2,12 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Challenge tiers (2026-12-21)
+
+- Added three tiers to Extra Enemies, Bank Shots, Bowling Alley, Game Speed, Enemy Speed, Fast Attacks, Extra Chargers, More Bullets and Perfect Catch.
+- Kept the original challenge effects and leaderboard codes at tier one. Higher tiers increase the bonus, with one clear credit per challenge.
+- The hub shows the current tier and effect. Higher Bank Shots tiers count mirrors and reserve enough bounces for short-range shells.
+
 ## Challenge Seals, achievements and Stats (2026-12-21)
 
 - Added seven stackable seals in 0577001: Game Speed (+25%), Enemy Speed (+30%), Fast Attacks (+30%), Extra Chargers (two per chamber), More Bullets (second volley), Perfect Catch (ordinary catches cost a petal) and Hazard Damage (hazards and reflected bullets can hurt the skater, with owned shells exempt).

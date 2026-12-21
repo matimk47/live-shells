@@ -677,7 +677,7 @@ impl Game {
             (bounce, hit.normal, true, Some(uid), hit.t * max_dist)
         } else if let Some((hit, seg_hit)) = wall_hit {
             let is_mirror = seg_hit.is_some_and(|w| w.kind == WallKind::Mirror);
-            if !is_mirror && shell.stats.max_bounces == 0 {
+            if !is_mirror && shell.bounce_limit(&self.world) == 0 {
                 return Some(AimPreview { dir, bank: None });
             }
             let contact = Arena::contact_point(origin, delta, hit);
@@ -692,7 +692,7 @@ impl Game {
         let (exit_speed, exit_drag) = if is_mirror {
             (speed_at_bounce * MIRROR_SPEED_MULT, drag)
         } else {
-            let next_drag = if 1 >= shell.stats.max_bounces {
+            let next_drag = if 1 >= shell.bounce_limit(&self.world) {
                 GLIDE_DRAG
             } else {
                 drag
@@ -734,6 +734,7 @@ impl Game {
                     if let Some(entity) = self.world.get(uid) {
                         let b = &entity.body;
                         predicted_hit = b.alive()
+                            && (!b.foe || self.world.seals.tier(ChallengeSeal::RicochetOnly) <= 1)
                             && !b.floor
                             && (b.foe || b.tags.has(Tag::Breakable))
                             && b.vel.length_squared() < STILL_SPEED_SQ;
@@ -849,7 +850,15 @@ impl Game {
             .mods
             .iter()
             .map(|m| m.hooks.catch_window_scale())
-            .product();
+            .product::<f32>()
+            * (1.0
+                - 0.25
+                    * f32::from(
+                        self.world
+                            .seals
+                            .tier(ChallengeSeal::PerfectCatch)
+                            .saturating_sub(1),
+                    ));
         if input.fire {
             self.fire_buffer = buffer::BUFFER_SECS;
         }
@@ -1398,6 +1407,29 @@ mod tests {
             .spawn(body_at(target_pos, true, Vec2::ZERO), dummy(target_pos));
         let hit_preview = stationary.aim_preview().unwrap().bank.unwrap();
         assert!(hit_preview.predicted_hit);
+        stationary.tunables.ricochet_only = true;
+        stationary.world.seals = crate::modes::SealSet::from_key("RX");
+        assert!(
+            !stationary
+                .aim_preview()
+                .unwrap()
+                .bank
+                .unwrap()
+                .predicted_hit
+        );
+        let mut events = Vec::new();
+        for tick in 0..60 {
+            stationary.step(
+                &Input {
+                    fire: tick == 0,
+                    ..Input::default()
+                },
+                1.0 / 120.0,
+                &mut events,
+            );
+        }
+        assert!(events.iter().any(|e| matches!(e, Event::Deflected { .. })));
+        assert!(stationary.world.bodies().any(|b| b.foe && b.alive()));
         assert!(hit_preview.bounce.distance(hit_preview.exit_end.unwrap()) < 1.8);
 
         let mut moving = test_game(room_arena());

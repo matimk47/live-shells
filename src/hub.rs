@@ -400,7 +400,7 @@ fn sync_hub_visuals(
         } else {
             achievements::open_seals(profiles.active())
         };
-        let selected = SealSet(session.run.selected_seals.0 & open.0);
+        let selected = session.run.selected_seals.unlocked(open);
         if session.run.selected_seals != selected {
             session.run.selected_seals = selected;
         }

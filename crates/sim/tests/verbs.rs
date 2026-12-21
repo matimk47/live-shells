@@ -1726,6 +1726,11 @@ fn challenge_speed_and_attack_timing_are_independent() {
     let initial = attacking.world.shots.len();
     run(&mut attacking, 0.19);
     assert_eq!(attacking.world.shots.len(), initial * 2);
+
+    let (fastest, mut barrage) = first_volley(SealSet::from_key("FY+MY"));
+    assert!(fastest < earlier);
+    run(&mut barrage, 0.30);
+    assert_eq!(barrage.world.shots.len(), initial * 4);
 }
 
 #[test]
@@ -1790,6 +1795,22 @@ fn challenge_catch_damage_waits_for_the_late_tap() {
                 .count(),
             usize::from(!perfect)
         );
+    }
+}
+
+#[test]
+fn higher_perfect_catch_tiers_shorten_the_grace_period() {
+    for (code, petals) in [("PC", 3), ("PX", 3), ("PY", 2)] {
+        let mut game = room();
+        game.player.invuln = 0.0;
+        game.world.seals = sim::modes::SealSet::from_key(code);
+        let at = game.player.pos + Vec2::X * 0.2;
+        rest(&mut game, 0, at.x, at.y);
+        assert!(recall(&mut game).contains(&Event::Caught { shell: 0 }));
+        for _ in 0..4 {
+            step(&mut game, Input::default());
+        }
+        assert_eq!(game.player.petals, petals, "{code}");
     }
 }
 

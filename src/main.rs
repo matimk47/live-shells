@@ -159,14 +159,11 @@ impl Args {
                     parsed.seals_page = Some(page);
                 }
                 "--seals" => {
-                    use sim::modes::{ChallengeSeal, SealSet};
+                    use sim::modes::SealSet;
                     let value = args.next().ok_or("--seals needs all or seal codes")?;
                     parsed.seals = Some(if value == "all" {
                         SealSet::ALL
-                    } else if value
-                        .split('+')
-                        .all(|code| ChallengeSeal::ALL.iter().any(|seal| seal.code() == code))
-                    {
+                    } else if value.split('+').all(|code| SealSet::decode(code).is_some()) {
                         SealSet::from_key(&value)
                     } else {
                         return Err(format!("invalid seal selection {value:?}"));

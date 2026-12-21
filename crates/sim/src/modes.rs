@@ -144,6 +144,33 @@ impl ChallengeSeal {
         }
     }
 
+    // Two-letter aliases keep even a fully ranked run inside the board's 44-character limit.
+    fn higher_codes(self) -> Option<[&'static str; 2]> {
+        match self {
+            Self::AllRisk => Some(["AX", "AY"]),
+            Self::RicochetOnly => Some(["RX", "RY"]),
+            Self::BowlingAlley => Some(["BX", "BY"]),
+            Self::GameSpeed => Some(["GX", "GY"]),
+            Self::EnemySpeed => Some(["EX", "EY"]),
+            Self::FastAttacks => Some(["FX", "FY"]),
+            Self::ExtraChargers => Some(["CX", "CY"]),
+            Self::MoreBullets => Some(["MX", "MY"]),
+            Self::PerfectCatch => Some(["PX", "PY"]),
+            _ => None,
+        }
+    }
+
+    pub fn max_tier(self) -> u8 {
+        if self.higher_codes().is_some() { 3 } else { 1 }
+    }
+
+    fn tier_code(self, tier: u8) -> &'static str {
+        match (tier, self.higher_codes()) {
+            (2, Some([code, _])) | (3, Some([_, code])) => code,
+            _ => self.code(),
+        }
+    }
+
     /// What the seal adds to every point scored, in percent.
     pub fn bonus_percent(self) -> u32 {
         match self {
@@ -193,23 +220,23 @@ impl ChallengeSeal {
             Self::AllRisk => "Every chamber has more enemies",
             Self::RicochetOnly => "Shells only hurt after a bounce",
             Self::LockedLoadout => "Bring Practice shells; doors never swap",
-            Self::BowlingAlley => "Extra boulders in every chamber",
+            Self::BowlingAlley => "Two extra boulders per chamber",
             Self::Conductive => "Every shell gives an electric shock",
             Self::GameSpeed => "Combat runs 25% faster",
         }
     }
 }
 
-/// Bitmask of active [`ChallengeSeal`]s.
+/// Low 16 bits retain the original seal mask. The next two masks mark tiers II and III.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct SealSet(pub u16);
+pub struct SealSet(u64);
 
 impl SealSet {
     pub const NONE: Self = Self(0);
     pub const ALL: Self = Self((1 << ChallengeSeal::ALL.len()) - 1);
 
     pub const fn single(seal: ChallengeSeal) -> Self {
-        Self(seal as u16)
+        Self(seal as u64)
     }
 
     pub fn is_empty(self) -> bool {
@@ -217,15 +244,68 @@ impl SealSet {
     }
 
     pub fn has(self, seal: ChallengeSeal) -> bool {
-        (self.0 & seal.bit()) != 0
+        (self.0 & u64::from(seal.bit())) != 0
+    }
+
+    pub fn tier(self, seal: ChallengeSeal) -> u8 {
+        let bit = u64::from(seal.bit());
+        if self.0 & (bit << 32) != 0 {
+            3
+        } else if self.0 & (bit << 16) != 0 {
+            2
+        } else {
+            u8::from(self.has(seal))
+        }
+    }
+
+    fn set_tier(&mut self, seal: ChallengeSeal, tier: u8) {
+        let bit = u64::from(seal.bit());
+        self.0 &= !(bit | bit << 16 | bit << 32);
+        if tier > 0 {
+            self.0 |= bit | (bit << (16 * (tier - 1)));
+        }
     }
 
     pub fn toggle(&mut self, seal: ChallengeSeal) {
-        self.0 ^= seal.bit();
+        self.set_tier(seal, u8::from(!self.has(seal)));
+    }
+
+    pub fn cycle(&mut self, seal: ChallengeSeal) {
+        self.set_tier(seal, (self.tier(seal) + 1) % (seal.max_tier() + 1));
+    }
+
+    pub fn unlocked(self, open: Self) -> Self {
+        let mask = open.0 & 0xffff;
+        Self(self.0 & (mask | mask << 16 | mask << 32))
     }
 
     pub fn count(self) -> u32 {
-        self.0.count_ones()
+        (self.0 & 0xffff).count_ones()
+    }
+
+    pub fn description(self, seal: ChallengeSeal) -> &'static str {
+        use ChallengeSeal::*;
+        match (seal, self.tier(seal)) {
+            (AllRisk, 2) => "Two extra squads in regular chambers",
+            (AllRisk, 3) => "Three extra squads in regular chambers",
+            (RicochetOnly, 2) => "Shells only hurt after two bounces",
+            (RicochetOnly, 3) => "Shells only hurt after three bounces",
+            (BowlingAlley, 2) => "Four extra boulders per chamber",
+            (BowlingAlley, 3) => "Six extra boulders per chamber",
+            (GameSpeed, 2) => "Combat runs 50% faster",
+            (GameSpeed, 3) => "Combat runs 75% faster",
+            (EnemySpeed, 2) => "Enemies move 60% faster",
+            (EnemySpeed, 3) => "Enemies move 90% faster",
+            (FastAttacks, 2) => "Enemy attacks and reloads run 60% faster",
+            (FastAttacks, 3) => "Enemy attacks and reloads run 90% faster",
+            (ExtraChargers, 2) => "Four Ember-Chargers join each chamber",
+            (ExtraChargers, 3) => "Six Ember-Chargers join each chamber",
+            (MoreBullets, 2) => "Enemy volleys fire three waves",
+            (MoreBullets, 3) => "Enemy volleys fire four waves",
+            (PerfectCatch, 2) => "Ordinary catches hurt · 25% less time",
+            (PerfectCatch, 3) => "Ordinary catches hurt · 50% less time",
+            _ => seal.desc(),
+        }
     }
 
     /// The marginal score bonus when this seal is enabled alongside this selection.
@@ -233,7 +313,7 @@ impl SealSet {
         if seal == ChallengeSeal::LockedLoadout && self.has(ChallengeSeal::PureKinetic) {
             return 0;
         }
-        seal.bonus_percent()
+        seal.bonus_percent() * u32::from(self.tier(seal).max(1))
     }
 
     /// What scores are multiplied by, in percent: 100 with no seals, and the bonuses add up.
@@ -247,9 +327,21 @@ impl SealSet {
 
     /// The set a `key` was made from. Codes it does not know are left out.
     pub fn from_key(key: &str) -> Self {
-        key.split('+')
-            .filter_map(|code| ChallengeSeal::ALL.into_iter().find(|s| s.code() == code))
-            .fold(Self::NONE, |set, seal| Self(set.0 | seal.bit()))
+        let mut result = Self::NONE;
+        for code in key.split('+') {
+            if let Some((seal, tier)) = Self::decode(code) {
+                result.set_tier(seal, tier);
+            }
+        }
+        result
+    }
+
+    pub fn decode(code: &str) -> Option<(ChallengeSeal, u8)> {
+        ChallengeSeal::ALL.into_iter().find_map(|seal| {
+            (1..=seal.max_tier())
+                .find(|&tier| seal.tier_code(tier) == code)
+                .map(|tier| (seal, tier))
+        })
     }
 
     /// Deterministic compact key for leaderboards (empty when no seals are active).
@@ -260,7 +352,7 @@ impl SealSet {
         ChallengeSeal::ALL
             .into_iter()
             .filter(|&s| self.has(s))
-            .map(ChallengeSeal::code)
+            .map(|s| s.tier_code(self.tier(s)))
             .collect::<Vec<_>>()
             .join("+")
     }
@@ -273,6 +365,10 @@ impl SealSet {
         if self.count() == 1
             && let Some(seal) = ChallengeSeal::ALL.into_iter().find(|&s| self.has(s))
         {
+            let tier = self.tier(seal);
+            if tier > 1 {
+                return format!("{} · TIER {tier}", seal.label().to_uppercase());
+            }
             return seal.label().to_uppercase();
         }
         format!("{} CHALLENGES", self.count())
@@ -487,6 +583,34 @@ mod tests {
             SealSet::from_key("GS+ES+FA+EC+MB+PC+HD").score_percent(),
             180
         );
+    }
+
+    #[test]
+    fn tiers_cycle_without_inflating_seal_counts_or_leaderboard_keys() {
+        let mut max = SealSet::NONE;
+        for seal in ChallengeSeal::ALL {
+            let mut selected = SealSet::NONE;
+            for tier in 1..=seal.max_tier() {
+                selected.cycle(seal);
+                max.cycle(seal);
+                assert_eq!(selected.tier(seal), tier);
+                assert_eq!(selected.count(), 1);
+                assert_eq!(
+                    selected.score_percent(),
+                    100 + seal.bonus_percent() * u32::from(tier)
+                );
+                assert_eq!(SealSet::from_key(&selected.key()), selected);
+                assert_eq!(max.unlocked(SealSet::single(seal)), selected);
+            }
+            selected.cycle(seal);
+            assert_eq!(selected, SealSet::NONE);
+        }
+        assert_eq!(max.count(), 15);
+        assert_eq!(max.key().len(), 44);
+        assert_eq!(max.score_percent(), 445);
+        assert_eq!(SealSet::from_key(&max.key()), max);
+        assert_eq!(max.unlocked(SealSet::ALL), max);
+        assert_eq!(max.unlocked(SealSet::NONE), SealSet::NONE);
     }
 
     #[test]

@@ -617,11 +617,8 @@ impl World {
             .filter_map(|e| Some((e.body.pos, e.mind.drop_radius(&e.body)?)))
             .collect();
         let peers: Vec<Peer> = shells.iter().map(Shell::peer).collect();
-        let attack_speed = if self.seals.has(ChallengeSeal::FastAttacks) {
-            1.3
-        } else {
-            1.0
-        };
+        let attack_speed = 1.0 + 0.3 * f32::from(self.seals.tier(ChallengeSeal::FastAttacks));
+        let repeats = self.seals.tier(ChallengeSeal::MoreBullets);
         let senses = Senses {
             dt,
             attack_dt: dt * attack_speed,
@@ -658,17 +655,19 @@ impl World {
             } else {
                 let first = fx.shots.len();
                 e.mind.step(body, &senses, &mut fx);
-                if body.foe && self.seals.has(ChallengeSeal::MoreBullets) {
-                    self.follow_ups.extend(
-                        fx.shots[first..]
-                            .iter()
-                            .filter(|shot| !shot.friendly)
-                            .map(|&shot| FollowUp {
-                                shot,
-                                owner: body.uid,
-                                delay: 0.18 / attack_speed,
-                            }),
-                    );
+                if body.foe {
+                    for wave in 1..=repeats {
+                        self.follow_ups.extend(
+                            fx.shots[first..]
+                                .iter()
+                                .filter(|shot| !shot.friendly)
+                                .map(|&shot| FollowUp {
+                                    shot,
+                                    owner: body.uid,
+                                    delay: 0.18 * f32::from(wave) / attack_speed,
+                                }),
+                        );
+                    }
                 }
             }
         }
@@ -758,8 +757,8 @@ impl World {
                 body.vel = Vec2::ZERO;
                 continue;
             }
-            let speed = if body.foe && self.seals.has(ChallengeSeal::EnemySpeed) {
-                1.3
+            let speed = if body.foe {
+                1.0 + 0.3 * f32::from(self.seals.tier(ChallengeSeal::EnemySpeed))
             } else {
                 1.0
             };
