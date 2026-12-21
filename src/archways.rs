@@ -241,16 +241,7 @@ fn rebuild(
 
             // The parts that change between the locked look and the open one. Lighting spawns
             // both, and each open part retires its locked twin as it arrives.
-            let looks: &[bool] = if lighting {
-                &[false, true]
-            } else if open {
-                &[true]
-            } else {
-                &[false]
-            };
-            let mut locked = Vec::new();
-            let mut lit_parts = Vec::new();
-            for &lit in looks {
+            let mut spawn_look = |lit: bool| {
                 // A twin on its way out sits a hair back, so that the two never flicker.
                 let sunk = if lighting && !lit { 0.006 } else { 0.0 };
 
@@ -314,8 +305,7 @@ fn rebuild(
                         .id()
                 });
 
-                let mut spawned = vec![inlay, runner, left, right];
-                if !arch.shell.is_empty() {
+                let orb = (!arch.shell.is_empty()).then(|| {
                     // Trinkets use their dedicated geometric relic mesh; shells use the Balatro
                     // edition orb preview.
                     let (core, rim, edition, glow) = if arch.is_mod {
@@ -372,15 +362,13 @@ fn rebuild(
                             MeshMaterial3d(style.brass.clone()),
                         ));
                     }
-                    spawned.push(orb);
-                }
-                if lit {
-                    lit_parts = spawned;
-                } else {
-                    locked = spawned;
-                }
-            }
-            if !arch.shell.is_empty() {
+                    orb
+                });
+                ([inlay, runner, left, right], orb)
+            };
+            let locked = lighting.then(|| spawn_look(false));
+            let ([inlay, runner, left, right], orb) = spawn_look(open);
+            if orb.is_some() {
                 commands.entity(root).with_child((
                     RewardHalo(phase),
                     Mesh3d(halo_mesh.clone()),
@@ -437,7 +425,7 @@ fn rebuild(
                     ))
                     .id();
 
-                if lighting {
+                if let Some(([old_inlay, old_runner, old_left, old_right], old_orb)) = locked {
                     let turn = gate_wait(i);
                     let mut bring_in =
                         |part: Entity, at: f32, secs: f32, motion, replaces, splash| {
@@ -453,17 +441,16 @@ fn rebuild(
                             ));
                         };
                     let grow = |axes, pivot, rest| Motion::Grow { axes, pivot, rest };
-                    let [inlay, runner, left, right, orb] = [0, 1, 2, 3, 4].map(|k| lit_parts[k]);
                     let strip = grow(Vec3::X, Vec3::ZERO, Vec3::new(0.0, SPRING, 0.54));
-                    bring_in(inlay, STRIP_AT, 0.25, strip, Some(locked[0]), None);
+                    bring_in(inlay, STRIP_AT, 0.25, strip, Some(old_inlay), None);
                     // Unrolls from the gate into the room.
                     let floor = grow(
                         Vec3::Z,
                         Vec3::new(0.0, 0.0, -1.175),
                         Vec3::new(0.0, 0.025, 1.25),
                     );
-                    bring_in(runner, FLOOR_AT, 0.35, floor, Some(locked[1]), None);
-                    for (part, old, sx) in [(left, locked[2], -0.56), (right, locked[3], 0.56)] {
+                    bring_in(runner, FLOOR_AT, 0.35, floor, Some(old_runner), None);
+                    for (part, old, sx) in [(left, old_left, -0.56), (right, old_right, 0.56)] {
                         let arm = grow(Vec3::X, Vec3::ZERO, Vec3::new(sx, 0.032, 1.55));
                         bring_in(part, FLOOR_AT + 0.25, 0.25, arm, Some(old), None);
                     }
@@ -475,7 +462,9 @@ fn rebuild(
                     );
                     let foot = Vec2::new(arch.pos.x, arch.pos.y + INSIDE_OFFSET_Z + 0.3);
                     bring_in(veil, VEIL_AT, 0.35, pour, None, Some((foot, theme_color)));
-                    bring_in(orb, ORB_AT, 0.4, Motion::Swell, Some(locked[4]), None);
+                    if let Some(orb) = orb {
+                        bring_in(orb, ORB_AT, 0.4, Motion::Swell, old_orb, None);
+                    }
                 }
             }
         }
@@ -554,5 +543,53 @@ fn animate(
         if (light.intensity - wanted).abs() > 25.0 || (wanted == 0.0 && light.intensity != 0.0) {
             light.intensity = wanted;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shading::{Floor, StoneMat};
+    use sim::modes::{ChallengeSeal, GameMode};
+
+    #[test]
+    fn clearing_with_all_seals_opens_the_gate_without_a_reward_orb() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/content");
+        let catalog = sim::registry::Catalog::load(&root).unwrap();
+        let shape = catalog
+            .content
+            .shapes
+            .iter()
+            .find(|s| s.id == crate::session::DEFAULT_SHAPE)
+            .unwrap();
+        let mut session = Session::new(shape, &catalog, crate::session::FIXED_SEED);
+        session.run.selected_seals = Default::default();
+        for seal in ChallengeSeal::ALL {
+            session.run.selected_seals.toggle(seal);
+        }
+        session.start_mode_run(GameMode::Endless, &catalog);
+        assert_eq!(session.run.archways.len(), 1);
+        assert!(session.run.archways[0].shell.is_empty());
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+            .init_asset::<Surface>()
+            .init_asset::<Floor>()
+            .init_asset::<StoneMat>()
+            .init_asset::<EditionMat>()
+            .init_asset::<Image>()
+            .init_asset::<Mesh>()
+            .init_asset::<FxMat>()
+            .insert_resource(session)
+            .insert_resource(GameContent(catalog))
+            .add_plugins(crate::style::plugin)
+            .add_systems(Update, rebuild);
+        app.update();
+        app.world_mut().resource_mut::<Session>().game.world.cleared = true;
+        app.update();
+        let world = app.world_mut();
+        // Inlay, runner, two chevrons and the portal veil still animate.
+        assert_eq!(world.query::<&Arrive>().iter(world).count(), 5);
+        assert_eq!(world.query::<&RewardOrb>().iter(world).count(), 0);
     }
 }

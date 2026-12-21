@@ -170,6 +170,7 @@ Chosen during Phase 2, open to change:
   predicted, the short guide fades with distance.
 - Every shot warning is traced with `sim/trace.rs`, the rule shots fly by. Hostile shots are
   ivory with a vermilion band; turned ones show two open arcs.
+- Exits without a shell reward still animate their threshold, chevrons and veil on room clear.
 - An enemy with `per_room` first appears alone among swarmers at its `min_depth`.
 - A chasm is placed with a skater-wide lane between it and any wall.
 - The Bell-Drone's "shield-charge" is 2 s of protection until shields exist in Phase 5.

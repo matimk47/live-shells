@@ -2,6 +2,11 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Challenge exit crash (2026-12-21)
+
+- Fixed the room-clear animation indexing a missing reward orb on exits without rewards.
+- Added a headless regression test that clears the first room with all eight seals equipped.
+
 ## Combat visuals (2026-12-21)
 
 - Softened shot cores, outlines and trails. Matched short and extended aim dashes and faded uncertain paths.
