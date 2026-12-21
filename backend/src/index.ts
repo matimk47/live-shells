@@ -77,7 +77,7 @@ function sanitizeNickname(raw: string): string {
 }
 
 function isValidChallenge(raw: string): boolean {
-  return raw.length <= 32 && /^[A-Z+]*$/.test(raw);
+  return raw.length <= 44 && /^[A-Z+]*$/.test(raw);
 }
 
 function isVersionAtLeast(version: string, minVersion: string): boolean {

@@ -328,7 +328,7 @@ impl Behavior for TwinPendulum {
             self.aim_fan(body, senses);
         }
         let was = self.left;
-        self.left -= senses.dt;
+        self.left -= senses.attack_dt;
         if mine && was > LOCK_SECS && self.left <= LOCK_SECS {
             fx.events.push(Event::Committed {
                 uid: body.uid,
@@ -336,9 +336,9 @@ impl Behavior for TwinPendulum {
             });
         }
         self.held = match self.held {
-            _ if beat == Beat::Hold => Some(self.held.unwrap_or(0.0) + senses.dt),
+            _ if beat == Beat::Hold => Some(self.held.unwrap_or(0.0) + senses.attack_dt),
             // A moment over, so that a blow on the last step still counts.
-            Some(held) if held < HOLD_SECS + 0.3 => Some(held + senses.dt),
+            Some(held) if held < HOLD_SECS + 0.3 => Some(held + senses.attack_dt),
             _ => {
                 self.paid = false;
                 None

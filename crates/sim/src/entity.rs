@@ -236,6 +236,9 @@ impl Peer {
 
 pub struct Senses<'a> {
     pub dt: f32,
+    /// Clock for enemy attack cycles. Movement and status durations use dt.
+    pub attack_dt: f32,
+    pub hazards_hurt: bool,
     /// Scales reload timers only, so telegraphs stay as long as they are written.
     pub tempo: f32,
     pub time: f32,
@@ -253,6 +256,8 @@ pub struct Senses<'a> {
 /// Changes a behaviour asks the world to make after it has had its turn.
 #[derive(Debug, Default)]
 pub struct Effects {
+    /// World hazards that touch the skater.
+    pub player_hits: Vec<Vec2>,
     pub shots: Vec<Shot>,
     pub shards: Vec<Shard>,
     pub impacts: Vec<Impact>,

@@ -257,7 +257,7 @@ impl Behavior for Sentinel {
         }
 
         if self.aiming.is_none() {
-            self.wait -= senses.dt * senses.tempo;
+            self.wait -= senses.attack_dt * senses.tempo;
             if self.wait > 0.0
                 || dist > SENTINEL_RANGE
                 || !senses.arena.line_clear(body.pos, senses.player_pos)
@@ -266,7 +266,9 @@ impl Behavior for Sentinel {
             }
             body.facing = radial;
         }
-        let left = self.aiming.map_or(self.telegraph, |left| left - senses.dt);
+        let left = self
+            .aiming
+            .map_or(self.telegraph, |left| left - senses.attack_dt);
         if left > SENTINEL_LOCK_SECS {
             body.facing = radial;
         }
@@ -443,7 +445,7 @@ impl Behavior for BellDrone {
             self.spin += senses.dt * 0.85 * sign;
         }
         if let Some(left) = self.telegraph {
-            let next = left - senses.dt;
+            let next = left - senses.attack_dt;
             if left > DRONE_LOCK_SECS && next <= DRONE_LOCK_SECS {
                 fx.events.push(Event::Committed {
                     uid: body.uid,
@@ -470,7 +472,7 @@ impl Behavior for BellDrone {
                 self.telegraph = Some(next);
             }
         } else {
-            self.wait -= senses.dt * senses.tempo;
+            self.wait -= senses.attack_dt * senses.tempo;
             if self.wait <= 0.0 && dist < 18.5 {
                 self.telegraph = Some(DRONE_BURST_TELEGRAPH);
             }
@@ -657,7 +659,7 @@ impl Behavior for Charger {
                 }
             }
             ChargerState::Windup { left, .. } => {
-                let next = left - senses.dt;
+                let next = left - senses.attack_dt;
                 body.facing = radial;
                 // Slight dramatic pullback crouch while priming the core.
                 steer(body, -radial * 1.4, 14.0, senses.dt);
@@ -682,7 +684,7 @@ impl Behavior for Charger {
                 }
             }
             ChargerState::Rush { mut dir, left } => {
-                let next = left - senses.dt;
+                let next = left - senses.attack_dt;
                 // Homing-missile steering with capped turn rate: curves menacingly toward a
                 // running target, yet a crisp perpendicular dash or pillar wrap jukes it past!
                 let angle_err = dir.angle_to(radial);
@@ -919,7 +921,7 @@ impl Behavior for PrismLancer {
                 let wish = navigate(body, senses, move_goal, 3.2);
                 steer(body, wish, 5.5, senses.dt);
 
-                let next = wait - senses.dt * senses.tempo;
+                let next = wait - senses.attack_dt * senses.tempo;
                 if next <= 0.0
                     && dist <= 24.0
                     && senses.arena.line_clear(body.pos, senses.player_pos)
@@ -952,7 +954,7 @@ impl Behavior for PrismLancer {
                     false,
                     &mut fx.lasers,
                 );
-                let next = left - senses.dt;
+                let next = left - senses.attack_dt;
                 if next <= 0.0 {
                     fx.events.push(Event::Committed {
                         uid: body.uid,
@@ -996,7 +998,7 @@ impl Behavior for PrismLancer {
                     true,
                     &mut fx.lasers,
                 );
-                let next = left - senses.dt;
+                let next = left - senses.attack_dt;
                 if next <= 0.0 {
                     self.state = LaserState::Cool {
                         wait: self.cooldown_secs,

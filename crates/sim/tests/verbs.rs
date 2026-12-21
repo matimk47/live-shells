@@ -1690,3 +1690,106 @@ fn a_wounded_weaver_moves_its_panel_between_sockets_and_fires_no_ring() {
     run(&mut game, 1.0);
     assert!(weaver_panel(&game).distance(first) >= 6.0);
 }
+
+#[test]
+fn challenge_speed_and_attack_timing_are_independent() {
+    use sim::modes::{ChallengeSeal, SealSet};
+
+    let catalog = catalog();
+    let mut standard = room();
+    let mut movement = room();
+    movement.world.seals = SealSet::single(ChallengeSeal::EnemySpeed);
+    let at = Vec2::new(0.0, -3.0);
+    for game in [&mut standard, &mut movement] {
+        place(game, &catalog, "pebble_bot", at.x, at.y);
+        run(game, 0.35);
+    }
+    let distance = |game: &Game| game.world.bodies().next().unwrap().pos.distance(at);
+    assert!(distance(&movement) > distance(&standard) * 1.2);
+
+    let first_volley = |seals| {
+        let mut game = room();
+        game.world.seals = seals;
+        place(&mut game, &catalog, "stone_sentinel", 0.0, 0.0);
+        let mut events = Vec::new();
+        for tick in 1..=600 {
+            game.step(&Input::default(), DT, &mut events);
+            if !game.world.shots.is_empty() {
+                return (tick, game);
+            }
+        }
+        panic!("sentinel never fired");
+    };
+    let (baseline, _) = first_volley(SealSet::NONE);
+    let (earlier, mut attacking) = first_volley(SealSet::from_key("FA+MB"));
+    assert!(earlier < baseline);
+    let initial = attacking.world.shots.len();
+    run(&mut attacking, 0.19);
+    assert_eq!(attacking.world.shots.len(), initial * 2);
+}
+
+#[test]
+fn challenge_catch_damage_waits_for_the_late_tap() {
+    use sim::modes::{ChallengeSeal, SealSet};
+
+    for perfect in [false, true] {
+        let mut game = room();
+        game.player.invuln = 0.0;
+        game.world.seals = SealSet::single(ChallengeSeal::PerfectCatch);
+        let at = game.player.pos + Vec2::X * 0.2;
+        rest(&mut game, 0, at.x, at.y);
+        assert!(recall(&mut game).contains(&Event::Caught { shell: 0 }));
+        run(&mut game, 0.02);
+        assert_eq!(game.player.petals, 3);
+        if perfect {
+            let events = step(
+                &mut game,
+                Input {
+                    dash: true,
+                    ..Input::default()
+                },
+            );
+            assert!(events.contains(&Event::PerfectCatch { shell: 0 }));
+        }
+        let events = run(&mut game, 0.25);
+        assert_eq!(game.player.petals, if perfect { 3 } else { 2 });
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| matches!(e, Event::PlayerHit { .. }))
+                .count(),
+            usize::from(!perfect)
+        );
+    }
+}
+
+#[test]
+fn challenge_hazards_hurt_but_player_shells_stay_safe() {
+    use sim::modes::{ChallengeSeal, SealSet};
+
+    let catalog = catalog();
+    for seals in [SealSet::NONE, SealSet::single(ChallengeSeal::HazardDamage)] {
+        let dangerous = !seals.is_empty();
+        let mut game = room();
+        game.world.seals = seals;
+        game.player.invuln = 0.0;
+        let pos = game.player.pos;
+        rest(&mut game, 0, pos.x + 0.2, pos.y);
+        recall(&mut game);
+        run(&mut game, 0.15);
+        assert_eq!(game.player.petals, 3);
+
+        place(&mut game, &catalog, "stone_boulder", pos.x, pos.y);
+        run(&mut game, DT);
+        assert_eq!(game.player.petals, if dangerous { 2 } else { 3 });
+
+        let mut game = room();
+        game.world.seals = seals;
+        game.player.invuln = 0.0;
+        let mut shot = Shot::new(game.player.pos, Vec2::X);
+        shot.friendly = true;
+        game.world.shots.push(shot);
+        run(&mut game, DT);
+        assert_eq!(game.player.petals, if dangerous { 2 } else { 3 });
+    }
+}

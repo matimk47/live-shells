@@ -82,7 +82,7 @@ impl GameMode {
 
 /// Combinable challenge modifiers toggled via the Hub's East Challenge Seal Braziers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[repr(u8)]
+#[repr(u16)]
 pub enum ChallengeSeal {
     PureKinetic = 1 << 0,
     OneShell = 1 << 1,
@@ -92,10 +92,17 @@ pub enum ChallengeSeal {
     LockedLoadout = 1 << 5,
     BowlingAlley = 1 << 6,
     Conductive = 1 << 7,
+    GameSpeed = 1 << 8,
+    EnemySpeed = 1 << 9,
+    FastAttacks = 1 << 10,
+    ExtraChargers = 1 << 11,
+    MoreBullets = 1 << 12,
+    PerfectCatch = 1 << 13,
+    HazardDamage = 1 << 14,
 }
 
 impl ChallengeSeal {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 15] = [
         Self::PureKinetic,
         Self::OneShell,
         Self::GlassPetal,
@@ -104,14 +111,27 @@ impl ChallengeSeal {
         Self::LockedLoadout,
         Self::BowlingAlley,
         Self::Conductive,
+        Self::GameSpeed,
+        Self::EnemySpeed,
+        Self::FastAttacks,
+        Self::ExtraChargers,
+        Self::MoreBullets,
+        Self::PerfectCatch,
+        Self::HazardDamage,
     ];
 
-    pub fn bit(self) -> u8 {
-        self as u8
+    pub fn bit(self) -> u16 {
+        self as u16
     }
 
     pub fn code(self) -> &'static str {
         match self {
+            Self::HazardDamage => "HD",
+            Self::PerfectCatch => "PC",
+            Self::MoreBullets => "MB",
+            Self::ExtraChargers => "EC",
+            Self::FastAttacks => "FA",
+            Self::EnemySpeed => "ES",
             Self::PureKinetic => "PK",
             Self::OneShell => "OS",
             Self::GlassPetal => "GP",
@@ -120,20 +140,33 @@ impl ChallengeSeal {
             Self::LockedLoadout => "LL",
             Self::BowlingAlley => "BA",
             Self::Conductive => "CD",
+            Self::GameSpeed => "GS",
         }
     }
 
     /// What the seal adds to every point scored, in percent.
     pub fn bonus_percent(self) -> u32 {
         match self {
+            Self::HazardDamage => 15,
+            Self::PerfectCatch => 15,
+            Self::MoreBullets => 10,
+            Self::ExtraChargers => 10,
+            Self::FastAttacks => 10,
+            Self::EnemySpeed => 10,
             Self::GlassPetal | Self::RicochetOnly | Self::OneShell => 15,
-            Self::PureKinetic | Self::AllRisk => 10,
+            Self::PureKinetic | Self::AllRisk | Self::GameSpeed => 10,
             Self::LockedLoadout | Self::BowlingAlley | Self::Conductive => 5,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::HazardDamage => "Hazard Damage",
+            Self::PerfectCatch => "Perfect Catch",
+            Self::MoreBullets => "More Bullets",
+            Self::ExtraChargers => "Extra Chargers",
+            Self::FastAttacks => "Fast Attacks",
+            Self::EnemySpeed => "Enemy Speed",
             Self::PureKinetic => "Basic Shells",
             Self::OneShell => "One Shell",
             Self::GlassPetal => "One Hit",
@@ -142,11 +175,18 @@ impl ChallengeSeal {
             Self::LockedLoadout => "No Swapping",
             Self::BowlingAlley => "Bowling Alley",
             Self::Conductive => "Shock Shells",
+            Self::GameSpeed => "Game Speed",
         }
     }
 
     pub fn desc(self) -> &'static str {
         match self {
+            Self::HazardDamage => "Hazards and reflected bullets can hurt you",
+            Self::PerfectCatch => "Ordinary catches cost a petal",
+            Self::MoreBullets => "Enemy volleys fire a second wave",
+            Self::ExtraChargers => "Two Ember-Chargers join each chamber",
+            Self::FastAttacks => "Enemy attacks and reloads run 30% faster",
+            Self::EnemySpeed => "Enemies move 30% faster",
             Self::PureKinetic => "Only the plain starting shell",
             Self::OneShell => "You carry just one shell",
             Self::GlassPetal => "A single hit and you fall",
@@ -155,19 +195,21 @@ impl ChallengeSeal {
             Self::LockedLoadout => "Bring Practice shells; doors never swap",
             Self::BowlingAlley => "Extra boulders in every chamber",
             Self::Conductive => "Every shell gives an electric shock",
+            Self::GameSpeed => "Combat runs 25% faster",
         }
     }
 }
 
 /// Bitmask of active [`ChallengeSeal`]s.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct SealSet(pub u8);
+pub struct SealSet(pub u16);
 
 impl SealSet {
     pub const NONE: Self = Self(0);
+    pub const ALL: Self = Self((1 << ChallengeSeal::ALL.len()) - 1);
 
     pub const fn single(seal: ChallengeSeal) -> Self {
-        Self(seal as u8)
+        Self(seal as u16)
     }
 
     pub fn is_empty(self) -> bool {
@@ -186,12 +228,20 @@ impl SealSet {
         self.0.count_ones()
     }
 
+    /// The marginal score bonus when this seal is enabled alongside this selection.
+    pub fn bonus_percent(self, seal: ChallengeSeal) -> u32 {
+        if seal == ChallengeSeal::LockedLoadout && self.has(ChallengeSeal::PureKinetic) {
+            return 0;
+        }
+        seal.bonus_percent()
+    }
+
     /// What scores are multiplied by, in percent: 100 with no seals, and the bonuses add up.
     pub fn score_percent(self) -> u32 {
         100 + ChallengeSeal::ALL
             .into_iter()
             .filter(|&s| self.has(s))
-            .map(ChallengeSeal::bonus_percent)
+            .map(|seal| self.bonus_percent(seal))
             .sum::<u32>()
     }
 
@@ -418,6 +468,25 @@ mod tests {
         let blitz = RunRules::for_mode(GameMode::Blitz, SealSet::NONE);
         assert_eq!(blitz.combo_decay_secs, Some(COMBO_WINDOW_SECS));
         assert!(blitz.is_finale_depth(9));
+    }
+
+    #[test]
+    fn seal_keys_preserve_old_bits_and_round_trip_all_combinations() {
+        let legacy = "PK+OS+GP+AR+RO+LL+BA+CD";
+        assert_eq!(SealSet(255).key(), legacy);
+        assert_eq!(SealSet::from_key(legacy), SealSet(255));
+        assert_eq!(SealSet::ALL.key().len(), 44);
+
+        for bits in 0..=SealSet::ALL.0 {
+            let seals = SealSet(bits);
+            assert_eq!(SealSet::from_key(&seals.key()), seals);
+        }
+        assert_eq!(SealSet::from_key("PK+LL").score_percent(), 110);
+        assert_eq!(SealSet::from_key("LL").score_percent(), 105);
+        assert_eq!(
+            SealSet::from_key("GS+ES+FA+EC+MB+PC+HD").score_percent(),
+            180
+        );
     }
 
     #[test]

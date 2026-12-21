@@ -201,7 +201,7 @@ impl Behavior for BastionCrab {
         self.stance = match self.stance {
             Stance::Roam { wait } => {
                 self.plate_angle = turning;
-                let wait = wait - senses.dt * senses.tempo;
+                let wait = wait - senses.attack_dt * senses.tempo;
                 if wait <= 0.0 {
                     let next = self.attack(body, senses);
                     if matches!(next, Stance::Braced { .. }) {
@@ -216,7 +216,7 @@ impl Behavior for BastionCrab {
                 }
             }
             Stance::Ring { left, enraged } => {
-                let next = left - senses.dt;
+                let next = left - senses.attack_dt;
                 // The spokes stop turning for the last moment.
                 if next > RING_LOCK_SECS {
                     self.plate_angle = turning;
@@ -241,9 +241,9 @@ impl Behavior for BastionCrab {
                 }
             }
             Stance::Turn { left, brace } => {
-                let next = left - senses.dt;
+                let next = left - senses.attack_dt;
                 let gap = self.to_front_ahead(brace.front);
-                self.plate_angle += gap * (senses.dt / left.max(senses.dt)).min(1.0);
+                self.plate_angle += gap * (senses.attack_dt / left.max(senses.attack_dt)).min(1.0);
                 if next <= 0.0 {
                     fx.events.push(Event::Committed {
                         uid: body.uid,
@@ -258,10 +258,10 @@ impl Behavior for BastionCrab {
                 }
             }
             Stance::Braced { left, brace } => {
-                let next = left - senses.dt;
-                let settle = (left - (BRACE_SECS - SETTLE_SECS)).max(senses.dt);
+                let next = left - senses.attack_dt;
+                let settle = (left - (BRACE_SECS - SETTLE_SECS)).max(senses.attack_dt);
                 let gap = self.to_front(brace.front);
-                self.plate_angle += gap * (senses.dt / settle).min(1.0);
+                self.plate_angle += gap * (senses.attack_dt / settle).min(1.0);
                 if next <= 0.0 {
                     let speed = if enraged { 11.4 } else { 10.2 };
                     Self::volley(body, speed, Self::fan(brace.aim), fx);
@@ -274,7 +274,7 @@ impl Behavior for BastionCrab {
                 }
             }
             Stance::Folded { left } => {
-                let next = left - senses.dt;
+                let next = left - senses.attack_dt;
                 if next <= 0.0 {
                     Stance::Roam {
                         wait: if enraged { 0.9 } else { 1.4 },

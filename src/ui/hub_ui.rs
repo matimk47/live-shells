@@ -40,6 +40,11 @@ struct ActiveSealsText;
 struct SealsOverlay;
 
 #[derive(Component)]
+struct SealSummary;
+
+const SEALS_PER_PAGE: usize = 5;
+
+#[derive(Component)]
 struct SealRow(usize);
 
 #[derive(Component)]
@@ -319,9 +324,13 @@ fn seals_hint_text(device: InputDevice) -> &'static str {
     }
 }
 
+fn seal_open(session: &Session, profiles: &ProfileStore, seal: ChallengeSeal) -> bool {
+    session.staged_seals || achievements::seal_open(profiles.active(), seal)
+}
+
 /// Turns a seal on or off, if the profile has unsealed it.
 fn toggle_seal(session: &mut Session, profiles: &ProfileStore, seal: ChallengeSeal) {
-    if achievements::seal_open(profiles.active(), seal) {
+    if seal_open(session, profiles, seal) {
         session.run.selected_seals.toggle(seal);
     }
 }
@@ -418,11 +427,12 @@ fn sync_seals_overlay(
     fonts: Res<UiFonts>,
     mut art: Art,
     existing: Query<Entity, With<SealsOverlay>>,
-    mut rows: Query<(&SealRow, &mut MaterialNode<SlabMaterial>), Without<SealRowGem>>,
+    mut rows: Query<(&SealRow, &mut Node, &mut MaterialNode<SlabMaterial>), Without<SealRowGem>>,
     mut gems: Query<(&SealRowGem, &mut MaterialNode<SlabMaterial>), Without<SealRow>>,
-    mut lines: Query<(&SealLine, &mut TextColor), Without<SealRowCheck>>,
+    mut lines: Query<(&SealLine, &mut Text, &mut TextColor), Without<SealRowCheck>>,
     mut checks: Query<(&SealRowCheck, &mut Text, &mut TextColor)>,
     mut hints: Query<(Entity, &mut Legend), With<SealsHint>>,
+    mut summary: Query<&mut Text, (With<SealSummary>, Without<SealLine>, Without<SealRowCheck>)>,
 ) {
     if *panel != Panel::Seals {
         for entity in &existing {
@@ -434,25 +444,17 @@ fn sync_seals_overlay(
     if existing.is_empty() {
         let (root, frame) = panel_frame(&mut commands, &art.kit, &fonts, 560.0, "CHALLENGES");
         commands.entity(root).insert(SealsOverlay);
-        let sub = kit::text(
-            &mut commands,
-            &fonts.ui,
-            "Extra rules for your next run. Each one raises your score.",
-            12.5,
-            TEXT_BRASS,
-        );
-        commands.entity(sub).insert(Node {
-            align_self: AlignSelf::Center,
-            ..default()
-        });
-        commands.entity(frame).add_child(sub);
-
         for (i, seal) in ChallengeSeal::ALL.into_iter().enumerate() {
-            let open = achievements::seal_open(profiles.active(), seal);
+            let open = seal_open(&session, &profiles, seal);
             let row = commands
                 .spawn((
                     SealRow(i),
                     Node {
+                        display: if i / SEALS_PER_PAGE == ui.focus / SEALS_PER_PAGE {
+                            Display::Flex
+                        } else {
+                            Display::None
+                        },
                         width: percent(100),
                         justify_content: JustifyContent::SpaceBetween,
                         align_items: AlignItems::Center,
@@ -500,13 +502,7 @@ fn sync_seals_overlay(
                 &fonts.display,
                 15.0,
             );
-            line(
-                &mut commands,
-                SealText::Desc,
-                &format!("{} · +{}% score", seal.desc(), seal.bonus_percent()),
-                &fonts.ui,
-                12.0,
-            );
+            line(&mut commands, SealText::Desc, seal.desc(), &fonts.ui, 12.0);
             if !open {
                 let needed = achievements::requirement(Reward::Seal(seal));
                 line(
@@ -535,6 +531,40 @@ fn sync_seals_overlay(
             commands.entity(frame).add_child(row);
         }
 
+        let pager = commands
+            .spawn(Node {
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                ..default()
+            })
+            .id();
+        let summary = kit::text(&mut commands, &fonts.ui, "", 13.0, TEXT_BRASS);
+        commands.entity(summary).insert(SealSummary);
+        for (direction, label) in [(-1, "‹ Previous"), (1, "Next ›")] {
+            let button = commands
+                .spawn((
+                    Node {
+                        padding: Slab::Tile.pad(9.0, 3.0),
+                        ..default()
+                    },
+                    art.slab(Slab::Tile),
+                ))
+                .observe(move |_: On<PointerClick>, mut ui: ResMut<SealsUiState>| {
+                    let pages = ChallengeSeal::ALL.len().div_ceil(SEALS_PER_PAGE);
+                    let page = ui.focus / SEALS_PER_PAGE;
+                    ui.focus = (page as isize + direction).rem_euclid(pages as isize) as usize
+                        * SEALS_PER_PAGE;
+                })
+                .id();
+            let text = kit::text(&mut commands, &fonts.ui, label, 13.0, TEXT_IVORY);
+            commands.entity(button).add_child(text);
+            commands.entity(pager).add_child(button);
+            if direction < 0 {
+                commands.entity(pager).add_child(summary);
+            }
+        }
+        commands.entity(frame).add_child(pager);
+
         let hint = kit::legend(&mut commands, &art.kit, &fonts, seals_hint_text(*device));
         commands.entity(hint).insert((
             SealsHint,
@@ -549,7 +579,30 @@ fn sync_seals_overlay(
         commands.entity(frame).add_child(hint);
     }
 
-    for (row, mut slab) in &mut rows {
+    let selected = session.run.selected_seals;
+    let page = ui.focus / SEALS_PER_PAGE;
+    let pages = ChallengeSeal::ALL.len().div_ceil(SEALS_PER_PAGE);
+    if let Ok(mut summary) = summary.single_mut() {
+        let wanted = format!(
+            "{}/{} · {} · SCORE {}",
+            page + 1,
+            pages,
+            selected.label(),
+            format_multiplier(selected.score_percent()),
+        );
+        if summary.0 != wanted {
+            summary.0 = wanted;
+        }
+    }
+    for (row, mut node, mut slab) in &mut rows {
+        let display = if row.0 / SEALS_PER_PAGE == page {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
         let wanted = art.slab(if row.0 == ui.focus {
             Slab::Lit
         } else {
@@ -559,13 +612,25 @@ fn sync_seals_overlay(
             *slab = wanted;
         }
     }
-    for (line, mut color) in &mut lines {
+    for (line, mut text, mut color) in &mut lines {
+        if matches!(line.kind, SealText::Desc) {
+            let seal = ChallengeSeal::ALL[line.row];
+            let bonus = selected.bonus_percent(seal);
+            let wanted = if bonus == 0 {
+                format!("{} · +0% with Basic Shells", seal.desc())
+            } else {
+                format!("{} · +{bonus}% score", seal.desc())
+            };
+            if text.0 != wanted {
+                text.0 = wanted;
+            }
+        }
         color.0 = line.color(line.row == ui.focus);
     }
     for (check, mut text, mut color) in &mut checks {
         let seal = ChallengeSeal::ALL[check.0];
         let active = session.run.selected_seals.has(seal);
-        let wanted = if !achievements::seal_open(profiles.active(), seal) {
+        let wanted = if !seal_open(&session, &profiles, seal) {
             "LOCKED"
         } else if active {
             "ON"

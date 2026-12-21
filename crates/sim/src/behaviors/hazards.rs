@@ -52,6 +52,11 @@ impl Behavior for Chasm {
             }
         }
         fx.cushions.push((body.pos, body.radius, self.cushion));
+        if senses.hazards_hurt
+            && senses.player_pos.distance(body.pos) <= body.radius + player::RADIUS * 0.5
+        {
+            fx.player_hits.push(body.pos);
+        }
         self.near =
             senses.player_pos.distance(body.pos) < body.radius + self.cushion + player::RADIUS;
         let rim = body.radius + shell::RADIUS + 0.15;
@@ -129,6 +134,11 @@ impl Behavior for Vent {
         if self.time_to_puff() > 0.0 {
             self.boosted.clear();
             return;
+        }
+        if senses.hazards_hurt
+            && senses.player_pos.distance(body.pos) <= body.radius + player::RADIUS * 0.5
+        {
+            fx.player_hits.push(body.pos);
         }
         for (index, passing) in senses.shells.iter().enumerate() {
             let moving = matches!(

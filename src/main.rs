@@ -93,6 +93,7 @@ struct Args {
     menu: Option<ui::MenuPage>,
     /// Open one of the full-screen panels.
     panel: Option<ui::Panel>,
+    seals: Option<sim::modes::SealSet>,
     /// Stand still just short of the first door or foe, or at `x,y`.
     near: Option<String>,
     /// Frame the whole room from above.
@@ -137,6 +138,20 @@ impl Args {
                         _ => return Err("--panel needs achievements, leaderboard or seals".into()),
                     });
                 }
+                "--seals" => {
+                    use sim::modes::{ChallengeSeal, SealSet};
+                    let value = args.next().ok_or("--seals needs all or seal codes")?;
+                    parsed.seals = Some(if value == "all" {
+                        SealSet::ALL
+                    } else if value
+                        .split('+')
+                        .all(|code| ChallengeSeal::ALL.iter().any(|seal| seal.code() == code))
+                    {
+                        SealSet::from_key(&value)
+                    } else {
+                        return Err(format!("invalid seal selection {value:?}"));
+                    });
+                }
                 "--overview" => parsed.overview = true,
                 "--near" => parsed.near = Some(args.next().ok_or("--near needs exit, foe or x,y")?),
                 "--size" => {
@@ -152,6 +167,9 @@ impl Args {
                 }
                 other => return Err(format!("unknown argument {other:?}")),
             }
+        }
+        if parsed.seals.is_some() && !parsed.demo {
+            return Err("--seals requires --demo".into());
         }
         Ok(parsed)
     }
@@ -240,7 +258,20 @@ fn main() -> AppExit {
     } else {
         Session::new(shape, &catalog, session::random_seed())
     };
-    if args.demo && (args.region > 0 || args.depth > 0 || args.room.is_some()) {
+    if let Some(seals) = args.seals {
+        session.staged_seals = true;
+        session.run.selected_seals = seals;
+        if !session.in_hub() {
+            session.run.rules =
+                sim::modes::RunRules::for_mode(sim::modes::GameMode::Endless, seals);
+        }
+    }
+    if args.demo
+        && (args.region > 0
+            || args.depth > 0
+            || args.room.is_some()
+            || (!args.hub && args.seals.is_some()))
+    {
         session.jump(&catalog, args.region, args.depth, args.room.as_deref());
     }
     if args.demo && args.cleared {

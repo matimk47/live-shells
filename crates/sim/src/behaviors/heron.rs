@@ -175,7 +175,7 @@ impl Behavior for Heron {
             Stalk::Wait { left } => {
                 steer(body, Vec2::ZERO, 8.0, senses.dt);
                 body.facing = towards;
-                let left = left - senses.dt;
+                let left = left - senses.attack_dt;
                 if left > 0.0 {
                     Stalk::Wait { left }
                 } else if let Some(mut route) =
@@ -196,7 +196,7 @@ impl Behavior for Heron {
                 mut route,
             } => {
                 steer(body, Vec2::ZERO, 8.0, senses.dt);
-                let left = was - senses.dt;
+                let left = was - senses.attack_dt;
                 // While adjusting it follows the skater along the same wall.
                 let found = if left > HOLD_SECS {
                     Self::route(

@@ -3,6 +3,8 @@
 
 use glam::Vec2;
 
+use crate::modes::{ChallengeSeal, SealSet};
+
 use crate::arena::{Arena, SPIKE_DAMAGE};
 use crate::collision::{Hit, closest_on_segment, reflect, segments_distance};
 use crate::content::{Tag, WallKind};
@@ -185,11 +187,20 @@ impl Default for Tempo {
     }
 }
 
+#[derive(Debug)]
+struct FollowUp {
+    shot: Shot,
+    owner: u32,
+    delay: f32,
+}
+
 #[derive(Debug, Default)]
 pub struct World {
+    pub seals: SealSet,
     pub tempo: Tempo,
     pub entities: Vec<Entity>,
     pub shots: Vec<Shot>,
+    follow_ups: Vec<FollowUp>,
     pub shards: Vec<Shard>,
     pub impacts: Vec<Impact>,
     pub flashes: Vec<Flash>,
@@ -232,6 +243,7 @@ impl World {
         *self = Self {
             last_uid: self.last_uid,
             tempo: self.tempo,
+            seals: self.seals,
             ..Self::default()
         };
     }
@@ -483,6 +495,25 @@ impl World {
         let start = events.len();
         self.near_miss_cooldown = (self.near_miss_cooldown - dt).max(0.0);
         self.lasers.clear();
+        let repeat = self.seals.has(ChallengeSeal::MoreBullets);
+        if !repeat {
+            self.follow_ups.clear();
+        }
+        let entities = &self.entities;
+        self.follow_ups.retain_mut(|follow| {
+            if !entities
+                .iter()
+                .any(|e| e.body.uid == follow.owner && e.body.alive())
+            {
+                return false;
+            }
+            follow.delay -= dt;
+            if follow.delay > 0.0 {
+                return true;
+            }
+            self.shots.push(follow.shot);
+            false
+        });
         let fx = self.think(dt, time, arena, nav, player, shells);
         self.apply_effects(fx, arena, player, shells, events);
         self.move_bodies(dt, arena, events);
@@ -544,6 +575,7 @@ impl World {
             // Disarm all spike grates, pending blasts, lasers, and leftover hostile projectiles.
             arena.deactivate_traps();
             self.shots.retain(|s| s.friendly);
+            self.follow_ups.clear();
             self.impacts.clear();
             self.lasers.clear();
             events.push(Event::RoomCleared);
@@ -585,8 +617,15 @@ impl World {
             .filter_map(|e| Some((e.body.pos, e.mind.drop_radius(&e.body)?)))
             .collect();
         let peers: Vec<Peer> = shells.iter().map(Shell::peer).collect();
+        let attack_dt = if self.seals.has(ChallengeSeal::FastAttacks) {
+            dt * 1.3
+        } else {
+            dt
+        };
         let senses = Senses {
             dt,
+            attack_dt,
+            hazards_hurt: self.seals.has(ChallengeSeal::HazardDamage),
             tempo: self.tempo.0,
             time,
             player_pos: player.pos,
@@ -617,7 +656,20 @@ impl World {
                 body.vel *= (-tune::STUN_DRAG * dt).exp();
                 e.mind.stunned(body);
             } else {
+                let first = fx.shots.len();
                 e.mind.step(body, &senses, &mut fx);
+                if body.foe && self.seals.has(ChallengeSeal::MoreBullets) {
+                    self.follow_ups.extend(
+                        fx.shots[first..]
+                            .iter()
+                            .filter(|shot| !shot.friendly)
+                            .map(|&shot| FollowUp {
+                                shot,
+                                owner: body.uid,
+                                delay: 0.18,
+                            }),
+                    );
+                }
             }
         }
         fx
@@ -632,6 +684,9 @@ impl World {
         events: &mut Vec<Event>,
     ) {
         events.append(&mut fx.events);
+        for from in fx.player_hits.drain(..) {
+            player.hurt(from, events);
+        }
         for (body, mind) in fx.spawns.drain(..) {
             self.spawn(body, mind);
         }
@@ -703,7 +758,12 @@ impl World {
                 body.vel = Vec2::ZERO;
                 continue;
             }
-            let delta = body.vel * dt;
+            let speed = if body.foe && self.seals.has(ChallengeSeal::EnemySpeed) {
+                1.3
+            } else {
+                1.0
+            };
+            let delta = body.vel * (dt * speed);
             let heavy_speed = body.tags.has(Tag::Heavy)
                 && body.vel.length_squared() > tune::CRUSH_SPEED * tune::CRUSH_SPEED;
             match arena.sweep(body.pos, delta, body.radius) {
@@ -804,6 +864,7 @@ impl World {
 
     fn touch_player(&mut self, arena: &Arena, player: &mut Player, events: &mut Vec<Event>) {
         let mut hurt_from = None;
+        let hazards_hurt = self.seals.has(ChallengeSeal::HazardDamage);
         for e in &mut self.entities {
             let body = &mut e.body;
             if !body.solid() || body.airborne {
@@ -818,7 +879,7 @@ impl World {
                 continue;
             }
             let normal = offset.normalize_or(Vec2::Y);
-            if body.hurts_on_contact() {
+            if body.hurts_on_contact() || (hazards_hurt && !body.foe) {
                 hurt_from = Some(body.pos);
             }
             if distance < reach {
@@ -931,12 +992,15 @@ impl World {
                     friendly_hits.push((body.uid, (shot.prev_pos - body.pos).normalize_or_zero()));
                     return false;
                 }
-            } else if shot.pos.distance_squared(player.pos)
-                <= (player_tune::RADIUS + tune::SHOT_RADIUS).powi(2)
+            }
+            if (!shot.friendly || self.seals.has(ChallengeSeal::HazardDamage))
+                && shot.pos.distance_squared(player.pos)
+                    <= (player_tune::RADIUS + tune::SHOT_RADIUS).powi(2)
             {
                 player.hurt(shot.prev_pos, events);
                 return false;
-            } else if player.dash_left > 0.0
+            } else if !shot.friendly
+                && player.dash_left > 0.0
                 && !shot.near_missed
                 && closest_on_segment(player.pos, shot.prev_pos, shot.pos)
                     .distance_squared(player.pos)
@@ -1061,7 +1125,7 @@ impl World {
             }
             self.push_loose(impact.pos, impact.radius, impact.force, player, shells);
             props::burst(&mut self.props, impact.pos, impact.radius, events);
-            if impact.hurts_player
+            if (impact.hurts_player || self.seals.has(ChallengeSeal::HazardDamage))
                 && player.pos.distance(impact.pos) <= impact.radius + player_tune::RADIUS * 0.4
             {
                 player.hurt(impact.pos, events);

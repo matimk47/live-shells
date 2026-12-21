@@ -395,7 +395,11 @@ fn sync_hub_visuals(
     let profile_changed = state.built_profile_rev != profiles.revision;
     if layout_changed || profile_changed {
         // Another profile may not have earned the seals or the hall that this one has.
-        let open = achievements::open_seals(profiles.active());
+        let open = if session.staged_seals {
+            SealSet::ALL
+        } else {
+            achievements::open_seals(profiles.active())
+        };
         let selected = SealSet(session.run.selected_seals.0 & open.0);
         if session.run.selected_seals != selected {
             session.run.selected_seals = selected;

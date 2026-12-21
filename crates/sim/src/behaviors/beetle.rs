@@ -100,7 +100,7 @@ impl Behavior for KilnBeetle {
                 };
                 steer(body, wish, 5.0, senses.dt);
                 body.facing = radial;
-                let wait = wait - senses.dt * senses.tempo;
+                let wait = wait - senses.attack_dt * senses.tempo;
                 if wait > 0.0
                     || self.out > 0.0
                     || distance > THROW_RANGE
@@ -132,7 +132,7 @@ impl Behavior for KilnBeetle {
             }
             Chore::Tip { left, spot } => {
                 steer(body, Vec2::ZERO, 8.0, senses.dt);
-                let left = left - senses.dt;
+                let left = left - senses.attack_dt;
                 if left > 0.0 {
                     self.chore = Chore::Tip { left, spot };
                     return;

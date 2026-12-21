@@ -1403,3 +1403,28 @@ fn restricted_loadout_doors_collapse_to_one_empty_archway() {
         "altar should prefer a trinket other than the one currently held"
     );
 }
+
+#[test]
+fn challenge_chargers_are_added_to_normal_and_warden_rooms() {
+    use sim::modes::{ChallengeSeal, GameMode, RunRules, SealSet};
+
+    let catalog = catalog();
+    let loadout = Loadout::default();
+    let rules = RunRules::for_mode(
+        GameMode::Endless,
+        SealSet::single(ChallengeSeal::ExtraChargers),
+    );
+    for region in 0..catalog.content.regions.len() {
+        for depth in [0, WARDEN_INTERVAL] {
+            let base = worldgen::generate(&catalog, 1337, region, depth, false, &loadout);
+            let extra = worldgen::generate_with_rules(
+                &catalog, 1337, region, depth, false, &loadout, None, &rules,
+            );
+            assert_eq!(base.shape_id, extra.shape_id);
+            assert_eq!(&extra.spawns[..base.spawns.len()], base.spawns.as_slice());
+            let additions = &extra.spawns[base.spawns.len()..];
+            assert_eq!(additions.len(), 2);
+            assert!(additions.iter().all(|(id, ..)| id == "ember_charger"));
+        }
+    }
+}

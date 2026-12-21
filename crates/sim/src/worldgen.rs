@@ -13,7 +13,7 @@ use crate::content::{
 };
 use crate::game::Game;
 use crate::layout::compose;
-use crate::modes::RunRules;
+use crate::modes::{ChallengeSeal, RunRules};
 use crate::progression;
 use crate::registry::Catalog;
 use crate::world::Tempo;
@@ -669,6 +669,20 @@ pub fn generate_with_rules(
             {
                 taken.push(pos);
                 spawns.push((id.to_string(), pos, Vec2::Y));
+            }
+        }
+    }
+
+    if rules.seals.has(ChallengeSeal::ExtraChargers)
+        && let Some((charger, _)) = catalog.entity_def("ember_charger")
+    {
+        let arena = Arena::from_shape(&room);
+        let mut positions = Rng::new(rng.0 ^ 0xD4BA_F675_8A85_233B);
+        let mut taken: Vec<Vec2> = spawns.iter().map(|(_, pos, _)| *pos).collect();
+        for _ in 0..2 {
+            if let Some(pos) = open_spot(&arena, &room, &taken, charger.radius, &mut positions) {
+                taken.push(pos);
+                spawns.push((charger.id.clone(), pos, Vec2::Y));
             }
         }
     }

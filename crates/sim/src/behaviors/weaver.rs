@@ -221,7 +221,7 @@ impl Behavior for PrismWeaver {
                 let wish = navigate(body, senses, goal, if enraged { 5.8 } else { 5.0 });
                 steer(body, wish, 6.4, senses.dt);
                 body.facing = radial;
-                let wait = wait - senses.dt * senses.tempo;
+                let wait = wait - senses.attack_dt * senses.tempo;
                 // The panel is planted before any aim begins.
                 if wait > 0.0 || self.moving.is_some() {
                     self.stance = Stance::Drift { wait };
@@ -241,7 +241,7 @@ impl Behavior for PrismWeaver {
             Stance::Aim { left, mut dir } => {
                 steer(body, Vec2::ZERO, 14.0, senses.dt);
                 let was = left;
-                let left = left - senses.dt;
+                let left = left - senses.attack_dt;
                 if left > LOCK_SECS {
                     dir = radial;
                     body.facing = radial;
@@ -279,7 +279,7 @@ impl Behavior for PrismWeaver {
             Stance::Grounded { left } => {
                 steer(body, Vec2::ZERO, 14.0, senses.dt);
                 body.contact = false;
-                let left = left - senses.dt;
+                let left = left - senses.attack_dt;
                 self.stance = if left > 0.0 {
                     Stance::Grounded { left }
                 } else {

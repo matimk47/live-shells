@@ -251,6 +251,7 @@ pub struct Session {
     refill: practice::Refill,
     /// Set for a demo: nothing it plays is saved or ranked, whichever door it goes through.
     pub throwaway: bool,
+    pub staged_seals: bool,
     pub(crate) stats_start_pending: bool,
     pub(crate) stats_active_tick: bool,
 }
@@ -414,6 +415,7 @@ impl Session {
         self.game.tunables.ricochet_only = rules.ricochet_only;
         self.game.tunables.force_conductive = rules.all_conductive;
         self.game.tunables.score_percent = seals.score_percent();
+        self.game.world.seals = seals;
 
         let target_clip = rules.clip_size(0);
         let old_clip = self.game.shells.len();
@@ -474,6 +476,7 @@ impl Session {
         game.tunables.ricochet_only = rules.ricochet_only;
         game.tunables.force_conductive = rules.all_conductive;
         game.tunables.score_percent = rules.seals.score_percent();
+        game.world.seals = rules.seals;
         game.best_combo = self.run.best_combo;
         game.player.max_petals = rules.max_petals;
         game.player.petals = rules.max_petals;
@@ -552,6 +555,7 @@ impl Session {
         self.game.tunables.ricochet_only = self.run.rules.ricochet_only;
         self.game.tunables.force_conductive = self.run.rules.all_conductive;
         self.game.tunables.score_percent = self.run.rules.seals.score_percent();
+        self.game.world.seals = self.run.rules.seals;
         self.layout = next_layout;
         true
     }
@@ -559,11 +563,20 @@ impl Session {
     /// Puts the run straight into a chamber, so that the demo flags can show any of them.
     /// Names a room to have that one, whatever the generator would have picked.
     pub fn jump(&mut self, catalog: &Catalog, region: usize, depth: u32, room: Option<&str>) {
-        self.set_clip_size(progression::clip_size(depth), catalog);
+        self.set_clip_size(self.run.rules.clip_size(depth), catalog);
         let loadout = self.loadout();
         let region = region % catalog.content.regions.len();
-        let plan =
-            worldgen::generate_in(catalog, self.run.seed, region, depth, false, &loadout, room);
+        let plan = worldgen::generate_with_rules(
+            catalog,
+            self.run.seed,
+            region,
+            depth,
+            false,
+            &loadout,
+            room,
+            &self.run.rules,
+        );
+        self.run.risky = self.run.rules.force_risk;
         self.apply_plan(plan, catalog);
         self.show_chamber_banner(catalog);
     }
@@ -714,6 +727,7 @@ impl Session {
         game.tunables.ricochet_only = self.run.rules.ricochet_only;
         game.tunables.force_conductive = self.run.rules.all_conductive;
         game.tunables.score_percent = self.run.rules.seals.score_percent();
+        game.world.seals = self.run.rules.seals;
         game.player.max_petals = self.run.rules.max_petals;
         game.player.petals = self.game.player.petals.clamp(1, game.player.max_petals);
         game.score = self.game.score;
@@ -866,6 +880,7 @@ impl Session {
             live_run: false,
             refill: Default::default(),
             throwaway: false,
+            staged_seals: false,
             stats_start_pending: false,
             stats_active_tick: false,
         }
@@ -1133,7 +1148,18 @@ pub fn plugin(app: &mut App) {
     app.insert_resource(Time::<Fixed>::from_hz(STEP_HZ))
         .init_resource::<Intent>()
         .add_message::<SimEvent>()
+        .add_systems(PreUpdate, set_game_speed)
         .add_systems(FixedUpdate, step);
+}
+
+fn set_game_speed(session: Res<Session>, mut fixed: ResMut<Time<Fixed>>) {
+    let fast = !session.hub
+        && matches!(session.run.phase, RunPhase::Playing)
+        && session.run.rules.seals.has(ChallengeSeal::GameSpeed);
+    let hz = if fast { STEP_HZ * 1.25 } else { STEP_HZ };
+    if fixed.timestep() != Time::<Fixed>::from_hz(hz).timestep() {
+        fixed.set_timestep_hz(hz);
+    }
 }
 
 pub(crate) fn step(
@@ -1146,7 +1172,7 @@ pub(crate) fn step(
     mut events: Local<Vec<Event>>,
 ) {
     session.stats_active_tick = false;
-    let dt = time.delta_secs();
+    let dt = (1.0 / STEP_HZ) as f32;
     if session.run.banner_timer > 0.0 {
         session.run.banner_timer = (session.run.banner_timer - dt).max(0.0);
     }
@@ -1314,7 +1340,7 @@ pub(crate) fn step(
     }
     if session.live_run && !session.hub {
         session.stats_active_tick = true;
-        session.run.run_time += dt;
+        session.run.run_time += time.delta_secs();
         let hits = events
             .iter()
             .filter(|e| matches!(e, Event::PlayerHit { .. }))
@@ -1389,6 +1415,31 @@ mod tests {
         let mut session = Session::new(shape, catalog, FIXED_SEED);
         session.run.save_enabled = false;
         session
+    }
+
+    #[test]
+    fn game_speed_uses_shorter_wall_clock_ticks_during_play() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        let mut world = bevy::ecs::world::World::new();
+        let mut session = fresh(&catalog());
+        session.run.phase = RunPhase::Playing;
+        session.run.rules =
+            RunRules::for_mode(GameMode::Endless, SealSet::single(ChallengeSeal::GameSpeed));
+        world.insert_resource(session);
+        world.insert_resource(Time::<Fixed>::from_hz(STEP_HZ));
+        world.run_system_once(set_game_speed).unwrap();
+        assert_eq!(
+            world.resource::<Time<Fixed>>().timestep(),
+            Time::<Fixed>::from_hz(150.0).timestep(),
+        );
+
+        world.resource_mut::<Session>().hub = true;
+        world.run_system_once(set_game_speed).unwrap();
+        assert_eq!(
+            world.resource::<Time<Fixed>>().timestep(),
+            Time::<Fixed>::from_hz(STEP_HZ).timestep(),
+        );
     }
 
     #[test]

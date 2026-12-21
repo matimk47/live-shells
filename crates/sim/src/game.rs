@@ -12,6 +12,7 @@ use crate::collision::reflect;
 use crate::content::{DecorKind, ShapeDefinition, Tag, WallKind};
 use crate::entity::{Behavior, Body, Mark, Peer, Tags};
 use crate::hooks::{Cast, Hooks};
+use crate::modes::ChallengeSeal;
 use crate::nav::NavField;
 use crate::player::Player;
 use crate::props::{self, Prop};
@@ -1198,6 +1199,7 @@ impl Game {
     fn step_shells(&mut self, dt: f32, events: &mut Vec<Event>) {
         for index in 0..self.shells.len() {
             let before = self.shells[index].state;
+            let catch_age = self.shells[index].state_secs;
             let start = events.len();
             let mut flight = Flight {
                 arena: &mut self.arena,
@@ -1217,6 +1219,20 @@ impl Game {
             }
             if before == ShellState::Recalling && self.shells[index].state == ShellState::Caught {
                 self.catch_shell(index, events);
+            }
+            let shell = &self.shells[index];
+            if self.world.seals.has(ChallengeSeal::PerfectCatch)
+                && before == ShellState::Caught
+                && !shell.supercharged
+            {
+                let deadline = self.catch.late_secs().min(crate::shell::CAUGHT_SECS);
+                if catch_age <= deadline
+                    && (catch_age + dt > deadline || shell.state != ShellState::Caught)
+                {
+                    let before = self.player.petals;
+                    self.player.hurt(shell.prev_pos, events);
+                    self.took_hit_this_room |= self.player.petals < before;
+                }
             }
             self.hook(index, events, |h, cast| h.on_tick(cast, dt));
         }
