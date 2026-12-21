@@ -933,8 +933,8 @@ fn ember_charger_accelerates_like_a_fast_homing_missile_and_is_jukable() {
         }
     }
     assert!(
-        max_speed > 20.0,
-        "homing missile charger should hit 2x faster speed, got {max_speed}"
+        max_speed > 15.0 && max_speed < 21.0,
+        "homing missile charger should hit its slowed rush speed, got {max_speed}"
     );
     assert!(
         curved_right,

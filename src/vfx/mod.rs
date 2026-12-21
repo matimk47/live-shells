@@ -14,6 +14,7 @@ mod warnings;
 use bevy::prelude::*;
 
 pub use glow::Glows;
+pub(crate) use juice::Hitstop;
 pub use juice::Shake;
 pub use particles::ParticleStore;
 pub use warnings::{is_warning, strokes};

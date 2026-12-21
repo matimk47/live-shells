@@ -58,9 +58,9 @@ impl Shake {
 }
 
 #[derive(Resource, Default)]
-struct Hitstop {
+pub(crate) struct Hitstop {
     left: f32,
-    active: bool,
+    pub(crate) active: bool,
     recent_kills: u32,
     kill_window: f32,
 }
@@ -446,6 +446,7 @@ fn tick_bursts(
 fn tick_hitstop(
     real: Res<Time<Real>>,
     paused: Res<Paused>,
+    session: Res<Session>,
     mut virt: ResMut<Time<Virtual>>,
     mut hitstop: ResMut<Hitstop>,
 ) {
@@ -459,12 +460,13 @@ fn tick_hitstop(
     if paused.0 {
         return;
     }
+    let base = crate::session::game_speed(&session);
     if hitstop.left > 0.0 {
         hitstop.left = (hitstop.left - dt).max(0.0);
-        virt.set_relative_speed(0.05);
+        virt.set_relative_speed(0.05 * base);
         hitstop.active = true;
     } else if hitstop.active {
-        virt.set_relative_speed(1.0);
+        virt.set_relative_speed(base);
         hitstop.active = false;
     }
 }

@@ -1165,15 +1165,27 @@ pub fn plugin(app: &mut App) {
         .add_systems(FixedUpdate, step);
 }
 
-fn set_game_speed(session: Res<Session>, mut fixed: ResMut<Time<Fixed>>) {
+/// Time multiplier applied to gameplay, animations, and fixed-step accumulation during a run.
+pub(crate) fn game_speed(session: &Session) -> f32 {
     let tier = if !session.hub && matches!(session.run.phase, RunPhase::Playing) {
         session.run.rules.seals.tier(ChallengeSeal::GameSpeed)
     } else {
         0
     };
-    let hz = STEP_HZ * (1.0 + 0.25 * f64::from(tier));
-    if fixed.timestep() != Time::<Fixed>::from_hz(hz).timestep() {
-        fixed.set_timestep_hz(hz);
+    1.0 + 0.25 * f32::from(tier)
+}
+
+fn set_game_speed(
+    session: Res<Session>,
+    hitstop: Option<Res<crate::vfx::Hitstop>>,
+    mut virt: ResMut<Time<Virtual>>,
+) {
+    if hitstop.is_some_and(|h| h.active) {
+        return;
+    }
+    let speed = game_speed(&session);
+    if (virt.relative_speed() - speed).abs() > f32::EPSILON {
+        virt.set_relative_speed(speed);
     }
 }
 
@@ -1360,7 +1372,7 @@ pub(crate) fn step(
     }
     if session.live_run && !session.hub {
         session.stats_active_tick = true;
-        session.run.run_time += time.delta_secs_f64();
+        session.run.run_time += time.delta_secs_f64() / f64::from(game_speed(&session));
         let hits = events
             .iter()
             .filter(|e| matches!(e, Event::PlayerHit { .. }))
@@ -1435,8 +1447,9 @@ mod tests {
     }
 
     #[test]
-    fn game_speed_uses_shorter_wall_clock_ticks_during_play() {
+    fn game_speed_scales_virtual_time_and_player_motion_without_clobbering_hitstop() {
         use bevy::ecs::system::RunSystemOnce;
+        use bevy::time::run_fixed_main_schedule;
 
         let mut world = bevy::ecs::world::World::new();
         let mut session = fresh(&catalog());
@@ -1444,24 +1457,70 @@ mod tests {
         session.run.rules =
             RunRules::for_mode(GameMode::Endless, SealSet::single(ChallengeSeal::GameSpeed));
         world.insert_resource(session);
-        world.insert_resource(Time::<Fixed>::from_hz(STEP_HZ));
+        world.insert_resource(Time::<Virtual>::default());
         world.run_system_once(set_game_speed).unwrap();
-        assert_eq!(
-            world.resource::<Time<Fixed>>().timestep(),
-            Time::<Fixed>::from_hz(150.0).timestep(),
-        );
+        assert_eq!(world.resource::<Time<Virtual>>().relative_speed(), 1.25);
 
         world.resource_mut::<Session>().run.rules.seals = SealSet::from_key("GY");
         world.run_system_once(set_game_speed).unwrap();
-        assert_eq!(
-            world.resource::<Time<Fixed>>().timestep(),
-            Time::<Fixed>::from_hz(210.0).timestep()
-        );
+        assert_eq!(world.resource::<Time<Virtual>>().relative_speed(), 1.75);
+
+        // Hitstop owns relative_speed while active.
+        world.insert_resource(crate::vfx::Hitstop::default());
+        world.resource_mut::<crate::vfx::Hitstop>().active = true;
+        world
+            .resource_mut::<Time<Virtual>>()
+            .set_relative_speed(0.05);
+        world.run_system_once(set_game_speed).unwrap();
+        assert_eq!(world.resource::<Time<Virtual>>().relative_speed(), 0.05);
+
+        // Leaving a run restores normal speed once hitstop is done.
+        world.resource_mut::<crate::vfx::Hitstop>().active = false;
         world.resource_mut::<Session>().hub = true;
         world.run_system_once(set_game_speed).unwrap();
-        assert_eq!(
-            world.resource::<Time<Fixed>>().timestep(),
-            Time::<Fixed>::from_hz(STEP_HZ).timestep(),
+        assert_eq!(world.resource::<Time<Virtual>>().relative_speed(), 1.0);
+
+        // Verify Bevy's virtual time + fixed-step schedule move the player 1.75x as far in equal real time.
+        let travel = |seals: SealSet| {
+            let mut app = App::new();
+            let mut s = fresh(&catalog());
+            s.hub = false;
+            s.run.phase = RunPhase::Playing;
+            s.run.rules = RunRules::for_mode(GameMode::Endless, seals);
+            s.game.player.vel = Vec2::X * 11.0;
+            let start = s.game.player.pos;
+            app.insert_resource(GameContent(catalog()));
+            app.insert_resource(s);
+            app.init_resource::<Time<Real>>();
+            app.insert_resource(Time::<Virtual>::default());
+            app.insert_resource(Time::<Fixed>::from_hz(STEP_HZ));
+            app.init_resource::<Time<()>>();
+            app.init_resource::<Intent>();
+            app.add_message::<SimEvent>();
+            app.add_systems(PreUpdate, set_game_speed);
+            app.add_systems(FixedUpdate, step);
+            app.world_mut().run_system_once(set_game_speed).unwrap();
+            app.world_mut().resource_mut::<Intent>().0.move_dir = Vec2::X;
+            for _ in 0..10 {
+                app.world_mut()
+                    .resource_mut::<Time<Real>>()
+                    .advance_by(std::time::Duration::from_millis(20));
+                app.world_mut()
+                    .resource_scope(|world, mut virt: Mut<Time<Virtual>>| {
+                        let real = *world.resource::<Time<Real>>();
+                        let mut current = world.resource_mut::<Time<()>>();
+                        bevy::time::update_virtual_time(&mut current, &mut virt, &real);
+                    });
+                run_fixed_main_schedule(app.world_mut());
+            }
+            app.world().resource::<Session>().game.player.pos.x - start.x
+        };
+        let base = travel(SealSet::NONE);
+        let fast = travel(SealSet::from_key("GY"));
+        assert!(base > 2.0, "base travel was {base}");
+        assert!(
+            fast > base * 1.70 && fast < base * 1.80,
+            "expected ~1.75x player travel, got base={base}, fast={fast}"
         );
     }
 

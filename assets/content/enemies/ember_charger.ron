@@ -16,11 +16,11 @@
     min_depth: 4,
     color: Some("#FF4D3A"),
     params: {
-        "walk_speed": 4.4,
-        "charge_speed": 28.0,
+        "walk_speed": 3.4,
+        "charge_speed": 19.0,
         "charge_range": 13.5,
-        "windup_secs": 0.50,
+        "windup_secs": 0.65,
         "rush_secs": 1.05,
-        "turn_deg_per_sec": 120.0,
+        "turn_deg_per_sec": 90.0,
     },
 )

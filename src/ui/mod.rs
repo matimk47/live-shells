@@ -1879,7 +1879,12 @@ fn handle_title_and_death_input(
             let seal_part = if seals.is_empty() {
                 String::new()
             } else {
-                format!("   ·   {}", seals.label())
+                format!(
+                    "   ·   {}   ·   {} {}",
+                    seals.label(),
+                    sim::modes::BURDEN_LABEL,
+                    seals.burden()
+                )
             };
             let stats = format!(
                 "{}   ·   SCORE {}   ·   TIME {:02}:{:02}   ·   TIMES HIT {}{}",

@@ -115,8 +115,9 @@ Agreed with the owner:
 - Doors offer only shells, after a Warden too; the spec has Wardens offer a frame mod. The
   three mods are still in the content and the practice room, but a run cannot get one.
 
-- Nine Challenges cycle through three tiers, adding 5 to 15% score per tier. Each counts once for
-  achievements. Basic Shells overrides No Swapping, which then contributes no score or clear credit.
+- Nine Challenges cycle through three tiers, adding 5 to 15% score (1 to 3 **Burden**) per tier.
+  Each counts once for achievements. Basic Shells overrides No Swapping, which then contributes
+  no score, Burden, or clear credit.
 - A profile has a private random key; the leaderboard knows it by the key's hash. The board
   numbers a taken name, and the game adopts what it gives back.
 

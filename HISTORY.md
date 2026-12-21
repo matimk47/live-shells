@@ -2,6 +2,14 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Leaderboard deploy, Burden, slower Chargers, and Game Speed fix (2026-12-21)
+
+- Redeployed the leaderboard Worker so 44-character challenge keys are accepted and queued runs drain.
+- Stopped `4xx` rejections from head-of-line blocking `pending_scores.dat` (entries are skipped until the next cooldown rather than dropped).
+- Added a Hades-style difficulty total named **Burden** (`BURDEN_LABEL`), 1–3 per tier (`bonus_percent / 5`, 0 when overridden, 69 max), shown in the hub badge, Challenges panel, Stats, and Victory.
+- Slowed Ember-Chargers by default (walk `4.4 -> 3.4`, charge `28 -> 19`, windup `0.50 -> 0.65`, turn `120 -> 90 deg/s`).
+- Switched Game Speed from `Time<Fixed>::set_timestep_hz` to `Time<Virtual>::set_relative_speed`, keeping `Fixed` at 120 Hz, speeding up the skater's clock/animations/camera/tricks alongside the sim, and preserving speed across hitstop.
+
 ## Challenge tiers (2026-12-21)
 
 - Added three tiers to Extra Enemies, Bank Shots, Bowling Alley, Game Speed, Enemy Speed, Fast Attacks, Extra Chargers, More Bullets and Perfect Catch.

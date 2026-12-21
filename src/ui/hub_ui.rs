@@ -4,7 +4,7 @@
 use bevy::picking::events::{PointerClick, PointerOver};
 use bevy::prelude::*;
 use bevy::text::LetterSpacing;
-use sim::modes::{ChallengeSeal, SealSet};
+use sim::modes::{BURDEN_LABEL, ChallengeSeal, SealSet};
 
 use super::kit::{self, Art, GEM_SOCKET, GEM_TEAL, Kit, Legend, Slab, SlabMaterial};
 use crate::achievements::{self, Reward};
@@ -279,8 +279,9 @@ fn update_active_seals_badge(
     }
     let seals = session.run.selected_seals;
     let next = format!(
-        "{} · SCORE {}",
+        "{} · {BURDEN_LABEL} {} · SCORE {}",
         seals.label(),
+        seals.burden(),
         format_multiplier(seals.score_percent())
     );
     if text.0 != next {
@@ -593,10 +594,11 @@ fn sync_seals_overlay(
     let pages = SEALS_PAGES;
     if let Ok(mut summary) = summary.single_mut() {
         let wanted = format!(
-            "{}/{} · {} · SCORE {}",
+            "{}/{} · {} · {BURDEN_LABEL} {} · {}",
             page + 1,
             pages,
             selected.label(),
+            selected.burden(),
             format_multiplier(selected.score_percent()),
         );
         if summary.0 != wanted {
@@ -625,10 +627,15 @@ fn sync_seals_overlay(
         if matches!(line.kind, SealText::Desc) {
             let seal = ChallengeSeal::ALL[line.row];
             let bonus = selected.bonus_percent(seal);
+            let burden = selected.burden_of(seal);
+            let unit = BURDEN_LABEL.to_lowercase();
             let wanted = if bonus == 0 {
-                format!("{} · +0% with Basic Shells", seal.desc())
+                format!("{} · +0 {unit} · +0% with Basic Shells", seal.desc())
             } else {
-                format!("{} · +{bonus}% score", selected.description(seal))
+                format!(
+                    "{} · +{burden} {unit} · +{bonus}% score",
+                    selected.description(seal)
+                )
             };
             if text.0 != wanted {
                 text.0 = wanted;

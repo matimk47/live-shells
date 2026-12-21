@@ -80,6 +80,9 @@ impl GameMode {
     }
 }
 
+/// Display name for the Hades-style total difficulty rating of active Challenge Seals.
+pub const BURDEN_LABEL: &str = "BURDEN";
+
 /// Combinable challenge modifiers toggled via the Hub's East Challenge Seal Braziers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u16)]
@@ -184,6 +187,11 @@ impl ChallengeSeal {
             Self::PureKinetic | Self::AllRisk | Self::GameSpeed => 10,
             Self::LockedLoadout | Self::BowlingAlley | Self::Conductive => 5,
         }
+    }
+
+    /// Difficulty rating per tier (Hades-style Heat), in whole points (1–3).
+    pub fn burden(self) -> u32 {
+        self.bonus_percent() / 5
     }
 
     pub fn label(self) -> &'static str {
@@ -314,6 +322,20 @@ impl SealSet {
             return 0;
         }
         seal.bonus_percent() * u32::from(self.tier(seal).max(1))
+    }
+
+    /// The marginal difficulty rating (`BURDEN_LABEL`) contributed by `seal`.
+    pub fn burden_of(self, seal: ChallengeSeal) -> u32 {
+        self.bonus_percent(seal) / 5
+    }
+
+    /// Total difficulty rating (`BURDEN_LABEL`) across all active seals.
+    pub fn burden(self) -> u32 {
+        ChallengeSeal::ALL
+            .into_iter()
+            .filter(|&s| self.has(s))
+            .map(|seal| self.burden_of(seal))
+            .sum()
     }
 
     /// What scores are multiplied by, in percent: 100 with no seals, and the bonuses add up.
@@ -608,6 +630,10 @@ mod tests {
         assert_eq!(max.count(), 15);
         assert_eq!(max.key().len(), 44);
         assert_eq!(max.score_percent(), 445);
+        assert_eq!(max.burden(), 69);
+        assert_eq!(SealSet::from_key("PK+LL").burden(), 2);
+        assert_eq!(SealSet::from_key("LL").burden(), 1);
+        assert_eq!(SealSet::NONE.burden(), 0);
         assert_eq!(SealSet::from_key(&max.key()), max);
         assert_eq!(max.unlocked(SealSet::ALL), max);
         assert_eq!(max.unlocked(SealSet::NONE), SealSet::NONE);

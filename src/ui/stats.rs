@@ -100,7 +100,19 @@ fn run_rows(session: &Session) -> Vec<StatRow> {
             "Combat time",
             format!("{}:{:02}", seconds / 60, seconds % 60),
         ),
-        ("Challenges", run.rules.seals.label()),
+        (
+            "Challenges",
+            if run.rules.seals.is_empty() {
+                run.rules.seals.label()
+            } else {
+                format!(
+                    "{} · {} {}",
+                    run.rules.seals.label(),
+                    sim::modes::BURDEN_LABEL,
+                    run.rules.seals.burden()
+                )
+            },
+        ),
     ]
 }
 

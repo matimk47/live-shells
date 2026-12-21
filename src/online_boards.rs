@@ -36,14 +36,23 @@ pub enum BoardFetchStatus {
     Offline(&'static str),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UploadOutcome {
+    Accepted,
+    /// Permanent client error (`4xx` other than `408`/`429`): skip without dropping so a later
+    /// server update can still accept it.
+    Rejected(u16),
+    /// Network failure, timeout, rate limit, or `5xx`: pause until the retry cooldown expires.
+    RetryLater,
+}
+
 enum WorkerResult {
     Fetched {
         mode: String,
         result: Result<Vec<LeaderboardEntry>, &'static str>,
     },
     Uploaded {
-        ok: bool,
-        index: usize,
+        outcome: UploadOutcome,
     },
     Claimed(Option<NameReply>),
 }
@@ -74,6 +83,8 @@ pub struct LeaderboardService {
     cache: HashMap<String, Vec<LeaderboardEntry>>,
     status: HashMap<String, BoardFetchStatus>,
     uploading: bool,
+    uploading_index: Option<usize>,
+    next_index: usize,
     claiming: bool,
     claimed: Option<Option<NameReply>>,
     retry_timer: f32,
@@ -110,6 +121,8 @@ impl LeaderboardService {
             cache: HashMap::new(),
             status: HashMap::new(),
             uploading: false,
+            uploading_index: None,
+            next_index: 0,
             claiming: false,
             claimed: None,
             retry_timer: 1.5,
@@ -178,6 +191,7 @@ impl LeaderboardService {
             }
         }
         if changed {
+            self.next_index = 0;
             save_pending_scores(&self.pending);
         }
     }
@@ -188,12 +202,20 @@ impl LeaderboardService {
         if self.pending.len() > MAX_PENDING_QUEUE {
             let drop = self.pending.len() - MAX_PENDING_QUEUE;
             self.pending.drain(0..drop);
+            self.next_index = self.next_index.saturating_sub(drop);
+            if let Some(i) = self.uploading_index {
+                self.uploading_index = i.checked_sub(drop);
+            }
+        }
+        // Try the newest entry right away when earlier entries are waiting on cooldown.
+        if !self.uploading && self.next_index >= self.pending.len().saturating_sub(1) {
+            self.next_index = self.pending.len() - 1;
         }
         save_pending_scores(&self.pending);
         self.flush_pending();
     }
 
-    /// Starts an async background upload of the oldest pending run if not already uploading.
+    /// Starts an async background upload of the next pending run if not already uploading.
     pub fn flush_pending(&mut self) {
         let Some(base_url) = self.api_url.clone() else {
             return;
@@ -201,15 +223,20 @@ impl LeaderboardService {
         if self.uploading || self.pending.is_empty() {
             return;
         }
-        let entry = self.pending[0].clone();
+        if self.next_index >= self.pending.len() {
+            self.next_index = 0;
+        }
+        let index = self.next_index;
+        let entry = self.pending[index].clone();
         let secret = self.hmac_secret.clone();
         let tx = self.tx.clone();
         self.uploading = true;
+        self.uploading_index = Some(index);
         thread::spawn(move || {
             let payload = encode_submission_json(&entry, &secret);
             let url = format!("{base_url}/v1/scores");
-            let ok = run_curl_post(&url, &payload).is_ok();
-            let _ = tx.send(WorkerResult::Uploaded { ok, index: 0 });
+            let outcome = run_curl_post_status(&url, &payload);
+            let _ = tx.send(WorkerResult::Uploaded { outcome });
         });
     }
 
@@ -237,8 +264,46 @@ impl LeaderboardService {
         });
     }
 
+    fn handle_upload(&mut self, outcome: UploadOutcome, persist: bool) -> bool {
+        self.uploading = false;
+        let Some(index) = self.uploading_index.take() else {
+            return false;
+        };
+        match outcome {
+            UploadOutcome::Accepted => {
+                if index < self.pending.len() {
+                    self.pending.remove(index);
+                    if persist {
+                        save_pending_scores(&self.pending);
+                    }
+                    if self.next_index >= self.pending.len() {
+                        self.next_index = 0;
+                    }
+                    !self.pending.is_empty()
+                } else {
+                    false
+                }
+            }
+            UploadOutcome::Rejected(code) => {
+                warn!("leaderboard upload rejected (HTTP {code}); skipping run {index}");
+                self.next_index = index + 1;
+                if self.next_index < self.pending.len() {
+                    true
+                } else {
+                    self.next_index = 0;
+                    self.retry_timer = RETRY_COOLDOWN_SECS;
+                    false
+                }
+            }
+            UploadOutcome::RetryLater => {
+                self.retry_timer = RETRY_COOLDOWN_SECS;
+                false
+            }
+        }
+    }
+
     fn poll(&mut self, dt: f32) {
-        let mut uploaded_ok = false;
+        let mut continue_pass = false;
         let messages: Vec<WorkerResult> = self
             .rx
             .lock()
@@ -260,19 +325,12 @@ impl LeaderboardService {
                     self.claiming = false;
                     self.claimed = Some(reply);
                 }
-                WorkerResult::Uploaded { ok, index } => {
-                    self.uploading = false;
-                    if ok && index < self.pending.len() {
-                        self.pending.remove(index);
-                        save_pending_scores(&self.pending);
-                        uploaded_ok = true;
-                    } else {
-                        self.retry_timer = RETRY_COOLDOWN_SECS;
-                    }
+                WorkerResult::Uploaded { outcome } => {
+                    continue_pass |= self.handle_upload(outcome, true);
                 }
             }
         }
-        if uploaded_ok && !self.pending.is_empty() {
+        if continue_pass && !self.pending.is_empty() {
             self.flush_pending();
         } else if !self.uploading && !self.pending.is_empty() && self.api_url.is_some() {
             self.retry_timer -= dt;
@@ -315,6 +373,44 @@ fn run_curl_get(url: &str) -> Result<String, &'static str> {
         return Err("OFFLINE");
     }
     String::from_utf8(out.stdout).map_err(|_| "BAD RESPONSE")
+}
+
+fn classify_http_status(code: u16) -> UploadOutcome {
+    match code {
+        200..=299 => UploadOutcome::Accepted,
+        408 | 429 => UploadOutcome::RetryLater,
+        400..=499 => UploadOutcome::Rejected(code),
+        _ => UploadOutcome::RetryLater,
+    }
+}
+
+fn run_curl_post_status(url: &str, json: &str) -> UploadOutcome {
+    let Ok(out) = curl()
+        .args([
+            "-sSL",
+            "--max-time",
+            CURL_TIMEOUT_SECS,
+            "-o",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+            "-w",
+            "%{http_code}",
+            "-X",
+            "POST",
+            "-H",
+            "Content-Type: application/json",
+            "-d",
+            json,
+            url,
+        ])
+        .output()
+    else {
+        return UploadOutcome::RetryLater;
+    };
+    let code = String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<u16>()
+        .unwrap_or(0);
+    classify_http_status(code)
 }
 
 fn run_curl_post(url: &str, json: &str) -> Result<String, &'static str> {
@@ -713,5 +809,55 @@ mod tests {
         assert_eq!(parsed[0].best_combo, 18);
         assert_eq!(parsed[0].duration_secs, 412);
         assert_eq!(parsed[0].seed, 987_654_321);
+    }
+
+    #[test]
+    fn rejected_upload_skips_past_blocked_entry_without_dropping_it() {
+        let entry = |seed| LeaderboardEntry {
+            mode: "endless".into(),
+            challenge: String::new(),
+            profile_id: "p1".into(),
+            profile_key: String::new(),
+            nickname: "Skater".into(),
+            score: 100,
+            depth: 1,
+            best_combo: 1,
+            duration_secs: 10,
+            seed,
+            shells: vec![],
+        };
+        assert_eq!(classify_http_status(201), UploadOutcome::Accepted);
+        assert_eq!(classify_http_status(400), UploadOutcome::Rejected(400));
+        assert_eq!(classify_http_status(429), UploadOutcome::RetryLater);
+        assert_eq!(classify_http_status(503), UploadOutcome::RetryLater);
+        assert_eq!(classify_http_status(0), UploadOutcome::RetryLater);
+
+        let mut service = LeaderboardService::new();
+        service.pending = vec![entry(1), entry(2), entry(3)];
+        service.next_index = 0;
+
+        // First entry rejected (e.g. HTTP 400): advances to entry 2 and continues the pass.
+        service.uploading = true;
+        service.uploading_index = Some(0);
+        assert!(service.handle_upload(UploadOutcome::Rejected(400), false));
+        assert_eq!(service.pending.len(), 3);
+        assert_eq!(service.next_index, 1);
+
+        // Second entry accepted: removed, next_index now points at entry 3.
+        service.uploading = true;
+        service.uploading_index = Some(1);
+        assert!(service.handle_upload(UploadOutcome::Accepted, false));
+        assert_eq!(
+            service.pending.iter().map(|e| e.seed).collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        assert_eq!(service.next_index, 1);
+
+        // Third entry hits transient failure: pauses without dropping or skipping.
+        service.uploading = true;
+        service.uploading_index = Some(1);
+        assert!(!service.handle_upload(UploadOutcome::RetryLater, false));
+        assert_eq!(service.pending.len(), 2);
+        assert_eq!(service.retry_timer, RETRY_COOLDOWN_SECS);
     }
 }
