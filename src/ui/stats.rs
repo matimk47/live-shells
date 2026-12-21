@@ -84,7 +84,10 @@ fn run_rows(session: &Session) -> Vec<StatRow> {
             "Furthest chamber",
             format_score(u64::from(run.best_depth.max(run.depth)) + 1),
         ),
-        ("Chambers cleared", format_score(u64::from(run.streak))),
+        (
+            "Chambers cleared",
+            format_score(u64::from(run.streak) + u64::from(game.world.cleared)),
+        ),
         ("Score", format_score(game.score)),
         ("Best score", format_score(run.best_score.max(game.score))),
         ("Current combo", format!("×{}", game.combo.max(1))),
@@ -274,6 +277,21 @@ pub(super) fn spawn(
             .insert(TextLayout::justify(Justify::Right));
         commands.entity(line).add_children(&[name, value]);
         commands.entity(table).add_child(line);
+    }
+
+    if menu.stats.tab == Tab::Lifetime && page == 0 && profile.has_legacy_stats {
+        let note = kit::text(
+            commands,
+            &fonts.ui,
+            "Chamber totals include earlier play. Runs started and other newer stats count from when tracking began.",
+            14.0,
+            TEXT_MUTED,
+        );
+        commands.entity(note).insert(Node {
+            margin: UiRect::top(px(6)),
+            ..default()
+        });
+        commands.entity(table).add_child(note);
     }
 
     if pages.len() > 1 {

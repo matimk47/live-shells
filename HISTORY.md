@@ -2,6 +2,16 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Challenge Seals, achievements and Stats (2026-12-21)
+
+- Added seven stackable seals in 0577001: Game Speed (+25%), Enemy Speed (+30%), Fast Attacks (+30%), Extra Chargers (two per chamber), More Bullets (second volley), Perfect Catch (ordinary catches cost a petal) and Hazard Damage (hazards and reflected bullets can hurt the skater, with owned shells exempt).
+- There are 15 seals. Their score bonuses add up, with No Swapping worth zero when Basic Shells overrides it. Only seals that contribute a bonus count toward challenge clears and stack records.
+- Added 12 achievements for lifetime milestones, reflected kills, multi-kills, Game Speed clears, challenge variety and seal stacks.
+- Pause → Stats replaces the inline run summary with Lifetime, Personal bests and Current run. Records include score, combo, reach, clear streak, run duration and fastest wins per finite mode.
+- Trick chains link callouts within 0.70 simulation seconds in the same chamber. Multi-kills count distinct foes in one simulation step. Recall kills have their own record. Run and play time count active gameplay at the real tick interval.
+- Profile records and unlocks persist locally. Resume retains checkpoint time and damage where saved. Retrying a checkpoint adds no run start, counts each cleared depth and each resumable run defeat once, and records combat actions actually played on each attempt.
+- Older totals and recorded achievement thresholds carry forward. New counters have no historical backfill. Legacy profiles see an explanation in Lifetime Stats, and profile switching is available outside live runs.
+
 ## Enemy highlights (2026-12-21)
 
 - Replaced rotating runes, red pools and the extra Warden aura with one shared faceted ring.

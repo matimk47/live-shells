@@ -156,7 +156,7 @@ pub struct RunState {
     /// Challenge seals currently toggled on the Hub's East braziers.
     pub selected_seals: SealSet,
     /// Active combat clock for timed modes (Blitz, Gauntlet, Daily).
-    pub run_time: f32,
+    pub run_time: f64,
     /// Hits taken during the current run (reported for Gauntlet / Victory).
     pub damage_taken: u32,
     /// Queued leaderboard/stats submission drained by `profiles::record_finished_runs`.
@@ -675,7 +675,7 @@ impl Session {
             best_combo: save.best_combo,
             rules: RunRules::default(),
             selected_seals: SealSet::NONE,
-            run_time: save.played_millis as f32 / 1000.0,
+            run_time: save.played_millis as f64 / 1000.0,
             damage_taken: save.damage_taken,
             pending_record: None,
             archways: plan.archways,
@@ -1358,7 +1358,7 @@ pub(crate) fn step(
     }
     if session.live_run && !session.hub {
         session.stats_active_tick = true;
-        session.run.run_time += time.delta_secs();
+        session.run.run_time += time.delta_secs_f64();
         let hits = events
             .iter()
             .filter(|e| matches!(e, Event::PlayerHit { .. }))

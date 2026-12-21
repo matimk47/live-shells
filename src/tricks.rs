@@ -237,10 +237,17 @@ impl TrickFeed {
     fn observe_records(&self, session: &Session, profile: &mut ProfileData) {
         profile.raise_stat(Stat::Reach, u64::from(session.run.depth) + 1);
         profile.raise_stat(Stat::Combo, u64::from(session.game.best_combo));
-        profile.raise_stat(Stat::Score, session.game.score);
-        for kit in &session.game.kits {
-            if !profile.shells_seen.contains(kit.id.as_ref()) {
-                profile.shells_seen.insert(kit.id.to_string());
+        profile.raise_stat(Stat::Score, session.game.score.max(session.run.best_score));
+        profile.raise_stat(Stat::BestClearStreak, u64::from(session.run.best_streak));
+        for id in session
+            .run
+            .equipped
+            .iter()
+            .map(String::as_str)
+            .chain(session.game.kits.iter().map(|kit| kit.id.as_ref()))
+        {
+            if !profile.shells_seen.contains(id) {
+                profile.shells_seen.insert(id.to_owned());
             }
         }
     }
@@ -312,7 +319,14 @@ impl TrickFeed {
             } => profile.add_stat(Stat::ShotsConverted, 1),
             Event::TrapTriggered { .. } => profile.add_stat(Stat::Traps, 1),
             Event::Collected { trinket: true, .. } => profile.add_stat(Stat::Trinkets, 1),
-            Event::RunLost => {
+            Event::RunLost if !matches!(session.run.phase, RunPhase::Victory { .. }) => {
+                if session.run.rules.saves_progress {
+                    let seed = session.run.seed;
+                    if profile.defeated_run_seed == Some(seed) {
+                        return;
+                    }
+                    profile.defeated_run_seed = Some(seed);
+                }
                 profile.runs_completed = profile.runs_completed.saturating_add(1);
                 profile.add_stat(Stat::RunsLost, 1);
                 profile.raise_stat(Stat::LongestRunMillis, run_millis(session));
@@ -370,7 +384,7 @@ impl TrickFeed {
             }
         }
         profile.raise_stat(Stat::SealStack, active_seals);
-        if run.rules.is_finale_depth(run.depth) {
+        if run.rules.is_finale_depth(run.depth) && !matches!(run.phase, RunPhase::Dying { .. }) {
             profile.runs_completed = profile.runs_completed.saturating_add(1);
             profile.add_stat(Stat::Win(run.rules.mode), 1);
             let elapsed = run_millis(session);
@@ -474,7 +488,7 @@ fn track_tricks_and_achievements(
         feed.save(&mut profiles);
         return;
     }
-    if !session.stats_active_tick {
+    if !session.stats_active_tick && !batch.contains(&Event::RunLost) {
         return;
     }
     let new_room = feed.layout != Some(session.layout);
@@ -482,6 +496,9 @@ fn track_tricks_and_achievements(
         feed.reset_room(Some(session.layout));
     }
     let started = std::mem::take(&mut session.stats_start_pending);
+    if session.game.recall_kills() == 0 {
+        feed.recall_kills = 0;
+    }
 
     // One batch is exactly one gameplay step, independent of the number of steps per frame.
     feed.age_chain((1.0 / sim::game::STEP_HZ) as f32);
@@ -503,7 +520,9 @@ fn track_tricks_and_achievements(
         feed.unsaved = Some(profiles.active().id.clone());
         feed.observe_records(&session, profiles.active_mut());
     }
-    feed.play_nanos += time.timestep().as_nanos() as u64;
+    if session.stats_active_tick {
+        feed.play_nanos += time.timestep().as_nanos() as u64;
+    }
     feed.longest_run_millis = feed.longest_run_millis.max(run_millis(&session));
     let boundary = batch
         .iter()
@@ -512,6 +531,7 @@ fn track_tricks_and_achievements(
         feed.observe(&batch, &session, profiles.active_mut());
     }
     if ((first_observation || !batch.is_empty()) && feed.unlock(&mut profiles))
+        || started
         || boundary
         || feed.play_nanos >= SAVE_INTERVAL_NANOS
     {
@@ -591,6 +611,25 @@ mod tests {
         let mut other = ProfileData::new("p2", "Other", 0);
         feed.observe(&[Event::RoomCleared], &s, &mut other);
         assert_eq!(other.stat(Stat::Chambers), 1);
+    }
+
+    #[test]
+    fn replaying_a_defeated_run_does_not_count_another_finish() {
+        let mut feed = TrickFeed::default();
+        let mut profile = ProfileData::new("p1", "Tester", 0);
+        let mut s = test_session(3);
+        feed.observe(&[Event::RunLost], &s, &mut profile);
+
+        profile = ProfileData::decode(&profile.encode()).unwrap();
+        s.run.depth += 1;
+        feed.observe(&[Event::RunLost], &s, &mut profile);
+        assert_eq!(profile.stat(Stat::RunsLost), 1);
+        assert_eq!(profile.runs_completed, 1);
+
+        s.run.seed += 1;
+        feed.observe(&[Event::RunLost], &s, &mut profile);
+        assert_eq!(profile.stat(Stat::RunsLost), 2);
+        assert_eq!(profile.runs_completed, 2);
     }
 
     #[test]
@@ -684,14 +723,21 @@ mod tests {
             sim::modes::SealSet::NONE,
         );
         s.run.is_warden = true;
+        s.run.run_time = 64.125;
         s.run.last_warden = Some("prism_weaver".into());
         // Victory is already up when the events are read.
         s.run.phase = RunPhase::Victory { timer: 0.0 };
 
-        feed.observe(&[Event::RoomCleared], &s, profiles.active_mut());
+        feed.observe(
+            &[Event::RunLost, Event::RoomCleared],
+            &s,
+            profiles.active_mut(),
+        );
         let p = profiles.active();
         assert_eq!(p.stat(Stat::Win(sim::modes::GameMode::Gauntlet)), 1);
         assert_eq!(p.stat(Stat::Weaver), 1);
+        assert_eq!(p.runs_completed, 1);
+        assert_eq!(p.stat(Stat::RunsLost), 0);
         assert_eq!(p.stat(Stat::Wardens), 1);
         assert_eq!(p.stat(Stat::Reach), 6);
 
@@ -700,6 +746,18 @@ mod tests {
         let cards = feed.unlock_queue.len();
         assert!(!feed.unlock(&mut profiles), "each unlocks once");
         assert_eq!(feed.unlock_queue.len(), cards);
+
+        let fastest = Stat::FastestWinMillis(sim::modes::GameMode::Gauntlet);
+        let mut reloaded = ProfileData::decode(&profiles.active().encode()).unwrap();
+        assert_eq!(reloaded.stat(fastest), 64_125);
+        assert!(achievements::grant(&mut reloaded).is_empty());
+
+        s.run.run_time = 65.0;
+        feed.observe(&[Event::RoomCleared], &s, &mut reloaded);
+        assert_eq!(reloaded.stat(fastest), 64_125);
+        s.run.run_time = 60.0;
+        feed.observe(&[Event::RoomCleared], &s, &mut reloaded);
+        assert_eq!(reloaded.stat(fastest), 60_000);
     }
 
     #[test]

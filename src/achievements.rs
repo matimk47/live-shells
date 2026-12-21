@@ -1087,7 +1087,9 @@ pub fn grant(profile: &mut ProfileData) -> Vec<&'static Achievement> {
 /// show, without any fanfare. Returns whether anything changed.
 pub fn backfill(profile: &mut ProfileData) -> bool {
     let before = profile.clone();
-    if profile.best_depth > 0 {
+    // Older checkpoints stored a zero-based depth. Finished-run entries store cleared
+    // chambers, so applying that offset to a tracked reach can invent a chamber after a win.
+    if profile.stat(Stat::Reach) == 0 && profile.best_depth > 0 {
         profile.raise_stat(Stat::Reach, u64::from(profile.best_depth) + 1);
     }
     profile.raise_stat(Stat::Chambers, u64::from(profile.best_streak));
@@ -1211,6 +1213,15 @@ mod tests {
         assert!(practice_open(&p));
         assert!(p.hub_repairs.contains("lanterns"));
         assert!(grant(&mut p).is_empty());
+    }
+
+    #[test]
+    fn backfill_preserves_tracked_reach_after_a_win() {
+        let mut p = newcomer();
+        p.best_depth = 6;
+        p.raise_stat(Stat::Reach, 6);
+        backfill(&mut p);
+        assert_eq!(p.stat(Stat::Reach), 6);
     }
 
     #[test]

@@ -40,6 +40,8 @@ The current state only. Read the section you need. Past work is in [HISTORY.md](
 - From [DESIGN_V2.md](DESIGN_V2.md): the courtyard hub and its doors, the Practice Hall, run
   modes and Challenge Seals, the loadout screen, trick pop-ups, achievements, profiles and
   leaderboards (the worker is in `backend/`).
+- Pause → Stats shows per-profile Lifetime totals and Personal bests alongside a Current run snapshot.
+  Older totals and earned unlocks carry forward. New counters start when tracking begins.
 - Each mode has one board, challenge runs included. A player has at most three lines on it,
   under their current name. Names are unique.
 - On Wayland the screen stays awake while the game window is up (`src/wake.rs`).
@@ -114,7 +116,7 @@ Agreed with the owner:
   three mods are still in the content and the practice room, but a run cannot get one.
 
 - Challenge Seals are called Challenges on screen. Each adds 5 to 15% to the score, and the
-  bonuses add up (`ChallengeSeal::bonus_percent`).
+  bonuses add up. Basic Shells overrides No Swapping, which then contributes no score or clear credit.
 - A profile has a private random key; the leaderboard knows it by the key's hash. The board
   numbers a taken name, and the game adopts what it gives back.
 

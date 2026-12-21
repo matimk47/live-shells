@@ -365,8 +365,11 @@ pub struct ProfileData {
     pub best_combo: u32,
     pub best_streak: u32,
     pub runs_completed: u32,
+    pub has_legacy_stats: bool,
     /// Highest counted clear for the current resumable run, keyed by its seed.
     pub cleared_checkpoint: Option<(u64, u32)>,
+    /// Seed of the most recent resumable run already counted as a defeat.
+    pub defeated_run_seed: Option<u64>,
     pub wardens_defeated: u32,
     /// Counters and bests the achievements are measured against, by `Stat::key`.
     pub stats: BTreeMap<String, u64>,
@@ -392,7 +395,9 @@ impl ProfileData {
             best_combo: 0,
             best_streak: 0,
             runs_completed: 0,
+            has_legacy_stats: false,
             cleared_checkpoint: None,
+            defeated_run_seed: None,
             wardens_defeated: 0,
             stats: BTreeMap::new(),
             shells_seen: BTreeSet::new(),
@@ -441,8 +446,12 @@ impl ProfileData {
         out.push_str(&format!("best_combo={}\n", self.best_combo));
         out.push_str(&format!("best_streak={}\n", self.best_streak));
         out.push_str(&format!("runs_completed={}\n", self.runs_completed));
+        out.push_str(&format!("has_legacy_stats={}\n", self.has_legacy_stats));
         if let Some((seed, depth)) = self.cleared_checkpoint {
             out.push_str(&format!("cleared_checkpoint={seed},{depth}\n"));
+        }
+        if let Some(seed) = self.defeated_run_seed {
+            out.push_str(&format!("defeated_run_seed={seed}\n"));
         }
         out.push_str(&format!("wardens_defeated={}\n", self.wardens_defeated));
         out.push_str(&format!(
@@ -466,6 +475,7 @@ impl ProfileData {
 
     pub fn decode(text: &str) -> Option<Self> {
         let mut profile = Self::new("p1", "Skater", 0);
+        let mut has_legacy_stats = None;
         let mut saw_version = false;
         for line in text.lines() {
             let line = line.trim();
@@ -511,6 +521,8 @@ impl ProfileData {
                         .split_once(',')
                         .and_then(|(seed, depth)| Some((seed.parse().ok()?, depth.parse().ok()?)));
                 }
+                "has_legacy_stats" => has_legacy_stats = val.trim().parse().ok(),
+                "defeated_run_seed" => profile.defeated_run_seed = val.trim().parse().ok(),
                 "runs_completed" => profile.runs_completed = val.trim().parse().ok()?,
                 "wardens_defeated" => profile.wardens_defeated = val.trim().parse().ok()?,
                 // A damaged counter is dropped on its own rather than losing the profile.
@@ -527,6 +539,13 @@ impl ProfileData {
                 _ => {}
             }
         }
+        profile.has_legacy_stats = has_legacy_stats.unwrap_or_else(|| {
+            profile.best_depth > 0
+                || profile.best_streak > 0
+                || profile.runs_completed > 0
+                || !profile.achievements.is_empty()
+                || profile.stats.get("chambers").is_some_and(|&n| n > 0)
+        });
         saw_version.then_some(profile)
     }
 }
@@ -625,6 +644,7 @@ pub fn load_or_migrate_profiles() -> (ProfilesIndex, Vec<ProfileData>) {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| RunSave::decode(&t))
     {
+        default.has_legacy_stats = true;
         default.best_depth = legacy.best_depth;
         default.best_score = legacy.best_score;
         default.best_combo = legacy.best_combo;
@@ -933,6 +953,18 @@ mod tests {
             decode_settings("frame_cap=120\n").frame_cap,
             NonZeroU32::new(120)
         );
+    }
+
+    #[test]
+    fn older_profile_keeps_chambers_without_inventing_run_starts() {
+        use crate::achievements::{Stat, backfill};
+
+        let mut profile = ProfileData::decode("version=1\nstats=chambers:166\n").unwrap();
+        backfill(&mut profile);
+        assert!(profile.has_legacy_stats);
+        assert_eq!(profile.stat(Stat::Chambers), 166);
+        assert_eq!(profile.stat(Stat::RunsStarted), 0);
+        assert_eq!(ProfileData::decode(&profile.encode()), Some(profile));
     }
 
     #[test]

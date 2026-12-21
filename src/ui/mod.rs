@@ -1947,8 +1947,12 @@ fn row_value(
     shake: &Shake,
     aim_guide: &crate::player::AimGuideSetting,
     profiles: &ProfileStore,
+    live_run: bool,
 ) -> String {
     match row {
+        MenuRow::ActiveProfile | MenuRow::NewProfile | MenuRow::DeleteProfile if live_run => {
+            "In Courtyard".into()
+        }
         MenuRow::Master => format!("{}%", (mix.master * 100.0).round() as u32),
         MenuRow::Ambient => format!("{}%", (mix.ambient * 100.0).round() as u32),
         MenuRow::Sfx => format!("{}%", (mix.sfx * 100.0).round() as u32),
@@ -2369,7 +2373,15 @@ fn spawn_overlay(
             _ => commands
                 .spawn((
                     RowValue(idx),
-                    Text::new(row_value(row, mix, pixel_mode, shake, aim_guide, profiles)),
+                    Text::new(row_value(
+                        row,
+                        mix,
+                        pixel_mode,
+                        shake,
+                        aim_guide,
+                        profiles,
+                        session.live_run(),
+                    )),
                     TextFont {
                         font: fonts.ui.clone().into(),
                         font_size: FontSize::Px(15.5),
@@ -2720,7 +2732,9 @@ fn navigate(
         let dir = move_x.signum();
         match row {
             MenuRow::FrameCap => *settings.cap = step_cap(*settings.cap, dir),
-            MenuRow::ActiveProfile => settings.profiles.switch_by_delta(dir as isize),
+            MenuRow::ActiveProfile if !session.live_run() => {
+                settings.profiles.switch_by_delta(dir as isize);
+            }
             MenuRow::Apparel(slot) => settings.profiles.cycle_apparel(slot, dir as isize),
             MenuRow::CloakColor => settings.profiles.cycle_cloak_color(dir as isize),
             MenuRow::ShaderFinish => settings.profiles.cycle_finish(dir as isize),
@@ -2822,6 +2836,8 @@ fn activate_row(
                 focus.set(id, FocusCause::Navigated);
             }
         }
+        MenuRow::ActiveProfile | MenuRow::NewProfile | MenuRow::DeleteProfile
+            if session.live_run() => {}
         MenuRow::ActiveProfile => profiles.switch_by_delta(1),
         MenuRow::RandomName => profiles.random_nickname(),
         MenuRow::Apparel(slot) => profiles.cycle_apparel(slot, 1),
@@ -2922,6 +2938,7 @@ fn sync_overlay(
             &settings.shake,
             &settings.aim_guide,
             &settings.profiles,
+            session.live_run(),
         );
         if text.0 != next {
             text.0 = next;
