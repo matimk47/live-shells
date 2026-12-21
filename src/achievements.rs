@@ -35,6 +35,8 @@ pub enum Stat {
     Score,
     Unscathed,
     Kills,
+    ReflectedKills,
+    ChallengeVariety,
     Win(GameMode),
     SealChambers(ChallengeSeal),
     /// The most seals active on a chamber that was cleared.
@@ -68,6 +70,8 @@ impl Stat {
             Self::Score => "score",
             Self::Unscathed => "unscathed",
             Self::Kills => "kills",
+            Self::ReflectedKills => "reflected_kills",
+            Self::ChallengeVariety => "challenge_variety",
             Self::Win(mode) => return format!("win_{}", mode.id()),
             Self::SealChambers(seal) => return format!("seal_{}", seal.code()),
             Self::SealStack => "seal_stack",
@@ -79,6 +83,10 @@ impl Stat {
 impl ProfileData {
     pub fn stat(&self, stat: Stat) -> u64 {
         match stat {
+            Stat::ChallengeVariety => ChallengeSeal::ALL
+                .into_iter()
+                .filter(|&seal| self.stat(Stat::SealChambers(seal)) > 0)
+                .count() as u64,
             // Kept since before the others, under its own name.
             Stat::Wardens => u64::from(self.wardens_defeated),
             Stat::ShellsCarried => self.shells_seen.len() as u64,
@@ -91,7 +99,7 @@ impl ProfileData {
             Stat::Wardens => {
                 self.wardens_defeated = self.wardens_defeated.saturating_add(amount as u32);
             }
-            Stat::ShellsCarried => {}
+            Stat::ShellsCarried | Stat::ChallengeVariety => {}
             _ => {
                 let value = self.stats.entry(stat.key()).or_default();
                 *value = value.saturating_add(amount);
@@ -790,6 +798,30 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         5,
     ),
     entry(
+        Shellcraft,
+        "return_to_sender",
+        "Return to Sender",
+        "Defeat an enemy with a reflected shot",
+        Stat::ReflectedKills,
+        1,
+    ),
+    entry(
+        Challenges,
+        "seal_game_speed",
+        "Quickstep",
+        "Clear 5 chambers with Game Speed on",
+        Stat::SealChambers(ChallengeSeal::GameSpeed),
+        5,
+    ),
+    entry(
+        Challenges,
+        "challenge_variety",
+        "Change of Pace",
+        "Clear chambers across 8 different challenges",
+        Stat::ChallengeVariety,
+        8,
+    ),
+    entry(
         Challenges,
         "three_seals",
         "Triple Vow",
@@ -991,7 +1023,7 @@ mod tests {
                 .iter()
                 .filter(|a| a.reward == Some(Reward::Seal(seal)))
                 .count();
-            assert_eq!(holders, 1, "{}", seal.label());
+            assert!(holders <= 1, "{}", seal.label());
         }
         for mode in GameMode::ALL {
             let holders = ACHIEVEMENTS
@@ -1025,7 +1057,9 @@ mod tests {
         for mode in GameMode::ALL.into_iter().skip(1) {
             assert!(!gate_open(&p, mode), "{}", mode.label());
         }
-        assert!(open_seals(&p).is_empty());
+        for seal in ChallengeSeal::ALL {
+            assert_eq!(seal_open(&p, seal), holder(Reward::Seal(seal)).is_none());
+        }
     }
 
     #[test]

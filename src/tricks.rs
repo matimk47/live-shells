@@ -231,6 +231,7 @@ impl TrickFeed {
                 self.push_trick(TrickKind::CliffPunt);
             }
             Event::ReflectedKill { .. } => {
+                profile.add_stat(Stat::ReflectedKills, 1);
                 self.push_trick(TrickKind::ReflectKill);
             }
             Event::Blast { .. } => {
