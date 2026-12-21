@@ -452,12 +452,26 @@ fn draw_plant(
 
     match plant.kind {
         Kind::Grass => {
-            let blades = 7 + (dice.roll() * 5.0) as usize;
-            for i in 0..blades {
-                let yaw = i as f32 / blades as f32 * TAU + dice.roll();
-                let lean = dice.between(0.1, 0.34) * size;
-                let height = dice.between(0.22, 0.5) * size;
-                blade(leaves, yaw, lean, height, 0.035 * size);
+            // Short outer leaves fan out below a taller centre. A crease catches
+            // the light even when the camera looks straight down the blade.
+            let turn = dice.roll() * TAU;
+            let green = leaf.mix(&root, 0.22);
+            let light = green.mix(&tip, 0.24);
+            let squash = (1.0 - plant.bend.length() * 0.6).max(0.5);
+            for i in 0..6 {
+                let out = Vec2::from_angle(turn + i as f32 * 2.4);
+                let spread = i as f32 / 5.0;
+                let height = (0.39 - 0.2 * spread) * dice.between(0.85, 1.1) * size;
+                let side = out.perp() * size * 0.065;
+                let base = plant.pos + out * 0.045 * size;
+                let reach = out * (0.07 + 0.25 * spread) * size + sway * height;
+                let ridge = at(base + reach * 0.34, height * squash * 0.69);
+                let end = at(base + reach, height * squash);
+                for (offset, tint) in [(side, light), (-side, green)] {
+                    let foot = at(base + offset, 0.0);
+                    leaves.triangle([foot, at(base, 0.0), ridge], [root, root, tint]);
+                    leaves.triangle([ridge, foot, end], [tint, root, tint]);
+                }
             }
         }
         Kind::Reeds => {

@@ -109,7 +109,7 @@ impl Card<'_> {
         for i in 0..facets {
             let a = from + step * i as f32;
             let b = a + step;
-            let lit = 0.88 + 0.16 * ((a + b) / 2.0 - 2.2).cos();
+            let lit = 0.84 + 0.24 * ((a + b) / 2.0 - 2.2).cos();
             let [a, b] = [Vec2::from_angle(a), Vec2::from_angle(b)];
             let tint = shade(color, lit);
             if inner <= 0.0 {
@@ -219,12 +219,12 @@ fn tail(brush: &mut Brush, head: Vec2, end: Vec2, color: LinearRgba, alpha: f32)
     let ink = LinearRgba::new(0.02, 0.008, 0.015, 1.0);
     let at = |p: Vec2, y: f32| Vec3::new(p.x, y, p.y);
     brush.ribbon(&[
-        (at(head, HEIGHT - 0.03), 0.76, ink.with_alpha(0.65 * alpha)),
+        (at(head, HEIGHT - 0.03), 0.76, ink.with_alpha(0.45 * alpha)),
         (at(end, HEIGHT - 0.03), 0.28, ink.with_alpha(0.3 * alpha)),
     ]);
     brush.ribbon(&[
-        (at(head, HEIGHT), 0.6, color.with_alpha(alpha)),
-        (at(end, HEIGHT), 0.14, color.with_alpha(0.75 * alpha)),
+        (at(head, HEIGHT), 0.6, color.with_alpha(0.65 * alpha)),
+        (at(end, HEIGHT), 0.14, color.with_alpha(0.32 * alpha)),
     ]);
 }
 
@@ -246,11 +246,10 @@ fn draw(
     tails.clear();
     let alpha = fixed.overstep_fraction();
     let clock = time.elapsed_secs();
-    let hostile = LinearRgba::from(style.telegraph_color);
+    let hostile = shade(style.telegraph_color.into(), 0.76);
     let mine = LinearRgba::from(style.shell_color);
-    let ink = LinearRgba::from(Color::srgb(0.13, 0.06, 0.11));
-    let ivory = LinearRgba::from(Color::srgb(1.0, 0.96, 0.86));
-    let core = shade(ivory, 1.3).with_alpha(1.0);
+    let ink = LinearRgba::from(Color::srgb(0.24, 0.12, 0.17));
+    let core = LinearRgba::from(Color::srgb(0.93, 0.81, 0.63));
     let (right, up) = (camera.right().as_vec3(), camera.up().as_vec3());
 
     for shot in &session.game.world.shots {
@@ -303,7 +302,7 @@ fn draw(
             up,
         }
         .head(shot, heading, clock, paint);
-        glows.air(world, 0.3, ivory, 0.35);
+        glows.air(world, 0.22, core, 0.09);
     }
 
     let nothing = heads.is_empty() && tails.is_empty();

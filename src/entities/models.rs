@@ -178,7 +178,7 @@ fn pot(p: &mut Model, s: &Style, main: &Paint, at: Vec3) {
     p.add(&s.fire, gem(0.24, 0.5), at + Vec3::Y * 1.68);
 }
 
-/// A low glazed beetle: split wing cases, a forked head, six bent legs and a forked cradle
+/// A kiln beetle with split wing cases, hooked jaws, six bent legs and a brass cradle
 /// on its back.
 fn beetle(p: &mut Model, s: &Style, main: &Paint) {
     p.add(
@@ -188,31 +188,44 @@ fn beetle(p: &mut Model, s: &Style, main: &Paint) {
     );
     for side in [-1.0_f32, 1.0] {
         let v = |x: f32, y, z| vec3(x * side, y, z);
-        // One wing case, with a pale glaze run along its ridge.
+        // A narrow seam between the cases stays visible after dropping the pot.
         p.add(
             main,
-            profile(7, &[(0.42, 0.5), (0.72, 0.42), (0.92, 0.2)]).scaled_by(vec3(0.95, 1.0, 1.75)),
-            v(0.4, 0.0, 0.14),
+            profile(8, &[(0.35, 0.32), (0.53, 0.43), (0.8, 0.36), (0.94, 0.18)])
+                .scaled_by(vec3(0.94, 1.0, 1.76)),
+            v(0.42, 0.0, 0.31),
         );
-        p.strut(&s.pale, v(0.3, 0.93, -0.3), v(0.34, 0.91, 0.55), 0.06, 0.05);
+        p.strut(
+            &s.brass,
+            v(0.68, 0.81, -0.07),
+            v(0.69, 0.75, 0.69),
+            0.065,
+            0.025,
+        );
         for (z, sweep) in [(-0.45, -0.4), (0.1, 0.05), (0.6, 0.45)] {
             let knee = v(1.04, 0.5, z + sweep * 0.5);
             p.strut(&s.brass, v(0.6, 0.38, z), knee, 0.12, 0.09);
             p.strut(&s.brass, knee, v(1.2, 0.03, z + sweep), 0.09, 0.03);
         }
-        // Horn and mandible.
-        p.strut(&s.gold, v(0.16, 0.68, -1.0), v(0.42, 0.95, -1.4), 0.11, 0.0);
-        p.strut(&s.ink, v(0.2, 0.4, -1.12), v(0.08, 0.34, -1.46), 0.1, 0.0);
+        let elbow = v(0.42, 0.54, -1.42);
+        p.strut(&s.brass, v(0.23, 0.47, -1.05), elbow, 0.14, 0.095);
+        p.strut(&s.brass, elbow, v(0.12, 0.69, -1.74), 0.095, 0.0);
+        p.strut(&s.brass, elbow, v(0.19, 0.58, -1.39), 0.08, 0.0);
         // The cradle's prongs.
         p.strut(&s.brass, v(0.22, 0.75, 0.7), v(0.6, 1.25, 0.66), 0.1, 0.06);
     }
     p.add(
         &s.ink,
-        profile(6, &[(0.3, 0.26), (0.55, 0.38), (0.74, 0.2)]),
+        profile(8, &[(0.34, 0.32), (0.56, 0.48), (0.76, 0.29)]).scaled_by(vec3(1.0, 1.0, 0.78)),
         vec3(0.0, 0.0, -0.92),
     );
+    p.add(
+        main,
+        profile(8, &[(0.39, 0.54), (0.69, 0.67), (0.88, 0.44)]).scaled_by(vec3(1.0, 1.0, 0.57)),
+        vec3(0.0, 0.0, -0.49),
+    );
     for side in [-1.0_f32, 1.0] {
-        p.add(&s.fire, gem(0.08, 0.16), vec3(0.2 * side, 0.68, -1.16));
+        p.add(&s.fire, gem(0.105, 0.21), vec3(0.29 * side, 0.66, -1.12));
     }
 }
 
@@ -236,15 +249,16 @@ fn heron(p: &mut Model, s: &Style, main: &Paint) {
     );
     for side in [-1.0_f32, 1.0] {
         let v = |x: f32, y, z: f32| vec3(x, y, z * side);
-        // Folded wing: a slab of darker stone to each flank.
-        p.strut(&s.slate, v(0.42, 1.22, 0.36), v(-0.3, 1.14, 0.4), 0.2, 0.16);
-        p.strut(
-            &s.slate,
-            v(-0.3, 1.14, 0.4),
-            v(-1.12, 0.86, 0.12),
-            0.16,
-            0.0,
-        );
+        // Broad shoulders overlap the darker flight feathers.
+        for (paint, y, z, tip, width) in [
+            (&s.slate, 1.04, 0.39, -1.17, 0.29),
+            (main, 1.24, 0.38, -0.93, 0.27),
+            (main, 1.37, 0.21, -0.69, 0.21),
+        ] {
+            let shoulder = v(0.06, y, z);
+            p.strut(paint, v(0.47, 1.16, 0.22), shoulder, 0.13, width);
+            p.strut(paint, shoulder, v(tip, y - 0.19, z * 0.55), width, 0.0);
+        }
         // Stilt legs, knees cocked backwards, three splayed toes.
         let x = 0.12 * side;
         let knee = v(x - 0.3, 0.55, 0.24);
@@ -262,38 +276,45 @@ fn heron(p: &mut Model, s: &Style, main: &Paint) {
         }
     }
     // The lower neck: out of the breast, then doubling back over the body.
-    let bend = vec3(0.78, 1.55, 0.0);
-    p.strut(main, vec3(0.45, 1.15, 0.0), bend, 0.22, 0.14);
-    p.strut(main, bend, vec3(0.06, 1.74, 0.0), 0.14, 0.11);
-    p.add(&s.trim, gem(0.16, 0.34), bend);
+    let bend = vec3(0.65, 1.44, 0.0);
+    p.strut(&s.bone, vec3(0.37, 1.01, 0.0), bend, 0.33, 0.24);
+    p.strut(&s.bone, bend, vec3(0.14, 1.74, 0.0), 0.24, 0.16);
+    p.strut(&s.bone, vec3(0.14, 1.74, 0.0), HERON_PIVOT, 0.16, 0.18);
 }
 
-/// The head and beak, pointing the way the heron faces.
+const HERON_PIVOT: Vec3 = vec3(0.47, 2.03, 0.0);
+
+/// The entire mask turns with the bill as the bird sights its bank.
 fn heron_head(p: &mut Model, s: &Style, main: &Paint) -> Vec3 {
-    p.put(
-        main,
-        gem(0.24, 0.66),
-        Transform::from_xyz(0.0, 0.08, -0.08).with_rotation(Quat::from_rotation_x(FRAC_PI_2)),
+    p.strut(
+        &s.bone,
+        vec3(0.0, 0.06, 0.2),
+        vec3(0.0, 0.04, -0.38),
+        0.26,
+        0.18,
     );
-    // A long dagger of a beak, and a swept crest behind.
+    p.strut(
+        main,
+        vec3(0.0, 0.24, 0.17),
+        vec3(0.0, 0.19, -0.36),
+        0.14,
+        0.08,
+    );
     p.strut(
         &s.gold,
-        vec3(0.0, 0.07, -0.3),
-        vec3(0.0, -0.04, -1.5),
-        0.13,
-        0.0,
-    );
-    p.strut(
-        &s.ink,
-        vec3(0.0, 0.2, 0.08),
-        vec3(0.0, 0.34, 0.62),
-        0.09,
+        vec3(0.0, 0.06, -0.31),
+        vec3(0.0, 0.01, -1.54),
+        0.16,
         0.0,
     );
     for side in [-1.0_f32, 1.0] {
-        p.add(&s.gold, gem(0.07, 0.14), vec3(0.19 * side, 0.14, -0.14));
+        let v = |x: f32, y, z| vec3(x * side, y, z);
+        let brow = v(0.19, 0.18, 0.12);
+        p.strut(&s.ink, v(0.14, 0.13, -0.36), brow, 0.065, 0.12);
+        p.strut(&s.ink, brow, v(0.02, 0.25, 0.71 + side * 0.12), 0.12, 0.0);
+        p.add(&s.gold, gem(0.09, 0.18), v(0.23, 0.16, -0.15));
     }
-    vec3(0.0, 1.72, 0.0)
+    HERON_PIVOT
 }
 
 /// Only a guard has fixed frontal armour. The Warden's three moving plates

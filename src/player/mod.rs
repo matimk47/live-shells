@@ -22,6 +22,9 @@ use crate::vfx::Glows;
 
 /// Height of the aim dashes: the level shells fly at and the mouse points at.
 const AIM_HEIGHT: f32 = 0.6;
+const AIM_START: f32 = 1.4;
+const AIM_STEP: f32 = 0.75;
+const AIM_DASH: f32 = 0.18;
 /// Steady right-stick hold required before expanding the aim guide into a bank preview.
 const BANK_HOLD_SECS: f32 = 0.18;
 /// Turning past this angle from the settled direction resets the hold and fades the preview.
@@ -604,10 +607,10 @@ fn ground_marks(
                 &mut gizmos,
                 origin,
                 bounce,
-                1.4,
+                AIM_START,
                 0.22,
-                0.75,
-                0.18,
+                AIM_STEP,
+                AIM_DASH,
                 pre_col,
                 &clear,
             );
@@ -632,16 +635,18 @@ fn ground_marks(
                 );
             }
         } else {
-            // Existing four short aim dashes along the shot line.
-            let dir = preview.dir;
-            let faint = style.shell_color.with_alpha(0.75);
-            for dash in 0..4 {
-                let start = 1.7 + dash as f32 * 0.8;
-                let raise = Vec3::Y * (AIM_HEIGHT - HEIGHT);
+            // Keep the first marks in place when the bank preview opens.
+            let opacity = if preview.bank.is_none() {
+                [0.75, 0.66, 0.46, 0.24, 0.08]
+            } else {
+                [0.75; 5]
+            };
+            for (i, alpha) in opacity.into_iter().enumerate() {
+                let start = AIM_START + i as f32 * AIM_STEP;
                 gizmos.line(
-                    at(dir * start) + raise,
-                    at(dir * (start + 0.35)) + raise,
-                    faint,
+                    aim_at(pos + preview.dir * start),
+                    aim_at(pos + preview.dir * (start + AIM_DASH)),
+                    style.shell_color.with_alpha(alpha),
                 );
             }
         }

@@ -166,6 +166,8 @@ Chosen during Phase 2, open to change:
 - Enemy shots are stopped by anything solid on the floor, and pass under airborne drones.
   Moving shells, shards and the tether beam break them.
 - Walkers steer round chasms; anything knocked hard enough still goes over.
+- Both aim guides use the same dash length and spacing. When the next bank cannot be
+  predicted, the short guide fades with distance.
 - Every shot warning is traced with `sim/trace.rs`, the rule shots fly by. Hostile shots are
   ivory with a vermilion band; turned ones show two open arcs.
 - An enemy with `per_room` first appears alone among swarmers at its `min_depth`.

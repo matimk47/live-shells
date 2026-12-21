@@ -2,6 +2,12 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Combat visuals (2026-12-21)
+
+- Softened shot cores, outlines and trails. Matched short and extended aim dashes and faded uncertain paths.
+- Reshaped the Heron, Beetle and grass. Reviewed Pebble-Bots and room props in headless demos.
+- Agents now commit their own verified changes by default.
+
 ## 2026-12-21 — Combat roadmap Plan 2
 
 - Readable shots and warnings (`sim/trace.rs`, `vfx/shots.rs`, `vfx/warnings.rs`); default warning colour is vermilion.
