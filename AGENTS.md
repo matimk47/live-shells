@@ -92,3 +92,9 @@ The docs and larger source files will fill your context if read whole.
 
 Zero warnings from `cargo fmt --check`, `cargo check`, `cargo test`,
 `cargo clippy --all-targets -- -D warnings` and `cargo run -- --smoke-test`.
+
+## Committing work
+
+Every agent, including subagents, must commit its completed changes after verification unless
+the owner asks otherwise. Stage only your own changes, preserve unrelated work, and report
+the commit hash and any checks that could not run.
