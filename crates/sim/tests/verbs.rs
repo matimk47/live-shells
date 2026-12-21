@@ -3,14 +3,15 @@
 use std::path::{Path, PathBuf};
 
 use glam::Vec2;
-use sim::arena::Arena;
-use sim::content::Tag;
+use sim::arena::{Arena, WallSeg};
+use sim::content::{Tag, WallKind};
 use sim::entity::{Body, Cause, Damage, Ink, Mark, Outcome, Tags};
 use sim::game::{Event, Game, Input, STEP_HZ};
 use sim::pedestal::Pedestal;
 use sim::registry::Catalog;
 use sim::shell::ShellState;
 use sim::tuning::{combat, player, shell, world as rules};
+use sim::world::Shot;
 
 const DT: f32 = 1.0 / STEP_HZ as f32;
 
@@ -88,6 +89,256 @@ fn rest(game: &mut Game, slot: usize, x: f32, y: f32) {
     shell.prev_pos = shell.pos;
     shell.vel = Vec2::ZERO;
     shell.age = 1.0;
+}
+
+/// Every warning lane on the floor, muzzle first.
+fn lanes(game: &Game) -> Vec<(Vec2, Vec2)> {
+    game.marks()
+        .iter()
+        .filter_map(|m| match *m {
+            Mark::Lane { a, b, .. } => Some((a, b)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Steps until `attacker` commits, then until it attacks. Returns the lanes it committed to
+/// and the step's events.
+fn watch_attack(game: &mut Game) -> (Vec<(Vec2, Vec2)>, Vec<Event>) {
+    let mut committed = None;
+    for _ in 0..(12.0 * STEP_HZ) as u32 {
+        let events = step(game, Input::default());
+        if events.iter().any(|e| matches!(e, Event::Committed { .. })) {
+            committed = Some(lanes(game));
+        }
+        if events.iter().any(|e| matches!(e, Event::Attacked { .. })) {
+            return (committed.expect("it commits before it attacks"), events);
+        }
+    }
+    panic!("nothing attacked");
+}
+
+/// Whether every shot just fired leaves its muzzle along one of the lanes shown.
+fn shots_follow(game: &Game, shown: &[(Vec2, Vec2)]) -> bool {
+    game.world.shots.iter().all(|shot| {
+        shown
+            .iter()
+            .any(|(a, b)| (*b - *a).angle_to(shot.vel).abs() < 0.01)
+    })
+}
+
+#[test]
+fn a_volley_goes_exactly_where_its_committed_lanes_showed() {
+    let c = catalog();
+    for (id, shots) in [("stone_sentinel", 3), ("bell_drone", 5)] {
+        let mut game = room();
+        place(&mut game, &c, id, 0.0, -5.0);
+        let (shown, _) = watch_attack(&mut game);
+        assert_eq!(shown.len(), shots, "{id}");
+        assert_eq!(game.world.shots.len(), shots, "{id}");
+        assert!(shots_follow(&game, &shown), "{id}");
+    }
+}
+
+#[test]
+fn each_lane_of_a_fan_is_cut_by_its_own_cover() {
+    let c = catalog();
+    let mut game = room();
+    place(&mut game, &c, "stone_sentinel", 0.0, -6.0);
+    // Stands in one side lane only.
+    place(&mut game, &c, "stone_boulder", 2.8, 2.0);
+    let (shown, _) = watch_attack(&mut game);
+    let lengths: Vec<f32> = shown.iter().map(|(a, b)| a.distance(*b)).collect();
+    let short = lengths.iter().filter(|&&l| l < 12.0).count();
+    assert_eq!(short, 1, "{lengths:?}");
+}
+
+#[test]
+fn a_mirrored_shot_remembers_where_it_turned() {
+    let c = catalog();
+    let mut game = room();
+    place(&mut game, &c, "prism_mirror", 0.0, -4.0);
+    game.world
+        .shots
+        .push(Shot::new(Vec2::new(0.0, 0.0), Vec2::new(0.0, -10.0)));
+    let events = run(&mut game, 0.6);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ShotTurned {
+            converted: true,
+            ..
+        }
+    )));
+    let shot = game.world.shots.first().expect("still flying");
+    assert!(shot.friendly);
+    let turn = shot.turn.expect("it turned");
+    assert!(!turn.was_friendly);
+    assert!(turn.incoming.y < 0.0 && shot.vel.y > 0.0, "{turn:?}");
+    assert!(
+        turn.at.y > -4.0,
+        "the contact is on the near face: {turn:?}"
+    );
+}
+
+/// Steps until the Bastion Crab is braced. Returns the direction of the seam at its back.
+fn braced(game: &mut Game) -> Vec2 {
+    for _ in 0..(20.0 * STEP_HZ) as u32 {
+        step(game, Input::default());
+        if let Some(seam) = seam(game) {
+            // Let the plates swing into place.
+            run(game, 0.3);
+            return seam;
+        }
+    }
+    panic!("it never braced");
+}
+
+fn seam(game: &Game) -> Option<Vec2> {
+    game.marks().iter().find_map(|m| match *m {
+        Mark::Arc {
+            from,
+            sweep,
+            arrow: false,
+            ..
+        } => Some(Vec2::from_angle(from + sweep / 2.0)),
+        _ => None,
+    })
+}
+
+/// A plain shell's blow arriving from `side`.
+fn blow_from(game: &mut Game, uid: u32, side: Vec2) -> Outcome {
+    let damage = Damage {
+        amount: 1.0,
+        side,
+        tags: Tags::default(),
+        cause: Cause::Shell,
+    };
+    game.world.apply_damage(uid, damage, &mut Vec::new())
+}
+
+fn folded(game: &Game, uid: u32) -> bool {
+    body(game, uid)
+        .and_then(|b| b.shield_plates)
+        .is_some_and(|(_, _, half)| half == 0.0)
+}
+
+#[test]
+fn a_hit_into_the_seam_snaps_the_brace_and_cancels_the_fan() {
+    let c = catalog();
+    let mut game = room();
+    let crab = place(&mut game, &c, "bastion_crab", 0.0, -5.0);
+    let seam = braced(&mut game);
+    let to_skater = (game.player.pos - body(&game, crab).unwrap().pos).normalize();
+    assert!(
+        seam.dot(to_skater) < -0.9,
+        "the seam is at its back: {seam}"
+    );
+    assert_eq!(lanes(&game).len(), 3);
+    assert_eq!(blow_from(&mut game, crab, seam), Outcome::Damaged);
+    assert!(folded(&game, crab));
+    let events = run(&mut game, 1.3);
+    assert!(
+        !events.iter().any(|e| matches!(e, Event::Attacked { .. })),
+        "{events:?}"
+    );
+    // Folded plates stop nothing.
+    assert_eq!(blow_from(&mut game, crab, -seam), Outcome::Damaged);
+}
+
+#[test]
+fn every_brace_opens_at_the_back_however_the_plates_stood() {
+    let c = catalog();
+    let mut game = room();
+    let crab = place(&mut game, &c, "bastion_crab", 0.0, -5.0);
+    for _ in 0..4 {
+        let seam = braced(&mut game);
+        let at = body(&game, crab).unwrap();
+        let to_skater = (game.player.pos - at.pos).normalize();
+        assert!(seam.dot(to_skater) < -0.9, "{seam} against {to_skater}");
+        // One plate faces the skater, square to the seam behind.
+        let (plates, angle, _) = at.shield_plates.unwrap();
+        let step = std::f32::consts::TAU / plates as f32;
+        let off = ((-seam).to_angle() - angle + step / 2.0).rem_euclid(step) - step / 2.0;
+        assert!(off.abs() < 0.02, "{off}");
+        // Let the fan go before waiting for the next.
+        run(&mut game, 1.2);
+    }
+}
+
+#[test]
+fn a_front_gap_does_not_snap_the_brace_and_a_miss_fires_the_fan_shown() {
+    let c = catalog();
+    let mut game = room();
+    let crab = place(&mut game, &c, "bastion_crab", 0.0, -5.0);
+    let seam = braced(&mut game);
+    let gap = Vec2::from_angle(std::f32::consts::FRAC_PI_3).rotate(-seam);
+    assert_eq!(blow_from(&mut game, crab, gap), Outcome::Damaged);
+    assert_eq!(blow_from(&mut game, crab, -seam), Outcome::Deflected);
+    assert!(!folded(&game, crab));
+    let shown = lanes(&game);
+    let mut fired = false;
+    for _ in 0..(1.2 * STEP_HZ) as u32 {
+        let events = step(&mut game, Input::default());
+        if events.iter().any(|e| matches!(e, Event::Attacked { .. })) {
+            fired = true;
+            break;
+        }
+    }
+    assert!(fired);
+    let fan: Vec<_> = game
+        .world
+        .shots
+        .iter()
+        .filter(|s| s.left > rules::SHOT_SECS - 0.05)
+        .collect();
+    assert_eq!(fan.len(), 3);
+    for shot in fan {
+        assert!(
+            shown
+                .iter()
+                .any(|(a, b)| (*b - *a).angle_to(shot.vel).abs() < 0.01)
+        );
+    }
+}
+
+#[test]
+fn recalling_a_shell_through_its_back_snaps_the_brace() {
+    let c = catalog();
+    let mut game = room();
+    let crab = place(&mut game, &c, "bastion_crab", 0.0, -5.0);
+    let seam = braced(&mut game);
+    let spot = body(&game, crab).unwrap().pos + seam * 4.5;
+    rest(&mut game, 0, spot.x, spot.y);
+    let mut events = recall(&mut game);
+    events.extend(run(&mut game, 0.6));
+    assert!(folded(&game, crab), "{events:?}");
+}
+
+#[test]
+fn below_half_health_the_plates_turn_before_it_plants() {
+    let c = catalog();
+    let mut game = room();
+    let crab = place(&mut game, &c, "bastion_crab", 0.0, -5.0);
+    for e in &mut game.world.entities {
+        e.body.health = e.body.max_health * 0.4;
+    }
+    let mut turned = false;
+    for _ in 0..(20.0 * STEP_HZ) as u32 {
+        step(&mut game, Input::default());
+        turned |= game
+            .marks()
+            .iter()
+            .any(|m| matches!(m, Mark::Arc { arrow: true, .. }));
+        if let Some(seam) = seam(&game) {
+            assert!(turned, "no turn was shown first");
+            // A flank, rather than straight behind.
+            let to_skater = (game.player.pos - body(&game, crab).unwrap().pos).normalize();
+            let off_back = (-to_skater).angle_to(seam).abs().to_degrees();
+            assert!((45.0..75.0).contains(&off_back), "{off_back}");
+            return;
+        }
+    }
+    panic!("it never braced");
 }
 
 fn destroyed(events: &[Event]) -> usize {
@@ -300,15 +551,7 @@ fn a_turret_shows_its_line_long_enough_before_firing() {
     let mut fired_at = None;
     for i in 0..600 {
         step(&mut game, Input::default());
-        let telegraph = game.marks().iter().any(|m| {
-            matches!(
-                m,
-                Mark::Line {
-                    ink: Ink::Telegraph,
-                    ..
-                }
-            )
-        });
+        let telegraph = game.marks().iter().any(|m| matches!(m, Mark::Lane { .. }));
         if telegraph {
             warned_at.get_or_insert(i);
         }
@@ -829,15 +1072,9 @@ fn cover_stops_enemy_shots_and_the_telegraph_shows_it() {
     for _ in 0..(2.2 * STEP_HZ) as u32 {
         let events = step(&mut game, Input::default());
         hit |= events.iter().any(|e| matches!(e, Event::PlayerHit { .. }));
-        for mark in game.marks() {
-            if let Mark::Line {
-                b,
-                ink: Ink::Telegraph,
-                ..
-            } = mark
-            {
-                line_end = Some(b.y);
-            }
+        // The middle of the three lanes is the one aimed at the skater.
+        if let Some(&(_, end)) = lanes(&game).get(1) {
+            line_end = Some(end.y);
         }
     }
     assert!(!hit, "the boulder is in the way");
@@ -979,4 +1216,477 @@ fn falls_and_hits_leave_something_to_see() {
     let events = run(&mut game, 0.1);
     assert!(events.iter().any(|e| matches!(e, Event::PlayerHit { .. })));
     assert!(has_ring(&game.marks(), Ink::Warning));
+}
+
+/// Steps until a heron has fired, returning the two legs it committed to.
+fn watch_heron(game: &mut Game) -> [(Vec2, Vec2); 2] {
+    let (shown, _) = watch_attack(game);
+    shown.try_into().expect("a bank shows both legs")
+}
+
+#[test]
+fn a_heron_banks_round_a_pillar_down_the_legs_it_showed() {
+    let c = catalog();
+    let mut game = room();
+    game.arena.pillars.push((Vec2::new(0.0, 2.0), 1.2));
+    game.arena.walls.push(WallSeg::new(
+        Vec2::new(7.0, -8.0),
+        Vec2::new(7.0, 12.0),
+        WallKind::Stone,
+    ));
+    place(&mut game, &c, "bankshot_heron", 0.0, -5.0);
+    let [first, second] = watch_heron(&mut game);
+    assert_eq!(first.1, second.0);
+    let shot = game.world.shots[0];
+    assert!((first.1 - first.0).angle_to(shot.vel).abs() < 0.01);
+    let (mut turns, mut hit) = (0, false);
+    for _ in 0..(5.0 * STEP_HZ) as u32 {
+        for event in step(&mut game, Input::default()) {
+            match event {
+                Event::ShotTurned { pos, converted } => {
+                    assert!(!converted);
+                    assert!(pos.distance(first.1) < 0.1, "{pos} vs {}", first.1);
+                    turns += 1;
+                }
+                Event::PlayerHit { .. } => hit = true,
+                _ => {}
+            }
+        }
+        if let Some(s) = game.world.shots.first() {
+            assert!(!s.friendly);
+            assert!((s.vel.length() - 11.0).abs() < 0.01);
+        }
+        if hit {
+            break;
+        }
+        game.player.invuln = 0.0;
+    }
+    assert_eq!(turns, 1);
+    assert!(hit, "a skater who stands still is caught");
+}
+
+#[test]
+fn only_the_marked_shot_banks() {
+    let mut game = room();
+    game.world
+        .shots
+        .push(Shot::new(Vec2::new(-15.0, 0.0), Vec2::new(-11.0, 0.0)));
+    let events = run(&mut game, 1.0);
+    assert!(game.world.shots.is_empty());
+    assert!(!events.iter().any(|e| matches!(e, Event::ShotTurned { .. })));
+
+    // Marked, it comes off that wall once and the next one absorbs it.
+    let mut shot = Shot::new(Vec2::new(-15.0, 0.0), Vec2::new(-11.0, 0.0));
+    shot.bank = Some(Vec2::new(-19.78, 0.0));
+    game.world.shots.push(shot);
+    let events = run(&mut game, 1.0);
+    assert_eq!(game.world.shots.len(), 1);
+    assert!(!game.world.shots[0].friendly && game.world.shots[0].vel.x > 0.0);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, Event::ShotTurned { .. }))
+            .count(),
+        1
+    );
+    run(&mut game, 4.0);
+    assert!(game.world.shots.is_empty());
+}
+
+#[test]
+fn a_bank_needs_two_real_legs_off_the_middle_of_a_wall() {
+    let arena = room().arena;
+    let target = Vec2::new(0.0, 8.0);
+    // Hard against the west wall, that wall is no use but another is.
+    let from = Vec2::new(-19.0, 0.0);
+    let route = sim::bank::find(&arena, &[], from, 0.7, target, None).expect("some wall serves");
+    assert!(route.muzzle.distance(route.strike) >= 2.0);
+    assert!(route.strike.distance(target) >= 2.0);
+    let west = route.strike.x < -19.0;
+    assert!(!west, "struck {}", route.strike);
+    // Every strike keeps clear of the corners.
+    for corner in &arena.boundary {
+        assert!(route.strike.distance(*corner) > 0.6);
+    }
+}
+
+#[test]
+fn a_heron_with_no_route_holds_its_fire() {
+    let c = catalog();
+    let mut game = room();
+    // A ring of pillars shuts the skater in.
+    for i in 0..16 {
+        let spoke = Vec2::from_angle(i as f32 / 16.0 * std::f32::consts::TAU);
+        game.arena
+            .pillars
+            .push((game.player.pos + spoke * 4.0, 0.9));
+    }
+    place(&mut game, &c, "bankshot_heron", 0.0, -8.0);
+    let events = run(&mut game, 8.0);
+    assert!(!events.iter().any(|e| matches!(e, Event::Attacked { .. })));
+    assert!(game.world.shots.is_empty());
+}
+
+#[test]
+fn each_newcomer_first_appears_alone_among_swarmers_and_one_to_a_room() {
+    let c = catalog();
+    for (newcomer, debut) in [("bankshot_heron", 3), ("kiln_beetle", 6)] {
+        for seed in 0..60 {
+            for depth in [3, 6, 8, 13] {
+                let plan = sim::worldgen::generate(&c, seed, 0, depth, true, &Default::default());
+                let count = plan.spawns.iter().filter(|s| s.0 == newcomer).count();
+                assert!(count <= 1, "seed {seed} depth {depth}");
+                if depth < debut {
+                    assert_eq!(count, 0, "seed {seed}");
+                }
+                if depth != debut {
+                    continue;
+                }
+                assert_eq!(count, 1, "seed {seed}");
+                for (id, ..) in &plan.spawns {
+                    if let Some((def, true)) = c.entity_def(id) {
+                        assert!(
+                            id == newcomer || def.role == sim::content::Role::Swarm,
+                            "seed {seed}: {id}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn pots(game: &Game) -> Vec<(u32, Vec2)> {
+    game.world
+        .bodies()
+        .filter(|b| &*b.kind == "kiln_pot")
+        .map(|b| (b.uid, b.pos))
+        .collect()
+}
+
+/// A beetle stepped until it starts to tip, and the spot it marked.
+fn tipping(game: &mut Game, c: &Catalog) -> (u32, Vec2) {
+    let beetle = place(game, c, "kiln_beetle", 0.0, -2.0);
+    for _ in 0..(8.0 * STEP_HZ) as u32 {
+        let events = step(game, Input::default());
+        if events.iter().any(|e| matches!(e, Event::Committed { .. })) {
+            let spot = game.marks().iter().find_map(|m| match *m {
+                Mark::Ring { center, .. } => Some(center),
+                _ => None,
+            });
+            return (beetle, spot.expect("it marks the spot"));
+        }
+    }
+    panic!("it never tipped");
+}
+
+#[test]
+fn a_pot_lands_on_its_mark_and_goes_off_a_moment_later() {
+    let c = catalog();
+    let mut game = room();
+    let (_, spot) = tipping(&mut game, &c);
+    assert!(spot.distance(game.player.pos) < 0.1);
+    game.player.invuln = 0.0;
+    let events = run(&mut game, 0.85);
+    assert_eq!(pots(&game).len(), 1);
+    assert!(pots(&game)[0].1.distance(spot) < 0.01);
+    assert!(!events.iter().any(|e| matches!(e, Event::PlayerHit { .. })));
+    let events = run(&mut game, 1.3);
+    assert!(events.iter().any(|e| matches!(e, Event::Blast { .. })));
+    assert!(events.iter().any(|e| matches!(e, Event::PlayerHit { .. })));
+    assert!(pots(&game).is_empty());
+}
+
+#[test]
+fn a_blow_during_the_tip_keeps_the_pot_back() {
+    let c = catalog();
+    let mut game = room();
+    let (beetle, _) = tipping(&mut game, &c);
+    blow_from(&mut game, beetle, Vec2::Y);
+    assert!(game.marks().iter().all(|m| !matches!(m, Mark::Ring { .. })));
+    let events = run(&mut game, 2.0);
+    assert!(pots(&game).is_empty());
+    assert!(!events.iter().any(|e| matches!(e, Event::Blast { .. })));
+}
+
+#[test]
+fn a_broken_or_orphaned_pot_never_goes_off() {
+    let c = catalog();
+    for kill_owner in [false, true] {
+        let mut game = room();
+        // Something else alive, so that the room does not clear.
+        place(&mut game, &c, "stone_sentinel", 15.0, -15.0);
+        let (beetle, _) = tipping(&mut game, &c);
+        run(&mut game, 0.85);
+        let (pot, _) = pots(&game)[0];
+        if kill_owner {
+            blow_from(&mut game, beetle, Vec2::Y);
+            blow_from(&mut game, beetle, Vec2::Y);
+        } else {
+            blow_from(&mut game, pot, Vec2::Y);
+        }
+        let events = run(&mut game, 1.5);
+        assert!(pots(&game).is_empty(), "owner killed: {kill_owner}");
+        assert!(!events.iter().any(|e| matches!(e, Event::Blast { .. })));
+    }
+}
+
+#[test]
+fn a_pot_left_on_the_floor_is_cleared_with_the_room() {
+    let c = catalog();
+    let mut game = room();
+    let (beetle, _) = tipping(&mut game, &c);
+    run(&mut game, 0.85);
+    blow_from(&mut game, beetle, Vec2::Y);
+    blow_from(&mut game, beetle, Vec2::Y);
+    let events = run(&mut game, 0.1);
+    assert!(events.iter().any(|e| matches!(e, Event::RoomCleared)));
+    assert!(pots(&game).is_empty());
+    assert!(
+        !game.marks().iter().any(|m| matches!(
+            m,
+            Mark::Ring {
+                ink: Ink::Warning,
+                ..
+            }
+        )),
+        "a ghost warning is left"
+    );
+}
+
+#[test]
+fn a_returning_shell_breaks_the_pot_and_hits_the_beetle_behind_it() {
+    let c = catalog();
+    let mut game = room();
+    let (beetle, spot) = tipping(&mut game, &c);
+    run(&mut game, 0.85);
+    let (pot, _) = pots(&game)[0];
+    let behind = body(&game, beetle).expect("alive").pos;
+    // A shell at rest beyond the beetle comes home through it and the pot.
+    let past = behind + (behind - spot).normalize() * 2.0;
+    rest(&mut game, 0, past.x, past.y);
+    recall(&mut game);
+    run(&mut game, 0.6);
+    assert!(body(&game, pot).is_none());
+    assert_eq!(body(&game, beetle).map(|b| b.health), Some(1.0));
+}
+
+/// Both bells, the elder first.
+fn twins(game: &mut Game, c: &Catalog) -> [u32; 2] {
+    [-4.0, 4.0].map(|x| place(game, c, "twin_pendulums", x, -4.0))
+}
+
+/// Runs `secs`, listing who attacked and when.
+fn attacks(game: &mut Game, secs: f32) -> Vec<(f32, u32)> {
+    let mut fired = Vec::new();
+    for i in 0..(secs * STEP_HZ as f32) as u32 {
+        for event in step(game, Input::default()) {
+            if let Event::Attacked { uid, .. } = event {
+                fired.push((i as f32 * DT, uid));
+            }
+        }
+    }
+    fired
+}
+
+/// Steps until both bells are holding the ends of their lane.
+fn holding(game: &mut Game) -> Vec<Vec2> {
+    for _ in 0..(20.0 * STEP_HZ) as u32 {
+        step(game, Input::default());
+        let arcs = game
+            .marks()
+            .iter()
+            .filter(|m| matches!(m, Mark::Arc { bright: true, .. }))
+            .count();
+        if arcs == 2 {
+            run(game, 0.3);
+            return game.world.bodies().map(|b| b.pos).collect();
+        }
+    }
+    panic!("they never held");
+}
+
+#[test]
+fn the_twins_burst_in_turn() {
+    let c = catalog();
+    let mut game = room();
+    let [elder, younger] = twins(&mut game, &c);
+    let order: Vec<u32> = attacks(&mut game, 8.0).iter().map(|a| a.1).collect();
+    assert_eq!(order[..4], [elder, younger, elder, younger]);
+}
+
+#[test]
+fn one_returning_shell_through_both_holding_twins_silences_them() {
+    let c = catalog();
+    let mut game = room();
+    let [elder, younger] = twins(&mut game, &c);
+    let ends = holding(&mut game);
+    let [a, b] = [ends[0], ends[1]];
+    assert!(a.distance(b) > 5.0);
+    assert!(game.arena.sweep(a, b - a, 1.0).is_none());
+    // The shell lies beyond one, the skater stands beyond the other.
+    let along = (b - a).normalize();
+    game.player.pos = a - along * 3.0;
+    game.player.prev_pos = game.player.pos;
+    let beyond = b + along * 3.0;
+    rest(&mut game, 0, beyond.x, beyond.y);
+    let mut events = recall(&mut game);
+    events.extend(run(&mut game, 0.6));
+    for uid in [elder, younger] {
+        assert_eq!(body(&game, uid).map(|b| b.health), Some(12.0));
+    }
+    let paid = events.iter().filter(|e| matches!(e, Event::Smash { .. }));
+    assert_eq!(paid.count(), 1);
+    // Silent for the second, and the next exchange is lost: nothing for well over that.
+    assert!(attacks(&mut game, 3.0).is_empty());
+    assert!(!attacks(&mut game, 3.0).is_empty());
+}
+
+#[test]
+fn a_lone_twin_goes_to_its_partners_base_and_fires_the_fan_it_shows() {
+    let c = catalog();
+    let mut game = room();
+    let [elder, younger] = twins(&mut game, &c);
+    run(&mut game, 0.5);
+    let base = body(&game, younger).expect("alive").pos;
+    for _ in 0..13 {
+        blow_from(&mut game, younger, Vec2::Y);
+    }
+    let (shown, events) = watch_attack(&mut game);
+    assert_eq!(shown.len(), 5);
+    assert!(shots_follow(&game, &shown));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Attacked { uid, .. } if *uid == elder))
+    );
+    // Towards the base, but not on top of it.
+    let at = body(&game, elder).expect("alive").pos;
+    assert!(
+        (2.5..5.5).contains(&at.distance(base)),
+        "at {at}, base {base}"
+    );
+}
+
+#[test]
+fn a_revived_twin_lets_the_pair_start_its_rhythm_over() {
+    let c = catalog();
+    for downed in [0, 1] {
+        let mut game = room();
+        let pair = twins(&mut game, &c);
+        run(&mut game, 0.5);
+        for _ in 0..13 {
+            blow_from(&mut game, pair[downed], Vec2::Y);
+        }
+        for _ in 0..(5.0 * STEP_HZ) as u32 {
+            step(&mut game, Input::default());
+            if body(&game, pair[downed]).is_some() {
+                break;
+            }
+        }
+        assert_eq!(body(&game, pair[downed]).map(|b| b.health), Some(13.0));
+        let fired = attacks(&mut game, 5.0);
+        assert!(fired[0].0 > 1.5, "{downed}: fired at {}", fired[0].0);
+        assert_eq!(fired[0].1, pair[0], "{downed}");
+        assert_eq!(fired[1].1, pair[1], "{downed}");
+    }
+}
+
+fn weaver_panel(game: &Game) -> Vec2 {
+    game.world
+        .bodies()
+        .find(|b| &*b.kind == "weaver_mirror")
+        .map(|b| b.pos)
+        .expect("it stands a panel")
+}
+
+/// Stands the skater past the panel from the Weaver, so that the middle bolt meets it.
+fn line_up(game: &mut Game, weaver: u32) {
+    let panel = weaver_panel(game);
+    let from = body(game, weaver).expect("alive").pos;
+    game.player.pos = panel + (panel - from).normalize() * 3.0;
+    game.player.prev_pos = game.player.pos;
+}
+
+#[test]
+fn a_bolt_sent_back_off_its_own_panel_grounds_the_weaver() {
+    let c = catalog();
+    let mut game = room();
+    let weaver = place(&mut game, &c, "prism_weaver", 4.5, -8.0);
+    step(&mut game, Input::default());
+    step(&mut game, Input::default());
+    // Line up while it aims, then hold still.
+    let mut shown = false;
+    for _ in 0..(8.0 * STEP_HZ) as u32 {
+        if !lanes(&game).is_empty() {
+            let way_back = game
+                .marks()
+                .iter()
+                .any(|m| matches!(m, Mark::Return { .. }));
+            shown |= way_back;
+            if !way_back {
+                line_up(&mut game, weaver);
+            }
+        }
+        let events = step(&mut game, Input::default());
+        if events.iter().any(|e| matches!(e, Event::Attacked { .. })) {
+            break;
+        }
+    }
+    assert!(shown, "the way back is shown once the aim locks");
+    let health = body(&game, weaver).expect("alive").health;
+    let mut grounded = false;
+    for _ in 0..(1.5 * STEP_HZ) as u32 {
+        step(&mut game, Input::default());
+        grounded |= game.world.get(weaver).expect("alive").mind.poise().set_down;
+    }
+    assert!(body(&game, weaver).expect("alive").health < health);
+    assert!(grounded);
+}
+
+#[test]
+fn a_turned_shot_bites_a_mirrored_foe_but_bounces_off_a_panel() {
+    let c = catalog();
+    let mut game = room();
+    let weaver = place(&mut game, &c, "prism_weaver", 0.0, -6.0);
+    let health = body(&game, weaver).expect("alive").health;
+    let mut shot = Shot::new(Vec2::new(0.0, -1.0), Vec2::new(0.0, -11.0));
+    shot.friendly = true;
+    game.world.shots.push(shot);
+    run(&mut game, 0.6);
+    assert_eq!(body(&game, weaver).map(|b| b.health), Some(health - 1.0));
+
+    // A hostile one is still turned away by it.
+    let at = body(&game, weaver).expect("alive").pos;
+    game.world.shots.clear();
+    game.world
+        .shots
+        .push(Shot::new(at + Vec2::new(0.0, 4.0), Vec2::new(0.0, -11.0)));
+    let events = run(&mut game, 0.4);
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Event::ShotTurned {
+            converted: true,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn a_wounded_weaver_moves_its_panel_between_sockets_and_fires_no_ring() {
+    let c = catalog();
+    let mut game = room();
+    let weaver = place(&mut game, &c, "prism_weaver", 4.5, -8.0);
+    for _ in 0..10 {
+        blow_from(&mut game, weaver, Vec2::Y);
+    }
+    step(&mut game, Input::default());
+    step(&mut game, Input::default());
+    let first = weaver_panel(&game);
+    let (shown, _) = watch_attack(&mut game);
+    assert_eq!(shown.len(), 9);
+    assert!(game.world.shots.len() <= 9);
+    assert_eq!(weaver_panel(&game), first, "it stays put while being used");
+    run(&mut game, 1.0);
+    assert!(weaver_panel(&game).distance(first) >= 6.0);
 }

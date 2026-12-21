@@ -7,13 +7,14 @@ use crate::arena::{Arena, SPIKE_DAMAGE};
 use crate::collision::{Hit, closest_on_segment, reflect, segments_distance};
 use crate::content::{Tag, WallKind};
 use crate::entity::{
-    Behavior, Body, Cause, Damage, Effects, Ink, Mark, Outcome, Peer, Seen, Senses, Tags,
+    Behavior, Body, Cause, Damage, Effects, Ink, Mark, Outcome, Pass, Peer, Seen, Senses, Tags,
 };
 use crate::game::Event;
 use crate::nav::NavField;
 use crate::player::Player;
 use crate::props::{self, BODY_BREAK_SPEED, Prop, SKATER_BREAK_SPEED};
 use crate::shell::{Shell, ShellState};
+use crate::trace::{self, Blocker, Meet};
 use crate::tuning::{player as player_tune, shell as shell_tune, world as tune};
 
 #[derive(Debug)]
@@ -32,10 +33,27 @@ pub enum ShotKind {
     Prism,
 }
 
+/// How long a returning shell's blow is remembered.
+const PASS_MEMORY_SECS: f32 = 3.0;
+
+/// How far from its mark a banking shot may strike and still come off the wall.
+const BANK_SLACK: f32 = 0.5;
+
 /// Extra margin around a hostile shot/laser where dashing counts as a Close Call dodge.
 const NEAR_MISS_MARGIN: f32 = 1.15;
 /// Cooldown between laser/charger NearMiss callouts so one beam can't be farmed.
 const NEAR_MISS_COOLDOWN_SECS: f32 = 0.35;
+
+/// Where a shot last came off a mirror or reflector.
+#[derive(Debug, Clone, Copy)]
+pub struct ShotTurn {
+    pub at: Vec2,
+    /// Velocity on the way in.
+    pub incoming: Vec2,
+    pub was_friendly: bool,
+    /// Seconds since.
+    pub age: f32,
+}
 
 /// An enemy projectile.
 #[derive(Debug, Clone, Copy)]
@@ -49,9 +67,18 @@ pub struct Shot {
     pub kind: ShotKind,
     /// Ensures a single projectile awards at most one Close Call dodge.
     pub near_missed: bool,
+    pub turn: Option<ShotTurn>,
+    /// The marked point on an ordinary wall that this shot alone may bank off, until it has
+    /// turned.
+    pub bank: Option<Vec2>,
 }
 
 impl Shot {
+    /// Seconds in the air, or since its last turn.
+    pub fn leg_age(&self) -> f32 {
+        self.turn.map_or(tune::SHOT_SECS - self.left, |t| t.age)
+    }
+
     pub fn new(pos: Vec2, vel: Vec2) -> Self {
         Self::with_kind(pos, vel, ShotKind::Dart)
     }
@@ -65,6 +92,8 @@ impl Shot {
             left: tune::SHOT_SECS,
             kind,
             near_missed: false,
+            turn: None,
+            bank: None,
         }
     }
 }
@@ -168,6 +197,8 @@ pub struct World {
     pub lasers: Vec<LaserSeg>,
     /// Breakable clutter. Not entities: nothing collides with it or aims at it.
     pub props: Vec<Prop>,
+    /// What returning shells have just been through.
+    passes: Vec<Pass>,
     last_uid: u32,
     had_foes: bool,
     pub cleared: bool,
@@ -184,6 +215,15 @@ impl World {
         }
         self.entities.push(Entity { body, mind });
         self.last_uid
+    }
+
+    /// A returning shell has struck `uid`.
+    pub(crate) fn note_pass(&mut self, uid: u32, shell: usize) {
+        self.passes.push(Pass {
+            uid,
+            shell,
+            age: 0.0,
+        });
     }
 
     /// Empties the clearing. Ids are never used again, as shells and wires remember the
@@ -268,9 +308,12 @@ impl World {
             return Outcome::Deflected;
         }
         body.health -= amount;
+        e.mind.wounded(body, &damage, &mut fx);
+        events.append(&mut fx.events);
         let pos = body.pos;
         if body.health > 0.0 {
             events.push(Event::Struck { uid, pos });
+            self.absorb(fx);
             return Outcome::Damaged;
         }
         e.mind.died(body, &damage, &mut fx);
@@ -442,6 +485,10 @@ impl World {
         self.collide_bodies(arena, events);
         self.touch_player(arena, player, events);
         self.step_shots(dt, arena, player, shells, events);
+        self.passes.retain_mut(|p| {
+            p.age += dt;
+            p.age < PASS_MEMORY_SECS
+        });
         self.step_shards(dt, arena, events);
         self.step_lasers(player, events);
         self.step_impacts(dt, arena, player, shells, events);
@@ -507,8 +554,11 @@ impl World {
         shells: &[Shell],
     ) -> Effects {
         let others: Vec<Seen> = self
-            .bodies()
-            .map(|b| Seen {
+            .entities
+            .iter()
+            .filter(|e| e.body.alive())
+            .map(|e| (&e.body, e.mind.cue()))
+            .map(|(b, cue)| Seen {
                 uid: b.uid,
                 kind: b.kind.clone(),
                 tags: b.tags,
@@ -518,6 +568,7 @@ impl World {
                 airborne: b.airborne,
                 floor: b.floor,
                 foe: b.foe,
+                cue,
             })
             .collect();
         let drops: Vec<(Vec2, f32)> = self
@@ -537,6 +588,7 @@ impl World {
             nav,
             others: &others,
             shells: &peers,
+            passes: &self.passes,
             drops: &drops,
         };
         let mut fx = Effects::default();
@@ -572,6 +624,10 @@ impl World {
         shells: &mut [Shell],
         events: &mut Vec<Event>,
     ) {
+        events.append(&mut fx.events);
+        for (body, mind) in fx.spawns.drain(..) {
+            self.spawn(body, mind);
+        }
         for (uid, secs) in fx.stuns.drain(..) {
             if let Some(e) = self.get_mut(uid) {
                 e.body.stun = e.body.stun.max(secs);
@@ -796,34 +852,57 @@ impl World {
             shot.left -= dt;
             shot.prev_pos = shot.pos;
             let delta = shot.vel * dt;
-            let mirror = self
-                .bodies()
-                .filter(|b| b.tags.has(Tag::Reflector))
-                .filter_map(|b| b.sweep(shot.pos, delta, tune::SHOT_RADIUS))
-                .min_by(|a, b| a.t.total_cmp(&b.t));
-            if let Some(hit) = mirror {
-                shot.pos = Arena::contact_point(shot.pos, delta, hit);
-                shot.vel = reflect(shot.vel, hit.normal);
-                shot.friendly = true;
-            } else if let Some((hit, seg_hit)) =
-                arena.sweep_projectile(shot.pos, delta, tune::SHOT_RADIUS)
-            {
-                if seg_hit.is_some_and(|w| w.kind == WallKind::Mirror) {
+            if let Some(turn) = &mut shot.turn {
+                turn.age += dt;
+            }
+            let met = trace::meet(
+                arena,
+                self.bodies().map(Blocker::from),
+                shot.pos,
+                delta,
+                shot.friendly,
+            );
+            match met {
+                Some(Meet::Reflect { hit, gain }) => {
                     shot.pos = Arena::contact_point(shot.pos, delta, hit);
-                    shot.vel = reflect(shot.vel, hit.normal) * 1.15;
+                    shot.turn = Some(ShotTurn {
+                        at: shot.pos,
+                        incoming: shot.vel,
+                        was_friendly: shot.friendly,
+                        age: 0.0,
+                    });
+                    events.push(Event::ShotTurned {
+                        pos: shot.pos,
+                        converted: !shot.friendly,
+                    });
+                    shot.vel = reflect(shot.vel, hit.normal) * gain;
                     shot.friendly = true;
-                } else {
-                    return false;
+                    shot.bank = None;
                 }
-            } else if self.bodies().any(|b| {
-                b.solid()
-                    && !b.airborne
-                    && !(shot.friendly && b.foe)
-                    && b.sweep(shot.pos, delta, tune::SHOT_RADIUS).is_some()
-            }) {
-                return false;
-            } else {
-                shot.pos += delta;
+                Some(Meet::Stop { hit, wall }) => {
+                    let contact = Arena::contact_point(shot.pos, delta, hit);
+                    let marked = shot
+                        .bank
+                        .is_some_and(|mark| mark.distance(contact) <= BANK_SLACK);
+                    if !(wall && marked && !shot.friendly) {
+                        return false;
+                    }
+                    // The one bank it was marked for: still hostile, no faster.
+                    shot.pos = contact;
+                    shot.turn = Some(ShotTurn {
+                        at: contact,
+                        incoming: shot.vel,
+                        was_friendly: false,
+                        age: 0.0,
+                    });
+                    events.push(Event::ShotTurned {
+                        pos: contact,
+                        converted: false,
+                    });
+                    shot.vel = reflect(shot.vel, hit.normal);
+                    shot.bank = None;
+                }
+                None => shot.pos += delta,
             }
             // Sliced by a moving shell.
             let sliced = shells.iter().any(|s| {

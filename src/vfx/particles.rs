@@ -292,7 +292,7 @@ fn emit_from_events(
                 }
             }
             Event::ShotBroken { pos } => {
-                store.sparks(pos, 6, 6.0, hdr(telegraph, 1.5));
+                store.debris(pos, 2, 3.5, telegraph);
             }
             Event::Caught { .. } => {
                 store.ring(game.player.pos, 0.4, 1.25, 0.24, hdr(shell_col, 1.25), true);

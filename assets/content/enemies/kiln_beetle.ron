@@ -1,0 +1,22 @@
+(
+    id: "kiln_beetle",
+    name: "Kiln Beetle",
+    behavior_id: "kiln_beetle",
+    tags: [breakable, movable],
+    radius: 0.8,
+    health: 2.0,
+    body: (mass: 3.2, drag: 4.0),
+    role: Guard,
+    look: Beetle,
+    min_depth: 6,
+    per_room: 1,
+    color: Some("#8E55B5"),
+    params: {
+        "speed": 2.4,
+        "tip_secs": 0.8,
+        "fuse_secs": 1.2,
+        "blast_radius": 2.0,
+        "blast_damage": 2.0,
+        "cooldown_secs": 2.5,
+    },
+)

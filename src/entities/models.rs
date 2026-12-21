@@ -76,6 +76,9 @@ pub fn build(shape: &Shape) -> Welds<Surface> {
         Look::Weaver => weaver(p, s, main),
         Look::Turret => turret(p, s, main, r),
         Look::Lancer => lancer(p, s, main, r),
+        Look::Heron => heron(p, s, main),
+        Look::Beetle => beetle(p, s, main),
+        Look::Pot => pot(p, s, main, Vec3::ZERO),
         Look::Pebble => pebble(p, s, main),
         Look::Charger => charger(p, s, main),
         Look::Crystal => amber(p, s, main),
@@ -118,11 +121,179 @@ pub fn build(shape: &Shape) -> Welds<Surface> {
             p.stack(&s.gold, 10, &[(1.56, 0.32), (1.62, 0.24)]);
         }
     }
+    scaled(model, unit)
+}
+
+fn scaled(model: Model, unit: f32) -> Welds<Surface> {
     model
         .0
         .into_iter()
         .map(|(paint, mesh)| (paint, mesh.scaled_by(Vec3::splat(unit))))
         .collect()
+}
+
+/// A part that moves on its own, and where it hinges on the body.
+pub fn limb(shape: &Shape) -> Option<(Vec3, Welds<Surface>)> {
+    let mut model = Model::default();
+    let pivot = match shape.look {
+        Look::Heron => heron_head(&mut model, shape.style, &shape.main),
+        Look::Beetle => {
+            let pivot = vec3(0.0, 0.82, 0.12);
+            pot(
+                &mut model,
+                shape.style,
+                &shape.style.clay,
+                vec3(0.0, 0.05, 0.42),
+            );
+            pivot
+        }
+        _ => return None,
+    };
+    let size = match shape.look {
+        // The pot is smaller than the beetle that carries it.
+        Look::Beetle => 0.55,
+        _ => 1.0,
+    };
+    Some((pivot * shape.radius, scaled(model, shape.radius * size)))
+}
+
+/// A squat clay jar with a lit fuse, standing on `at`.
+fn pot(p: &mut Model, s: &Style, main: &Paint, at: Vec3) {
+    p.add(
+        main,
+        profile(
+            7,
+            &[
+                (0.0, 0.55),
+                (0.35, 0.93),
+                (0.85, 0.98),
+                (1.22, 0.46),
+                (1.38, 0.46),
+            ],
+        ),
+        at,
+    );
+    p.add(&s.brass, profile(7, &[(1.34, 0.6), (1.5, 0.6)]), at);
+    p.add(&s.ink, profile(7, &[(0.5, 1.0), (0.66, 1.0)]), at);
+    p.add(&s.fire, gem(0.24, 0.5), at + Vec3::Y * 1.68);
+}
+
+/// A low glazed beetle: split wing cases, a forked head, six bent legs and a forked cradle
+/// on its back.
+fn beetle(p: &mut Model, s: &Style, main: &Paint) {
+    p.add(
+        &s.ink,
+        profile(8, &[(0.24, 0.5), (0.45, 0.78), (0.6, 0.62)]).scaled_by(vec3(1.0, 1.0, 1.15)),
+        Vec3::ZERO,
+    );
+    for side in [-1.0_f32, 1.0] {
+        let v = |x: f32, y, z| vec3(x * side, y, z);
+        // One wing case, with a pale glaze run along its ridge.
+        p.add(
+            main,
+            profile(7, &[(0.42, 0.5), (0.72, 0.42), (0.92, 0.2)]).scaled_by(vec3(0.95, 1.0, 1.75)),
+            v(0.4, 0.0, 0.14),
+        );
+        p.strut(&s.pale, v(0.3, 0.93, -0.3), v(0.34, 0.91, 0.55), 0.06, 0.05);
+        for (z, sweep) in [(-0.45, -0.4), (0.1, 0.05), (0.6, 0.45)] {
+            let knee = v(1.04, 0.5, z + sweep * 0.5);
+            p.strut(&s.brass, v(0.6, 0.38, z), knee, 0.12, 0.09);
+            p.strut(&s.brass, knee, v(1.2, 0.03, z + sweep), 0.09, 0.03);
+        }
+        // Horn and mandible.
+        p.strut(&s.gold, v(0.16, 0.68, -1.0), v(0.42, 0.95, -1.4), 0.11, 0.0);
+        p.strut(&s.ink, v(0.2, 0.4, -1.12), v(0.08, 0.34, -1.46), 0.1, 0.0);
+        // The cradle's prongs.
+        p.strut(&s.brass, v(0.22, 0.75, 0.7), v(0.6, 1.25, 0.66), 0.1, 0.06);
+    }
+    p.add(
+        &s.ink,
+        profile(6, &[(0.3, 0.26), (0.55, 0.38), (0.74, 0.2)]),
+        vec3(0.0, 0.0, -0.92),
+    );
+    for side in [-1.0_f32, 1.0] {
+        p.add(&s.fire, gem(0.08, 0.16), vec3(0.2 * side, 0.68, -1.16));
+    }
+}
+
+/// A crooked stone wader. It stands side on to where it faces, so that its head can turn to
+/// sight down a shot.
+fn heron(p: &mut Model, s: &Style, main: &Paint) {
+    // Teardrop body lying across, blunt at the breast (+X) and drawn out to a tail.
+    p.put(
+        main,
+        profile(
+            6,
+            &[
+                (-0.95, 0.0),
+                (-0.3, 0.3),
+                (0.3, 0.47),
+                (0.62, 0.3),
+                (0.74, 0.0),
+            ],
+        ),
+        Transform::from_xyz(0.0, 1.05, 0.0).with_rotation(Quat::from_rotation_z(-FRAC_PI_2)),
+    );
+    for side in [-1.0_f32, 1.0] {
+        let v = |x: f32, y, z: f32| vec3(x, y, z * side);
+        // Folded wing: a slab of darker stone to each flank.
+        p.strut(&s.slate, v(0.42, 1.22, 0.36), v(-0.3, 1.14, 0.4), 0.2, 0.16);
+        p.strut(
+            &s.slate,
+            v(-0.3, 1.14, 0.4),
+            v(-1.12, 0.86, 0.12),
+            0.16,
+            0.0,
+        );
+        // Stilt legs, knees cocked backwards, three splayed toes.
+        let x = 0.12 * side;
+        let knee = v(x - 0.3, 0.55, 0.24);
+        p.strut(&s.brass, v(x, 0.82, 0.2), knee, 0.085, 0.07);
+        let foot = v(x + 0.06, 0.05, 0.27);
+        p.strut(&s.brass, knee, foot, 0.07, 0.055);
+        for (dx, dz) in [(0.34, 0.0), (0.22, 0.24), (0.2, -0.2)] {
+            p.strut(
+                &s.brass,
+                foot,
+                foot + vec3(dx, -0.02, dz * side),
+                0.055,
+                0.0,
+            );
+        }
+    }
+    // The lower neck: out of the breast, then doubling back over the body.
+    let bend = vec3(0.78, 1.55, 0.0);
+    p.strut(main, vec3(0.45, 1.15, 0.0), bend, 0.22, 0.14);
+    p.strut(main, bend, vec3(0.06, 1.74, 0.0), 0.14, 0.11);
+    p.add(&s.trim, gem(0.16, 0.34), bend);
+}
+
+/// The head and beak, pointing the way the heron faces.
+fn heron_head(p: &mut Model, s: &Style, main: &Paint) -> Vec3 {
+    p.put(
+        main,
+        gem(0.24, 0.66),
+        Transform::from_xyz(0.0, 0.08, -0.08).with_rotation(Quat::from_rotation_x(FRAC_PI_2)),
+    );
+    // A long dagger of a beak, and a swept crest behind.
+    p.strut(
+        &s.gold,
+        vec3(0.0, 0.07, -0.3),
+        vec3(0.0, -0.04, -1.5),
+        0.13,
+        0.0,
+    );
+    p.strut(
+        &s.ink,
+        vec3(0.0, 0.2, 0.08),
+        vec3(0.0, 0.34, 0.62),
+        0.09,
+        0.0,
+    );
+    for side in [-1.0_f32, 1.0] {
+        p.add(&s.gold, gem(0.07, 0.14), vec3(0.19 * side, 0.14, -0.14));
+    }
+    vec3(0.0, 1.72, 0.0)
 }
 
 /// Only a guard has fixed frontal armour. The Warden's three moving plates

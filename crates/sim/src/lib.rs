@@ -4,6 +4,7 @@
 
 pub mod aim;
 pub mod arena;
+pub mod bank;
 pub mod behaviors;
 pub mod catch;
 pub mod collision;
@@ -23,6 +24,7 @@ pub mod props;
 pub mod registry;
 pub mod script;
 pub mod shell;
+pub mod trace;
 pub mod tuning;
 pub mod world;
 pub mod worldgen;

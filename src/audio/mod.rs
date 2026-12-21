@@ -393,6 +393,17 @@ fn forward_events(
             Event::ShotBroken { pos } => SoundEvent::ShotBroken {
                 pan: pan_for(pos.x, center_x),
             },
+            Event::ShotTurned { pos, converted } => SoundEvent::ShotTurned {
+                pan: pan_for(pos.x, center_x),
+                converted,
+            },
+            Event::Committed { pos, .. } => SoundEvent::Committed {
+                pan: pan_for(pos.x, center_x),
+            },
+            Event::Attacked { pos, attack, .. } => SoundEvent::Attacked {
+                pan: pan_for(pos.x, center_x),
+                attack,
+            },
             Event::Collected { pos } => SoundEvent::Collected {
                 pan: pan_for(pos.x, center_x),
             },

@@ -57,7 +57,7 @@ pub struct Palette {
     pub shell: String,
     #[serde(default = "recall_coral")]
     pub recall: String,
-    #[serde(default = "telegraph_rose")]
+    #[serde(default = "telegraph_vermilion")]
     pub telegraph: String,
     /// Plants, and the growth between flagstones.
     #[serde(default = "foliage_green")]
@@ -85,8 +85,8 @@ fn shell_turquoise() -> String {
 fn recall_coral() -> String {
     "#FF7B54".into()
 }
-fn telegraph_rose() -> String {
-    "#F26C6C".into()
+fn telegraph_vermilion() -> String {
+    "#E5452B".into()
 }
 fn foliage_green() -> String {
     "#4E7A45".into()
@@ -551,6 +551,10 @@ pub struct EntityDefinition {
     /// Enemies only: the posts it takes first.
     #[serde(default)]
     pub role: Role,
+    /// Enemies only: the most squads of it in one clearing, or 0 for no limit. A limited kind
+    /// is brought in on its own at `min_depth`, among swarmers.
+    #[serde(default)]
+    pub per_room: u32,
     /// Read by the behaviour; unknown names are rejected.
     #[serde(default)]
     pub params: Params,
@@ -625,4 +629,8 @@ pub enum Look {
     Bastion,
     Pendulum,
     Weaver,
+    Heron,
+    Beetle,
+    /// A Kiln Beetle's planted pot. No definition names it.
+    Pot,
 }

@@ -8,5 +8,5 @@
     body: (mass: 6.0, drag: 2.5, airborne: true, contact: true),
     look: Weaver,
     color: Some("#C9A45C"),
-    params: {"telegraph_secs": 0.85, "shot_speed": 12.6, "cooldown_secs": 1.05},
+    params: {"telegraph_secs": 1.0, "shot_speed": 12.6, "cooldown_secs": 1.05},
 )

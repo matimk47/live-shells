@@ -8,12 +8,15 @@ mod indicators;
 mod juice;
 mod particles;
 mod ribbons;
+mod shots;
+mod warnings;
 
 use bevy::prelude::*;
 
 pub use glow::Glows;
 pub use juice::Shake;
 pub use particles::ParticleStore;
+pub use warnings::{is_warning, strokes};
 
 pub fn plugin(app: &mut App) {
     app.add_plugins((
@@ -24,5 +27,7 @@ pub fn plugin(app: &mut App) {
         indicators::plugin,
         ribbons::plugin,
         particles::plugin,
+        shots::plugin,
+        warnings::plugin,
     ));
 }

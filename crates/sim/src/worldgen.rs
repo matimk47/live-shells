@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use glam::Vec2;
 
 use crate::arena::Arena;
+use crate::bank;
 use crate::collision::closest_on_segment;
 use crate::content::{
     Plot, Post, Purpose, RegionDefinition, Role, ShapeDefinition, StampDefinition, Tag, Weighted,
@@ -390,6 +391,23 @@ fn open_spot(
         })
 }
 
+/// How poorly a spot introduces a bank shooter to a skater at `entrance`: nothing when cover
+/// stands between them and there is a route round it.
+fn unfair_perch(arena: &Arena, at: Vec2, radius: f32, entrance: Vec2) -> f32 {
+    let exposed = if arena.line_clear(at, entrance) {
+        1000.0
+    } else {
+        0.0
+    };
+    let route = bank::find(arena, &[], at, radius, entrance, None);
+    let stuck = if !route.is_some_and(|r| r.in_view(entrance)) {
+        500.0
+    } else {
+        0.0
+    };
+    exposed + stuck
+}
+
 /// Stands the warden at its place.
 fn place_warden(
     catalog: &Catalog,
@@ -450,10 +468,34 @@ fn place_squads(
         .copied()
         .collect();
     let mut taken: Vec<Vec2> = Vec::new();
-    for _ in 0..progression::squads(depth, risky) {
-        let Some(enemy) = rng.pick_weighted(pool) else {
+    let def = |id: &str| catalog.entity_def(id).map(|(d, _)| d);
+    // A limited kind makes its first appearance on its own, among swarmers.
+    let debut = pool
+        .iter()
+        .find(|w| def(&w.id).is_some_and(|d| d.per_room > 0 && d.min_depth == depth))
+        .map(|w| w.id.as_str());
+    let fodder = |w: &&Weighted| def(&w.id).is_some_and(|d| d.role == Role::Swarm);
+    let mut placed: Vec<&str> = Vec::new();
+    for squad in 0..progression::squads(depth, risky) {
+        let open: Vec<Weighted> = pool
+            .iter()
+            .filter(|w| match debut {
+                Some(id) if squad == 0 => w.id == id,
+                Some(_) if pool.iter().any(|w| fodder(&w)) => fodder(w),
+                _ => def(&w.id).is_none_or(|d| {
+                    d.per_room == 0
+                        || placed.iter().filter(|&&p| p == w.id).count() < d.per_room as usize
+                }),
+            })
+            .cloned()
+            .collect();
+        let Some(enemy) = rng.pick_weighted(&open) else {
             break;
         };
+        if let Some(w) = pool.iter().find(|w| w.id == enemy) {
+            placed.push(&w.id);
+        }
+        let first_look = squad == 0 && debut.is_some();
         let (radius, cluster, role) = catalog
             .entity_def(enemy)
             .map_or((0.9, 1, Role::Any), |(d, _)| {
@@ -472,13 +514,32 @@ fn place_squads(
                 };
                 let at = Vec2::from(post.at);
                 let spread = taken.iter().map(|&t| t.distance(at)).fold(24.0, f32::min);
-                rank * 100.0 - spread - rng.range(0.0, 10.0)
+                // A newcomer that shoots is first seen behind cover, with a way round it.
+                let shown = if first_look && role == Role::Ranged {
+                    unfair_perch(&arena, at, radius, room.entrance.into())
+                } else {
+                    0.0
+                };
+                rank * 100.0 + shown - spread - rng.range(0.0, 10.0)
             })
             .collect();
         let best = (0..free.len()).min_by(|&a, &b| scores[a].total_cmp(&scores[b]));
-        let at = match best {
-            Some(i) => Vec2::from(free.swap_remove(i).at),
-            None => match open_spot(&arena, room, &taken, radius, rng) {
+        // No post shows it off: look for a spot that does.
+        let hidden = best
+            .filter(|&i| {
+                first_look
+                    && role == Role::Ranged
+                    && unfair_perch(&arena, free[i].at.into(), radius, room.entrance.into()) > 0.0
+            })
+            .and_then(|_| {
+                (0..40)
+                    .filter_map(|_| open_spot(&arena, room, &taken, radius, rng))
+                    .find(|&p| unfair_perch(&arena, p, radius, room.entrance.into()) == 0.0)
+            });
+        let at = match (hidden, best) {
+            (Some(spot), _) => spot,
+            (None, Some(i)) => Vec2::from(free.swap_remove(i).at),
+            (None, None) => match open_spot(&arena, room, &taken, radius, rng) {
                 Some(at) => at,
                 None => continue,
             },

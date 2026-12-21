@@ -6,7 +6,7 @@ use std::path::Path;
 
 use glam::Vec2;
 
-use crate::behaviors::{enemies, hazards, mods, shells, wardens};
+use crate::behaviors::{beetle, enemies, hazards, heron, mods, shells, twins, wardens, weaver};
 use crate::content::validate::LARGEST;
 use crate::content::{
     Content, EntityDefinition, ModDefinition, Params, ShellDefinition, parse_hex, validate,
@@ -89,7 +89,7 @@ pub struct Registry {
 
 impl Default for Registry {
     fn default() -> Self {
-        let entities: [(&str, MakeBehavior); 13] = [
+        let entities: [(&str, MakeBehavior); 15] = [
             ("inert", hazards::Inert::make),
             ("chasm", hazards::Chasm::make),
             ("vent", hazards::Vent::make),
@@ -100,9 +100,11 @@ impl Default for Registry {
             ("pebble_bot", enemies::PebbleBot::make),
             ("charger_bomb", enemies::Charger::make),
             ("laser_prism", enemies::PrismLancer::make),
+            ("bankshot_heron", heron::Heron::make),
+            ("kiln_beetle", beetle::KilnBeetle::make),
             ("bastion_crab", wardens::BastionCrab::make),
-            ("twin_pendulum", wardens::TwinPendulum::make),
-            ("prism_weaver", wardens::PrismWeaver::make),
+            ("twin_pendulum", twins::TwinPendulum::make),
+            ("prism_weaver", weaver::PrismWeaver::make),
         ];
         let shells: [(&str, MakeHooks); 7] = [
             ("kinetic_standard", shells::Kinetic::make),

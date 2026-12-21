@@ -83,6 +83,18 @@ pub struct Input {
     pub cycle: i8,
 }
 
+/// What kind of attack was let loose, for its sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attack {
+    Darts,
+    Chimes,
+    Beam,
+    Rush,
+    Stones,
+    Bank,
+    Toss,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     Fired {
@@ -146,6 +158,22 @@ pub enum Event {
     },
     ShotBroken {
         pos: Vec2,
+    },
+    /// A shot came off a mirror or reflector. `converted` when it was hostile until now.
+    ShotTurned {
+        pos: Vec2,
+        converted: bool,
+    },
+    /// An attack stopped tracking: what its warning shows is what will happen.
+    Committed {
+        uid: u32,
+        pos: Vec2,
+    },
+    /// An attack let loose.
+    Attacked {
+        uid: u32,
+        pos: Vec2,
+        attack: Attack,
     },
     Collected {
         pos: Vec2,

@@ -464,6 +464,7 @@ impl Shell {
             self.touched.push(uid);
             let push = shove * speed * self.stats.mass * rules::SHELL_PUSH * 0.7;
             self.deliver(index, uid, side, push, flight);
+            flight.world.note_pass(uid, index);
         }
 
         self.pos = next;

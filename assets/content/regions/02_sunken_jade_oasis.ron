@@ -58,6 +58,8 @@
             (id: "pebble_bot", weight: 1.0),
             (id: "ember_charger", weight: 0.9),
             (id: "prism_lancer", weight: 1.05),
+            (id: "bankshot_heron", weight: 0.8),
+            (id: "kiln_beetle", weight: 0.8),
         ],
         wardens: [
             (id: "twin_pendulums", weight: 1.3),

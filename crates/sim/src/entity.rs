@@ -11,6 +11,7 @@ use glam::Vec2;
 use crate::arena::Arena;
 use crate::collision::{Hit, segments_distance, sweep_capsule, sweep_circle};
 use crate::content::{Blast, Look, Tag};
+use crate::game::Event;
 use crate::nav::NavField;
 use crate::shell::ShellState;
 use crate::world::{Flash, Impact, LaserSeg, Pickup, Shard, Shot};
@@ -196,6 +197,7 @@ pub struct Seen {
     pub airborne: bool,
     pub floor: bool,
     pub foe: bool,
+    pub cue: Option<Cue>,
 }
 
 impl Seen {
@@ -238,6 +240,7 @@ pub struct Senses<'a> {
     pub nav: Option<&'a NavField>,
     pub others: &'a [Seen],
     pub shells: &'a [Peer],
+    pub passes: &'a [Pass],
     /// Centre and radius of every open drop.
     pub drops: &'a [(Vec2, f32)],
 }
@@ -261,6 +264,10 @@ pub struct Effects {
     pub nudges: Vec<(usize, Vec2)>,
     /// Drops the skater is held off from: centre, rim radius and cushion depth.
     pub cushions: Vec<(Vec2, f32, f32)>,
+    /// What the behaviour wants heard or posed: commitments and attacks.
+    pub events: Vec<Event>,
+    /// Bodies to put in the world, each with its behaviour.
+    pub spawns: Vec<(Body, Box<dyn Behavior>)>,
 }
 
 /// Colour role of a ground marking.
@@ -279,8 +286,92 @@ pub enum Ink {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mark {
-    Line { a: Vec2, b: Vec2, ink: Ink },
-    Ring { center: Vec2, radius: f32, ink: Ink },
+    Line {
+        a: Vec2,
+        b: Vec2,
+        ink: Ink,
+    },
+    Ring {
+        center: Vec2,
+        radius: f32,
+        ink: Ink,
+    },
+    /// Where a shot will go: broken until release, capped once the aim stops tracking.
+    Lane {
+        a: Vec2,
+        b: Vec2,
+        locked: bool,
+    },
+    /// Two brackets `gap` either side of a muzzle; they close as the windup runs out.
+    Brackets {
+        at: Vec2,
+        dir: Vec2,
+        gap: f32,
+    },
+    /// Where a rush that can still steer is likely to set off.
+    Wedge {
+        apex: Vec2,
+        dir: Vec2,
+        half_angle: f32,
+        length: f32,
+    },
+    /// Points the way a beam will sweep.
+    Chevron {
+        at: Vec2,
+        dir: Vec2,
+    },
+    /// A bar where something in the way stops a beam.
+    Stop {
+        at: Vec2,
+        across: Vec2,
+    },
+    /// The way a bolt will come back off a mirror: open arcs, as a returned shot wears.
+    Return {
+        a: Vec2,
+        b: Vec2,
+    },
+    /// The toothed edge of a body that hurts on touch.
+    Teeth {
+        center: Vec2,
+        radius: f32,
+    },
+    /// Part of a circle from angle `from` through `sweep`: an opening to aim for when
+    /// `bright`, or with an arrow head, which way something is about to turn.
+    Arc {
+        center: Vec2,
+        radius: f32,
+        from: f32,
+        sweep: f32,
+        arrow: bool,
+        bright: bool,
+    },
+}
+
+/// What a body tells others of its kind about what they are doing together.
+#[derive(Debug, Clone, Copy)]
+pub struct Cue {
+    pub step: u8,
+    pub left: f32,
+    pub ends: [Vec2; 2],
+}
+
+/// A returning shell's blow, remembered for a moment.
+#[derive(Debug, Clone, Copy)]
+pub struct Pass {
+    pub uid: u32,
+    /// Which shell it was.
+    pub shell: usize,
+    /// Seconds since.
+    pub age: f32,
+}
+
+/// What the view needs to pose a weapon.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Poise {
+    /// How far it is drawn, from 0 to 1.
+    pub drawn: f32,
+    /// What it carries has been set down.
+    pub set_down: bool,
 }
 
 /// The behaviour named by a definition's `behavior_id`.
@@ -295,12 +386,23 @@ pub trait Behavior: Debug + Send + Sync {
         damage.amount
     }
 
+    /// A blow got through. Runs before `died`.
+    fn wounded(&mut self, _body: &mut Body, _damage: &Damage, _fx: &mut Effects) {}
+
     fn died(&mut self, _body: &Body, _damage: &Damage, _fx: &mut Effects) {}
 
     /// Called once when all foes in the clearing are defeated so traps disarm cleanly.
     fn on_room_cleared(&mut self, _body: &mut Body) {}
 
     fn marks(&self, _body: &Body, _out: &mut Vec<Mark>) {}
+
+    fn cue(&self) -> Option<Cue> {
+        None
+    }
+
+    fn poise(&self) -> Poise {
+        Poise::default()
+    }
 
     /// Extra room to leave between this and any wall when it is placed.
     fn clearance(&self) -> f32 {

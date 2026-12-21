@@ -2,6 +2,14 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## 2026-12-21 — Combat roadmap Plan 2
+
+- Readable shots and warnings (`sim/trace.rs`, `vfx/shots.rs`, `vfx/warnings.rs`); default warning colour is vermilion.
+- Bastion Crab braces and opens at the back. Twins alternate, hang for one recall through both, and leave a counting base.
+- Prism Weaver stands a mirror panel that returns its own bolt; the unannounced ring is gone. A turned shot now damages a mirrored foe.
+- New enemies: Bankshot Heron (depth 3, `sim/bank.rs`) and Kiln Beetle (depth 6), with `per_room` caps and solo first appearances.
+- Gate passed (294 tests). Checked by headless screenshot only; no controller, sound or play testing.
+
 ## 2026-12-21 — Bug fixes, close-call grace, and spec sync
 
 - Added `Event::ReflectedKill` in `crates/sim` when a friendly (reflected) shot destroys a foe, and switched `TrickKind::ReflectKill` in `src/tricks.rs` off `Event::Deflected` so armour deflections no longer trigger it.

@@ -5,7 +5,9 @@ use glam::Vec2;
 use crate::collision::{reflect, sweep_circle};
 use crate::content::{Tag, WallKind};
 use crate::entity::{Behavior, Body, Cause, Damage, Effects, Ink, Mark, Senses, steer};
+use crate::game::{Attack, Event};
 use crate::registry::Reader;
+use crate::trace::{self, Blocker};
 use crate::tuning::{combat, shell as shell_tune, world as tune};
 use crate::world::{Impact, LaserSeg, Pickup, Shot, ShotKind};
 
@@ -28,6 +30,36 @@ const FEELER_ANGLES: [f32; 11] = [
 const DRONE_BURST_COOLDOWN: f32 = 2.85;
 const DRONE_BURST_TELEGRAPH: f32 = 0.85;
 const DRONE_SHOT_SPEED: f32 = 8.8;
+/// The end of the windup, in which a Bell-Drone's five angles no longer turn.
+const DRONE_LOCK_SECS: f32 = 0.25;
+const DRONE_SHOTS: usize = 5;
+/// How far out its spokes are drawn.
+const DRONE_SPOKE: f32 = 2.4;
+const SENTINEL_FAN_DEG: [f32; 3] = [-16.0, 0.0, 16.0];
+
+/// What a hostile shot from `shooter` could run into.
+fn blockers<'a>(senses: &'a Senses, shooter: u32) -> impl Iterator<Item = Blocker> + 'a {
+    senses
+        .others
+        .iter()
+        .filter(move |o| o.uid != shooter)
+        .map(Blocker::from)
+}
+
+/// A pair of brackets' half distance, `shut` of the way from `open` to `closed`.
+pub(crate) fn closing(shut: f32, open: f32, closed: f32) -> f32 {
+    open + (closed - open) * shut.clamp(0.0, 1.0)
+}
+
+/// The edge of something that hurts on touch.
+fn teeth(body: &Body, out: &mut Vec<Mark>) {
+    if body.contact && body.stun <= 0.0 {
+        out.push(Mark::Teeth {
+            center: body.pos,
+            radius: body.radius + 0.1,
+        });
+    }
+}
 
 /// Returns normalized clearance `0..=1` along `dir` from `pos`, checking arena walls,
 /// pillars, solid non-floor obstacles, and open chasm drops.
@@ -170,7 +202,8 @@ pub struct Sentinel {
     wait: f32,
     /// Time left on the telegraph, while aiming.
     aiming: Option<f32>,
-    line: (Vec2, Vec2),
+    /// The three lanes, each from its muzzle to what it meets.
+    lanes: [(Vec2, Vec2); 3],
 }
 
 impl Sentinel {
@@ -192,7 +225,7 @@ impl Sentinel {
             cooldown,
             wait: cooldown * 0.4,
             aiming: None,
-            line: (Vec2::ZERO, Vec2::ZERO),
+            lanes: [(Vec2::ZERO, Vec2::ZERO); 3],
         })
     }
 }
@@ -248,24 +281,24 @@ impl Behavior for Sentinel {
             body.facing = radial;
         }
         let muzzle = body.pos + body.facing * (body.radius + 0.3);
-        let reach = body.facing * 48.0;
-        // The line ends where the shot would, so cover can be seen to work.
-        let cover = senses
-            .others
-            .iter()
-            .filter(|o| o.uid != body.uid && !o.floor && !o.airborne)
-            .filter_map(|o| o.sweep(muzzle, reach));
-        let end = senses
-            .arena
-            .sweep_projectile(muzzle, reach, 0.0)
-            .map(|(h, _)| h)
-            .into_iter()
-            .chain(cover)
-            .fold(1.0f32, |end, hit| end.min(hit.t));
-        self.line = (muzzle, muzzle + reach * end);
+        if left <= SENTINEL_LOCK_SECS && self.aiming.is_none_or(|was| was > SENTINEL_LOCK_SECS) {
+            fx.events.push(Event::Committed {
+                uid: body.uid,
+                pos: muzzle,
+            });
+        }
+        // Each lane ends where its own shot would, so cover can be seen to work.
+        for (lane, deg) in self.lanes.iter_mut().zip(SENTINEL_FAN_DEG) {
+            let dir = Vec2::from_angle(deg.to_radians()).rotate(body.facing);
+            let from = body.pos + dir * (body.radius + 0.3);
+            *lane = (
+                from,
+                trace::lane_end(senses.arena, blockers(senses, body.uid), from, dir),
+            );
+        }
         if left <= 0.0 {
             // Fire a crisp 3-bolt fan so cover and bullet slicing both shine.
-            for deg in [-16.0_f32, 0.0, 16.0] {
+            for deg in SENTINEL_FAN_DEG {
                 let dir = Vec2::from_angle(deg.to_radians()).rotate(body.facing);
                 let muzzle_fan = body.pos + dir * (body.radius + 0.3);
                 fx.shots.push(Shot::with_kind(
@@ -274,6 +307,11 @@ impl Behavior for Sentinel {
                     ShotKind::Dart,
                 ));
             }
+            fx.events.push(Event::Attacked {
+                uid: body.uid,
+                pos: muzzle,
+                attack: Attack::Darts,
+            });
             self.aiming = None;
             self.wait = self.cooldown;
         } else {
@@ -287,24 +325,17 @@ impl Behavior for Sentinel {
     }
 
     fn marks(&self, body: &Body, out: &mut Vec<Mark>) {
-        if self.aiming.is_some() {
-            let (a, b) = self.line;
-            out.push(Mark::Line {
-                a,
-                b,
-                ink: Ink::Telegraph,
-            });
-            let len = (b - a).length().min(22.0);
-            for deg in [-16.0_f32, 16.0] {
-                let dir = Vec2::from_angle(deg.to_radians()).rotate(body.facing);
-                let sa = body.pos + dir * (body.radius + 0.3);
-                out.push(Mark::Line {
-                    a: sa,
-                    b: sa + dir * len,
-                    ink: Ink::Warning,
-                });
-            }
-        }
+        let Some(left) = self.aiming else {
+            return;
+        };
+        let locked = left <= SENTINEL_LOCK_SECS;
+        out.extend(self.lanes.iter().map(|&(a, b)| Mark::Lane { a, b, locked }));
+        let shut = (self.telegraph - left) / (self.telegraph - SENTINEL_LOCK_SECS);
+        out.push(Mark::Brackets {
+            at: body.pos + body.facing * (body.radius + 0.3),
+            dir: body.facing,
+            gap: closing(shut, 0.9, 0.22),
+        });
     }
 }
 
@@ -351,6 +382,10 @@ impl Behavior for ShieldCrab {
     }
 
     /// Light blows on the front glance off. Heavy things, blasts and crushing get through.
+    fn marks(&self, body: &Body, out: &mut Vec<Mark>) {
+        teeth(body, out);
+    }
+
     fn resist(&self, body: &Body, damage: &Damage) -> f32 {
         let aimed = matches!(damage.cause, Cause::Shell | Cause::Shard | Cause::Beam);
         let guarded = body.facing.angle_to(damage.side).abs() <= self.half_arc;
@@ -382,6 +417,16 @@ impl BellDrone {
     }
 }
 
+impl BellDrone {
+    /// The five ways its burst goes.
+    fn spokes(&self) -> impl Iterator<Item = Vec2> + use<> {
+        let spin = self.spin;
+        (0..DRONE_SHOTS).map(move |i| {
+            Vec2::from_angle(spin + i as f32 / DRONE_SHOTS as f32 * std::f32::consts::TAU)
+        })
+    }
+}
+
 impl Behavior for BellDrone {
     fn step(&mut self, body: &mut Body, senses: &Senses, fx: &mut Effects) {
         let to_player = senses.player_pos - body.pos;
@@ -398,19 +443,29 @@ impl Behavior for BellDrone {
         let desired_dist = 9.0 + (senses.time * 0.7 + body.uid as f32).sin() * 2.2;
         let radial_pull = ((dist - desired_dist) / 4.0).clamp(-1.0, 1.0);
         let goal_dir = (tangent * 0.85 + radial * radial_pull).normalize_or(tangent);
-        let wish = navigate(body, senses, goal_dir, self.drift.max(2.6));
+        // It hovers to take the shot.
+        let wish = if self.telegraph.is_some() {
+            Vec2::ZERO
+        } else {
+            navigate(body, senses, goal_dir, self.drift.max(2.6))
+        };
         steer(body, wish, 5.2, senses.dt);
         body.facing = radial;
 
         // Periodic telegraphed 5-orb radial chime burst (easy to slice with recall!).
-        self.spin += senses.dt * 0.85 * sign;
+        if self.telegraph.is_none_or(|left| left > DRONE_LOCK_SECS) {
+            self.spin += senses.dt * 0.85 * sign;
+        }
         if let Some(left) = self.telegraph {
             let next = left - senses.dt;
+            if left > DRONE_LOCK_SECS && next <= DRONE_LOCK_SECS {
+                fx.events.push(Event::Committed {
+                    uid: body.uid,
+                    pos: body.pos,
+                });
+            }
             if next <= 0.0 {
-                let count = 5;
-                for i in 0..count {
-                    let a = self.spin + i as f32 / count as f32 * std::f32::consts::TAU;
-                    let dir = Vec2::from_angle(a);
+                for dir in self.spokes() {
                     let muzzle = body.pos + dir * (body.radius + 0.28);
                     fx.shots.push(Shot::with_kind(
                         muzzle,
@@ -418,6 +473,11 @@ impl Behavior for BellDrone {
                         ShotKind::Chime,
                     ));
                 }
+                fx.events.push(Event::Attacked {
+                    uid: body.uid,
+                    pos: body.pos,
+                    attack: Attack::Chimes,
+                });
                 self.telegraph = None;
                 self.wait = DRONE_BURST_COOLDOWN;
             } else {
@@ -437,14 +497,24 @@ impl Behavior for BellDrone {
     }
 
     fn marks(&self, body: &Body, out: &mut Vec<Mark>) {
-        if let Some(left) = self.telegraph {
-            let grow = 1.0 + (1.0 - left / DRONE_BURST_TELEGRAPH).clamp(0.0, 1.0) * 1.1;
-            out.push(Mark::Ring {
-                center: body.pos,
-                radius: body.radius * grow,
-                ink: Ink::Telegraph,
+        let Some(left) = self.telegraph else {
+            return;
+        };
+        let locked = left <= DRONE_LOCK_SECS;
+        for dir in self.spokes() {
+            let a = body.pos + dir * (body.radius + 0.28);
+            out.push(Mark::Lane {
+                a,
+                b: a + dir * DRONE_SPOKE,
+                locked,
             });
         }
+        let shut = (DRONE_BURST_TELEGRAPH - left) / (DRONE_BURST_TELEGRAPH - DRONE_LOCK_SECS);
+        out.push(Mark::Brackets {
+            at: body.pos,
+            dir: body.facing,
+            gap: closing(shut, body.radius + 0.9, body.radius + 0.15),
+        });
     }
 
     /// Ringing one out cleanly leaves a shimmer behind.
@@ -513,13 +583,27 @@ impl Behavior for PebbleBot {
         steer(body, wish, 7.2, senses.dt);
         body.facing = chase;
     }
+
+    fn marks(&self, body: &Body, out: &mut Vec<Mark>) {
+        teeth(body, out);
+    }
 }
+
+/// Half the angle of the wedge a crouching charger shows.
+const CHARGER_WEDGE: f32 = 0.42;
 
 #[derive(Debug, Clone, Copy)]
 enum ChargerState {
     Stalk,
-    Windup { left: f32 },
-    Rush { dir: Vec2, left: f32 },
+    /// `heading` is where it would set off now.
+    Windup {
+        left: f32,
+        heading: Vec2,
+    },
+    Rush {
+        dir: Vec2,
+        left: f32,
+    },
 }
 
 /// Aggressive furnace construct that hunts the skater, telegraphs a brief wind-up,
@@ -586,24 +670,33 @@ impl Behavior for Charger {
                 {
                     self.state = ChargerState::Windup {
                         left: self.windup_secs,
+                        heading: radial,
                     };
                 }
             }
-            ChargerState::Windup { left } => {
+            ChargerState::Windup { left, .. } => {
                 let next = left - senses.dt;
                 body.facing = radial;
                 // Slight dramatic pullback crouch while priming the core.
                 steer(body, -radial * 1.4, 14.0, senses.dt);
+                let lead = senses.player_pos + senses.player_vel * 0.16;
+                let dir = (lead - body.pos).normalize_or(radial);
                 if next <= 0.0 {
-                    let lead = senses.player_pos + senses.player_vel * 0.16;
-                    let dir = (lead - body.pos).normalize_or(radial);
                     body.facing = dir;
+                    fx.events.push(Event::Attacked {
+                        uid: body.uid,
+                        pos: body.pos,
+                        attack: Attack::Rush,
+                    });
                     self.state = ChargerState::Rush {
                         dir,
                         left: self.rush_secs,
                     };
                 } else {
-                    self.state = ChargerState::Windup { left: next };
+                    self.state = ChargerState::Windup {
+                        left: next,
+                        heading: dir,
+                    };
                 }
             }
             ChargerState::Rush { mut dir, left } => {
@@ -644,25 +737,36 @@ impl Behavior for Charger {
     fn marks(&self, body: &Body, out: &mut Vec<Mark>) {
         match self.state {
             ChargerState::Stalk => {}
-            ChargerState::Windup { left } => {
+            ChargerState::Windup { left, heading } => {
                 let t = (1.0 - left / self.windup_secs).clamp(0.0, 1.0);
                 let blast_r = body.blast.map_or(3.6, |b| b.radius);
-                out.push(Mark::Line {
-                    a: body.pos,
-                    b: body.pos + body.facing * (self.charge_range * 0.85),
-                    ink: Ink::Telegraph,
+                out.push(Mark::Wedge {
+                    apex: body.pos,
+                    dir: heading,
+                    half_angle: CHARGER_WEDGE,
+                    length: self.charge_range * 0.6,
+                });
+                // The full reach from the start, with a ring growing out to meet it.
+                out.push(Mark::Ring {
+                    center: body.pos,
+                    radius: blast_r,
+                    ink: Ink::Blast,
                 });
                 out.push(Mark::Ring {
                     center: body.pos,
                     radius: body.radius + (blast_r - body.radius) * t,
-                    ink: Ink::Blast,
+                    ink: Ink::Warning,
+                });
+                out.push(Mark::Brackets {
+                    at: body.pos,
+                    dir: heading,
+                    gap: closing(t, body.radius + 0.9, body.radius + 0.15),
                 });
             }
             ChargerState::Rush { .. } => {
-                let blast_r = body.blast.map_or(3.6, |b| b.radius);
                 out.push(Mark::Ring {
                     center: body.pos,
-                    radius: blast_r * 0.72,
+                    radius: body.blast.map_or(3.6, |b| b.radius),
                     ink: Ink::Telegraph,
                 });
             }
@@ -699,7 +803,7 @@ fn trace_laser(
     base_bounces: u32,
     hot: bool,
     out: &mut Vec<LaserSeg>,
-) {
+) -> Option<(Vec2, Vec2)> {
     const MAX_LEN: f32 = 42.0;
     let mut from = origin;
     let mut bounces_left = base_bounces;
@@ -711,6 +815,7 @@ fn trace_laser(
         let mut hit_normal = Vec2::ZERO;
         let mut hit_mirror = false;
         let mut hit_stop = false;
+        let mut hit_shell = false;
 
         if let Some((hit, seg_hit)) = senses.arena.sweep_projectile(from, travel, 0.04) {
             best_t = hit.t;
@@ -728,6 +833,7 @@ fn trace_laser(
                 best_t = hit.t;
                 hit_normal = hit.normal;
                 hit_mirror = other.tags.has(Tag::Reflector);
+                hit_shell = false;
                 // Explosive props stop the beam only when charging; hot beams ignite them!
                 hit_stop = !hit_mirror && !other.tags.has(Tag::Explosive);
             }
@@ -745,6 +851,7 @@ fn trace_laser(
                 hit_normal = hit.normal;
                 hit_mirror = false;
                 hit_stop = true;
+                hit_shell = true;
             }
         }
 
@@ -756,6 +863,9 @@ fn trace_laser(
             mirrored,
         });
 
+        if hit_shell {
+            return Some((end, dir));
+        }
         if hit_stop || best_t >= 1.0 || hit_normal == Vec2::ZERO || bounces_left == 0 {
             break;
         }
@@ -766,6 +876,7 @@ fn trace_laser(
         dir = reflect(dir, hit_normal).normalize_or(dir);
         from = end + hit_normal * 0.06;
     }
+    None
 }
 
 /// **Prism Lancer**: fires slow, readable straight solar lasers that ignite explosives and
@@ -778,6 +889,8 @@ pub struct PrismLancer {
     sweep_rate: f32,
     bounces: u32,
     state: LaserState,
+    /// Where a shell is stopping the beam, and the way it was travelling.
+    stopped: Option<(Vec2, Vec2)>,
 }
 
 impl PrismLancer {
@@ -800,6 +913,7 @@ impl PrismLancer {
             state: LaserState::Cool {
                 wait: cooldown_secs * 0.45,
             },
+            stopped: None,
         })
     }
 }
@@ -847,7 +961,7 @@ impl Behavior for PrismLancer {
                 steer(body, Vec2::ZERO, 9.0, senses.dt);
                 body.facing = dir;
                 let muzzle = body.pos + dir * (body.radius + 0.18);
-                trace_laser(
+                self.stopped = trace_laser(
                     muzzle,
                     dir,
                     body.uid,
@@ -858,6 +972,15 @@ impl Behavior for PrismLancer {
                 );
                 let next = left - senses.dt;
                 if next <= 0.0 {
+                    fx.events.push(Event::Committed {
+                        uid: body.uid,
+                        pos: muzzle,
+                    });
+                    fx.events.push(Event::Attacked {
+                        uid: body.uid,
+                        pos: muzzle,
+                        attack: Attack::Beam,
+                    });
                     self.state = LaserState::Fire {
                         dir,
                         left: self.fire_secs,
@@ -882,7 +1005,7 @@ impl Behavior for PrismLancer {
                     .normalize_or(dir);
                 body.facing = dir;
                 let muzzle = body.pos + dir * (body.radius + 0.18);
-                trace_laser(
+                self.stopped = trace_laser(
                     muzzle,
                     dir,
                     body.uid,
@@ -914,18 +1037,35 @@ impl Behavior for PrismLancer {
     }
 
     fn marks(&self, body: &Body, out: &mut Vec<Mark>) {
-        if matches!(
-            self.state,
-            LaserState::Charge { .. } | LaserState::Fire { .. }
-        ) {
-            out.push(Mark::Ring {
-                center: body.pos,
-                radius: body.radius + 0.52,
-                ink: if matches!(self.state, LaserState::Fire { .. }) {
-                    Ink::Telegraph
-                } else {
-                    Ink::Warning
-                },
+        let (dir, charging) = match self.state {
+            LaserState::Cool { .. } => return,
+            LaserState::Charge {
+                dir,
+                left,
+                sweep_sign,
+            } => (dir, Some((left, sweep_sign))),
+            LaserState::Fire { dir, .. } => (dir, None),
+        };
+        if let Some((left, sweep_sign)) = charging {
+            // The side it will sweep towards.
+            let side = dir.perp() * sweep_sign;
+            let muzzle = body.pos + dir * (body.radius + 0.18);
+            for step in [0.55, 0.95] {
+                out.push(Mark::Chevron {
+                    at: muzzle + dir * 0.45 + side * step,
+                    dir: side,
+                });
+            }
+            out.push(Mark::Brackets {
+                at: muzzle,
+                dir,
+                gap: closing(1.0 - left / self.telegraph_secs, 0.9, 0.2),
+            });
+        }
+        if let Some((at, travel)) = self.stopped {
+            out.push(Mark::Stop {
+                at,
+                across: travel.perp(),
             });
         }
     }

@@ -14,7 +14,6 @@ use bevy::prelude::*;
 use sim::content::Look;
 use sim::entity::{Body, Ink, Mark};
 use sim::game::Event;
-use sim::world::ShotKind;
 
 use crate::GameContent;
 use crate::mesh::{arc, profile};
@@ -27,6 +26,9 @@ use crate::style::{Style, Tints};
 use crate::vfx::Glows;
 
 const FLASH_SECS: f32 = 0.1;
+/// How long an attacker shows that it has just attacked, and the kick at the start of that.
+const SPENT_SECS: f32 = 0.7;
+const KICK_SECS: f32 = 0.14;
 /// How high airborne things float.
 const HOVER: f32 = 1.0;
 /// How high a geyser lifts what it catches.
@@ -43,8 +45,17 @@ struct BodyView {
     model: Entity,
     parts: Vec<(Entity, Handle<Surface>)>,
     flash_left: f32,
+    /// Counts down after an attack: a kick back, then the weapon droops.
+    spent: f32,
     flashing: bool,
-    has_shields: bool,
+    /// The node the armour plates hang from, so that they can fold.
+    shields: Option<Entity>,
+    /// Health marks round a Twin, one to a point.
+    pips: Vec<Entity>,
+    /// What a fallen Twin leaves: a hollow base and a tick for each second until it is back.
+    base: Option<(Entity, [Entity; 4])>,
+    /// A part posed on its own: a heron's head or a beetle's pot.
+    limb: Option<Entity>,
     foe_radius: Option<f32>,
     /// Where it was drawn last, for rolling and hopping.
     last: Vec2,
@@ -58,10 +69,6 @@ struct VentSpiral {
 /// One slot of the pool that draws shots, shards, pickups and falling slabs.
 #[derive(Component)]
 struct Flyer;
-
-/// Dedicated glowing Edition shader pool for enemy projectiles matched by `ShotKind`.
-#[derive(Component)]
-struct EnemyShotOrb;
 
 /// Most dynamic point lights pooled simultaneously for bullets & shards so dense patterns stay fast.
 const MAX_SHOT_LIGHTS: usize = 8;
@@ -118,22 +125,9 @@ struct ThreatRing {
 
 #[derive(Resource)]
 struct FlyerMeshes {
-    shot: Handle<Mesh>,
-    dart: Handle<Mesh>,
-    chime: Handle<Mesh>,
-    bastion: Handle<Mesh>,
-    prism: Handle<Mesh>,
     shard: Handle<Mesh>,
     pickup: Handle<Mesh>,
     slab: Handle<Mesh>,
-}
-
-#[derive(Resource)]
-struct ShotMaterials {
-    dart: Handle<EditionMat>,
-    chime: Handle<EditionMat>,
-    bastion: Handle<EditionMat>,
-    prism: Handle<EditionMat>,
 }
 
 pub fn plugin(app: &mut App) {
@@ -201,7 +195,7 @@ fn sync(
                 .and_then(|(def, _)| def.params.get(name).copied())
                 .unwrap_or(default)
         };
-        let parts = models::build(&models::Shape {
+        let shape = models::Shape {
             look: body.look,
             radius: body.radius,
             half_length: body.half_length,
@@ -210,11 +204,12 @@ fn sync(
             style: &style,
             shield_arc: param("armor_half_deg", 65.0).to_radians(),
             reach: param("reach", 4.0),
-        });
+        };
+        let parts = models::build(&shape);
         let model = commands
             .spawn((Transform::default(), Visibility::default()))
             .id();
-        let parts: Vec<_> = parts
+        let mut parts: Vec<_> = parts
             .into_iter()
             .map(|(paint, mesh)| {
                 let mut part = commands.spawn((ChildOf(model), Mesh3d(meshes.add(mesh))));
@@ -232,6 +227,31 @@ fn sync(
                 (part.id(), paint)
             })
             .collect();
+        let limb = models::limb(&shape).map(|(pivot, welds)| {
+            let limb = commands
+                .spawn((
+                    ChildOf(model),
+                    Transform::from_translation(pivot).with_rotation(hinge(body.look, 0.0)),
+                    Visibility::default(),
+                ))
+                .id();
+            for (paint, mesh) in welds {
+                let part = commands.spawn((
+                    ChildOf(limb),
+                    Mesh3d(meshes.add(mesh)),
+                    MeshMaterial3d(paint.clone()),
+                ));
+                parts.push((part.id(), paint));
+            }
+            limb
+        });
+        let twin = body.look == Look::Pendulum;
+        let pips = if twin {
+            health_arc(&mut commands, &mut meshes, &style, body)
+        } else {
+            Vec::new()
+        };
+        let base = twin.then(|| fallen_base(&mut commands, &mut meshes, &style, body.radius));
         let root = commands
             .spawn((
                 BodyView {
@@ -240,8 +260,12 @@ fn sync(
                     model,
                     parts,
                     flash_left: 0.0,
+                    spent: 0.0,
                     flashing: false,
-                    has_shields: false,
+                    shields: None,
+                    limb,
+                    pips: pips.clone(),
+                    base,
                     foe_radius: body.foe.then_some(body.radius),
                     last: body.pos,
                 },
@@ -249,8 +273,12 @@ fn sync(
                 Visibility::default(),
             ))
             .add_child(model)
+            .add_children(&pips)
             .id();
-        if body.airborne {
+        if let Some((base, _)) = base {
+            commands.entity(root).add_child(base);
+        }
+        if body.airborne && body.look != Look::Pot {
             let shadow = commands
                 .spawn((
                     Mesh3d(meshes.add(Circle::new(body.radius * 1.15))),
@@ -505,9 +533,17 @@ fn pulse_affordances(
 }
 
 /// The height and tilt of a body's model above its floor point.
-fn pose(body: &Body, time: f32, model: &mut Transform, travelled: Vec2) {
+/// `grounded` is for a flyer brought down to the floor.
+fn pose(
+    body: &Body,
+    time: f32,
+    model: &mut Transform,
+    travelled: Vec2,
+    spent: f32,
+    grounded: bool,
+) {
     let phase = body.uid as f32;
-    let mut height = if body.airborne {
+    let mut height = if body.airborne && body.look != Look::Pot && !grounded {
         HOVER + (time * 2.0 + phase).sin() * 0.12
     } else {
         0.0
@@ -541,7 +577,16 @@ fn pose(body: &Body, time: f32, model: &mut Transform, travelled: Vec2) {
             Look::Bell | Look::Pendulum => (time * 2.8 + phase).sin() * 0.13,
             _ => 0.0,
         };
-        model.rotation = Quat::from_rotation_z(wobble + swing);
+        // Kicked back as it fires, then nose down until it has recovered. A beam is still
+        // coming out of a Lancer, so its optics stay level.
+        let kick = ((spent - (SPENT_SECS - KICK_SECS)) / KICK_SECS).max(0.0);
+        let droop = if body.look == Look::Lancer || body.stun > 0.0 {
+            0.0
+        } else {
+            (spent / (SPENT_SECS - KICK_SECS)).min(1.0) * (1.0 - kick) * 0.24
+        };
+        model.translation.z = kick * 0.22;
+        model.rotation = Quat::from_rotation_z(wobble + swing) * Quat::from_rotation_x(-droop);
     }
     // A wounded thing sags.
     // Keep gun barrels and laser optics lined up with their projectiles.
@@ -552,6 +597,78 @@ fn pose(body: &Body, time: f32, model: &mut Transform, travelled: Vec2) {
         1.0
     };
     model.scale = Vec3::new(1.0, sag, 1.0);
+}
+
+/// An arc of floor tiles, open at the back, the same on both Twins.
+fn health_arc(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    style: &Style,
+    body: &Body,
+) -> Vec<Entity> {
+    const SWEEP: f32 = 1.5 * std::f32::consts::PI;
+    let count = body.max_health.ceil().max(1.0) as usize;
+    let step = SWEEP / count as f32;
+    // Outside the ground rings every Warden has.
+    let inner = body.radius * 1.56 + 0.3;
+    let tile = meshes.add(arc(2, step * 0.34, inner, inner + 0.3, 0.14));
+    (0..count)
+        .map(|i| {
+            let turn = -SWEEP / 2.0 + (i as f32 + 0.5) * step;
+            commands
+                .spawn((
+                    Mesh3d(tile.clone()),
+                    MeshMaterial3d(style.bone.clone()),
+                    Transform::from_xyz(0.0, 0.05, 0.0).with_rotation(Quat::from_rotation_y(turn)),
+                    Visibility::default(),
+                    NotShadowCaster,
+                ))
+                .id()
+        })
+        .collect()
+}
+
+/// The hollow base and its four ticks, hidden until the bell falls.
+fn fallen_base(
+    commands: &mut Commands,
+    meshes: &mut Assets<Mesh>,
+    style: &Style,
+    radius: f32,
+) -> (Entity, [Entity; 4]) {
+    let base = commands
+        .spawn((
+            Mesh3d(meshes.add(arc(16, std::f32::consts::PI, radius * 0.62, radius, 0.3))),
+            MeshMaterial3d(style.slate.clone()),
+            Transform::default(),
+            Visibility::Hidden,
+        ))
+        .id();
+    let tick = meshes.add(arc(3, 0.28, radius * 1.15, radius * 1.45, 0.22));
+    let ticks = std::array::from_fn(|i| {
+        commands
+            .spawn((
+                ChildOf(base),
+                Mesh3d(tick.clone()),
+                MeshMaterial3d(style.gold.clone()),
+                Transform::from_rotation(Quat::from_rotation_y(
+                    std::f32::consts::FRAC_PI_4 + i as f32 * std::f32::consts::FRAC_PI_2,
+                )),
+                Visibility::default(),
+            ))
+            .id()
+    });
+    (base, ticks)
+}
+
+/// How a moving part hangs when its weapon is `drawn` that far.
+fn hinge(look: Look, drawn: f32) -> Quat {
+    match look {
+        // Beak folded along its back until it takes aim.
+        Look::Heron => Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 * (drawn - 1.0)),
+        // The pot tipped forward, over its head.
+        Look::Beetle => Quat::from_rotation_x(-1.75 * drawn),
+        _ => Quat::IDENTITY,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -566,14 +683,19 @@ fn animate(
     mut events: MessageReader<SimEvent>,
     mut views: Query<(Entity, &mut BodyView, &mut Transform, &mut Visibility)>,
     mut models: Query<&mut Transform, Without<BodyView>>,
+    mut flags: Query<&mut Visibility, Without<BodyView>>,
     mut skins: Query<&mut MeshMaterial3d<Surface>>,
     mut glows: ResMut<Glows>,
     mut struck: Local<Vec<u32>>,
+    mut attacked: Local<Vec<u32>>,
 ) {
     struck.clear();
+    attacked.clear();
     for e in events.read() {
-        if let Event::Struck { uid, .. } = e.0 {
-            struck.push(uid);
+        match e.0 {
+            Event::Struck { uid, .. } => struck.push(uid),
+            Event::Attacked { uid, .. } => attacked.push(uid),
+            _ => {}
         }
     }
     let alpha = fixed.overstep_fraction();
@@ -581,10 +703,14 @@ fn animate(
         let Some(body) = session.game.world.get(view.uid).map(|e| &e.body) else {
             continue;
         };
-        if !view.has_shields
+        if view.shields.is_none()
             && let Some((count, _angle, half_plate)) = body.shield_plates
+            && half_plate > 0.0
         {
-            view.has_shields = true;
+            let ring = commands
+                .spawn((ChildOf(root), Transform::default(), Visibility::default()))
+                .id();
+            view.shields = Some(ring);
             let ring_r = body.radius + 0.62;
             let barrier_mat = editions.add(make_edition_mat(
                 Color::srgb(0.95, 0.34, 0.22),
@@ -609,19 +735,51 @@ fn animate(
                     (&rail, &style.brass, 0.14),
                 ] {
                     commands.spawn((
-                        ChildOf(root),
+                        ChildOf(ring),
                         Mesh3d(mesh.clone()),
                         MeshMaterial3d(paint.clone()),
                         at(y),
                     ));
                 }
                 commands.spawn((
-                    ChildOf(root),
+                    ChildOf(ring),
                     Mesh3d(band.clone()),
                     MeshMaterial3d(barrier_mat.clone()),
                     at(0.92),
                     NotShadowCaster,
                 ));
+            }
+        }
+        // Folded flat while a brace is snapped, and raised again after.
+        if let Some(ring) = view.shields
+            && let Ok(mut plates) = models.get_mut(ring)
+        {
+            let folded = body.shield_plates.is_some_and(|(_, _, half)| half <= 0.0);
+            let target = if folded { 0.14 } else { 1.0 };
+            let height =
+                plates.scale.y + (target - plates.scale.y) * (time.delta_secs() * 14.0).min(1.0);
+            if (plates.scale.y - height).abs() > 1e-4 {
+                plates.scale.y = height;
+            }
+        }
+        if let Some(limb) = view.limb
+            && let Ok(mut joint) = models.get_mut(limb)
+            && let Some(e) = session.game.world.get(view.uid)
+        {
+            let poise = e.mind.poise();
+            let target = hinge(body.look, poise.drawn);
+            let size = if poise.set_down {
+                Vec3::ZERO
+            } else {
+                Vec3::ONE
+            };
+            if joint.scale != size {
+                joint.scale = size;
+            }
+            if joint.rotation.angle_between(target) > 1e-3 {
+                joint.rotation = joint
+                    .rotation
+                    .slerp(target, (time.delta_secs() * 12.0).min(1.0));
             }
         }
         let pos = body.prev_pos.lerp(body.pos, alpha);
@@ -646,15 +804,61 @@ fn animate(
                 }
             }
         }
+        for (i, &pip) in view.pips.iter().enumerate() {
+            if let Ok(mut shown) = flags.get_mut(pip) {
+                shown.set_if_neq(if (i as f32) < body.health {
+                    Visibility::Inherited
+                } else {
+                    Visibility::Hidden
+                });
+            }
+        }
+        if let Some((base, ticks)) = view.base {
+            // Shown although the body it belongs to is hidden.
+            if let Ok(mut shown) = flags.get_mut(base) {
+                shown.set_if_neq(if body.down > 0.0 {
+                    Visibility::Visible
+                } else {
+                    Visibility::Hidden
+                });
+            }
+            for (i, tick) in ticks.into_iter().enumerate() {
+                if let Ok(mut shown) = flags.get_mut(tick) {
+                    shown.set_if_neq(if body.down > i as f32 {
+                        Visibility::Inherited
+                    } else {
+                        Visibility::Hidden
+                    });
+                }
+            }
+        }
         visibility.set_if_neq(if body.alive() {
             Visibility::Inherited
         } else {
             Visibility::Hidden
         });
         if let Ok(mut model) = models.get_mut(view.model) {
-            pose(body, time.elapsed_secs(), &mut model, travelled);
+            let grounded = body.look == Look::Weaver
+                && session
+                    .game
+                    .world
+                    .get(view.uid)
+                    .is_some_and(|e| e.mind.poise().set_down);
+            pose(
+                body,
+                time.elapsed_secs(),
+                &mut model,
+                travelled,
+                view.spent,
+                grounded,
+            );
         }
 
+        view.spent = if attacked.contains(&view.uid) {
+            SPENT_SECS
+        } else {
+            (view.spent - time.delta_secs()).max(0.0)
+        };
         view.flash_left = if struck.contains(&view.uid) {
             FLASH_SECS
         } else {
@@ -765,7 +969,6 @@ fn flyer_meshes(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    mut editions: ResMut<Assets<EditionMat>>,
 ) {
     commands.insert_resource(LaserAssets {
         beam_cyl: meshes.add(
@@ -827,66 +1030,13 @@ fn flyer_meshes(
             Visibility::Hidden,
         ));
     }
-    let dart_mesh = meshes.add(profile(
-        6,
-        &[(-0.39, 0.13), (-0.22, 0.09), (-0.12, 0.18), (0.39, 0.0)],
-    ));
-    let chime_mesh = meshes.add(profile(
-        8,
-        &[(-0.26, 0.0), (-0.1, 0.28), (0.09, 0.25), (0.26, 0.0)],
-    ));
-    let bastion_mesh = meshes.add(models::rock(0.28, 13));
-    let prism_mesh = meshes.add(profile(4, &[(-0.32, 0.0), (-0.07, 0.23), (0.4, 0.0)]));
     commands.insert_resource(FlyerMeshes {
-        shot: meshes.add(profile(8, &[(-0.22, 0.0), (0.0, 0.26), (0.22, 0.0)])),
-        dart: dart_mesh,
-        chime: chime_mesh,
-        bastion: bastion_mesh,
-        prism: prism_mesh,
         shard: meshes.add(
             profile(4, &[(-0.2, 0.0), (0.0, 0.21), (0.2, 0.0)])
                 .rotated_by(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)),
         ),
         pickup: meshes.add(arc(8, std::f32::consts::PI, 0.22, 0.4, 0.12)),
         slab: meshes.add(models::slab()),
-    });
-    commands.insert_resource(ShotMaterials {
-        dart: editions.add(make_edition_mat(
-            Color::srgb(1.0, 0.24, 0.28),
-            LinearRgba::new(2.2, 0.42, 0.30, 1.0),
-            0.12,
-            0.65,
-            EditionKind::Holographic,
-            1.45,
-            0.0,
-        )),
-        chime: editions.add(make_edition_mat(
-            Color::srgb(0.24, 0.92, 0.84),
-            LinearRgba::new(0.45, 1.95, 1.65, 1.0),
-            0.10,
-            0.72,
-            EditionKind::Polychrome,
-            1.35,
-            0.22,
-        )),
-        bastion: editions.add(make_edition_mat(
-            Color::srgb(0.95, 0.36, 0.16),
-            LinearRgba::new(2.0, 0.58, 0.18, 1.0),
-            0.22,
-            0.85,
-            EditionKind::Foil,
-            1.55,
-            0.08,
-        )),
-        prism: editions.add(make_edition_mat(
-            Color::srgb(0.94, 0.38, 1.0),
-            LinearRgba::new(1.85, 0.55, 2.35, 1.0),
-            0.06,
-            0.82,
-            EditionKind::Polychrome,
-            1.65,
-            0.62,
-        )),
     });
 }
 
@@ -900,7 +1050,6 @@ fn flyers(
     day_cycle: Res<crate::style::DayCycle>,
     style: Res<Style>,
     meshes: Res<FlyerMeshes>,
-    shot_mats: Res<ShotMaterials>,
     mut pool: Query<
         (
             &mut Mesh3d,
@@ -908,20 +1057,11 @@ fn flyers(
             &mut Transform,
             &mut Visibility,
         ),
-        (With<Flyer>, Without<EnemyShotOrb>, Without<ShotLight>),
-    >,
-    mut shot_pool: Query<
-        (
-            &mut Mesh3d,
-            &mut MeshMaterial3d<EditionMat>,
-            &mut Transform,
-            &mut Visibility,
-        ),
-        (With<EnemyShotOrb>, Without<Flyer>, Without<ShotLight>),
+        (With<Flyer>, Without<ShotLight>),
     >,
     mut shot_lights: Query<
         (&mut PointLight, &mut Transform, &mut Visibility),
-        (With<ShotLight>, Without<Flyer>, Without<EnemyShotOrb>),
+        (With<ShotLight>, Without<Flyer>),
     >,
     mut glows: ResMut<Glows>,
 ) {
@@ -931,65 +1071,20 @@ fn flyers(
     let elapsed = time.elapsed_secs();
     let night_boost = 1.0 + (1.0 - day_cycle.daylight) * 1.15;
     let spin = Quat::from_rotation_y(elapsed * 3.0);
-    let fast_spin = Quat::from_rotation_y(elapsed * 6.5) * Quat::from_rotation_x(elapsed * 3.2);
     let at = |p: Vec2, height: f32| Transform::from_xyz(p.x, height, p.y);
     let mut wanted: Vec<(&Handle<Mesh>, &Handle<Surface>, Transform)> = Vec::new();
-    let mut enemy_shots: Vec<(&Handle<Mesh>, &Handle<EditionMat>, Transform)> = Vec::new();
     let mut light_candidates: Vec<(f32, Vec2, Color, f32, f32)> = Vec::new();
+    // The shots themselves are drawn by `vfx::shots`; this gives them their light.
     for shot in &world.shots {
         let pos = shot.prev_pos.lerp(shot.pos, alpha);
         let dist2 = pos.distance_squared(player_pos);
-        if shot.friendly {
-            wanted.push((&meshes.shot, &style.shell, at(pos, LINE_HEIGHT)));
-            light_candidates.push((dist2, pos, style.shell_color, 44_000.0, 6.2));
+        let tint = if shot.friendly {
+            style.shell_color
         } else {
-            let dir = Vec3::new(shot.vel.x, 0.0, shot.vel.y).normalize_or(Vec3::NEG_Z);
-            let (mesh, mat, transform, light_col) = match shot.kind {
-                ShotKind::Dart => {
-                    let rot = Quat::from_rotation_arc(Vec3::Y, dir);
-                    (
-                        &meshes.dart,
-                        &shot_mats.dart,
-                        at(pos, LINE_HEIGHT)
-                            .with_rotation(rot)
-                            .with_scale(Vec3::new(1.0, 1.35, 1.0)),
-                        Color::srgb(1.0, 0.28, 0.24),
-                    )
-                }
-                ShotKind::Chime => (
-                    &meshes.chime,
-                    &shot_mats.chime,
-                    at(pos, LINE_HEIGHT)
-                        .with_rotation(spin)
-                        .with_scale(Vec3::new(1.05, 1.25, 1.05)),
-                    Color::srgb(0.24, 0.96, 0.86),
-                ),
-                ShotKind::Bastion => (
-                    &meshes.bastion,
-                    &shot_mats.bastion,
-                    at(pos, LINE_HEIGHT)
-                        .with_rotation(fast_spin)
-                        .with_scale(Vec3::splat(1.22)),
-                    Color::srgb(1.0, 0.48, 0.16),
-                ),
-                ShotKind::Prism => {
-                    let rot = Quat::from_rotation_arc(Vec3::Y, dir)
-                        * Quat::from_rotation_y(elapsed * 7.0);
-                    (
-                        &meshes.prism,
-                        &shot_mats.prism,
-                        at(pos, LINE_HEIGHT)
-                            .with_rotation(rot)
-                            .with_scale(Vec3::new(0.85, 1.45, 0.85)),
-                        Color::srgb(0.95, 0.36, 1.0),
-                    )
-                }
-            };
-            glows.air(transform.translation, 0.95, light_col.to_linear(), 0.75);
-            glows.floor(pos, 1.3, light_col.to_linear(), 0.16);
-            enemy_shots.push((mesh, mat, transform));
-            light_candidates.push((dist2, pos, light_col, 34_000.0, 5.4));
-        }
+            style.telegraph_color
+        };
+        glows.floor(pos, 1.3, tint.to_linear(), 0.16);
+        light_candidates.push((dist2, pos, tint, 34_000.0, 5.4));
     }
     for shard in &world.shards {
         let pos = shard.prev_pos.lerp(shard.pos, alpha);
@@ -1015,35 +1110,6 @@ fn flyers(
     for impact in world.impacts.iter().filter(|i| i.warn) {
         let height = (impact.fuse / 0.5).min(1.0) * 2.4 + 0.2;
         wanted.push((&meshes.slab, &style.wall_top, at(impact.pos, height)));
-    }
-
-    let mut enemy_iter = enemy_shots.into_iter();
-    for (mut mesh, mut mat, mut transform, mut visibility) in &mut shot_pool {
-        match enemy_iter.next() {
-            Some((new_mesh, new_mat, new_transform)) => {
-                if mesh.0 != *new_mesh {
-                    mesh.0 = new_mesh.clone();
-                }
-                if mat.0 != *new_mat {
-                    mat.0 = new_mat.clone();
-                }
-                *transform = new_transform;
-                visibility.set_if_neq(Visibility::Inherited);
-            }
-            None => {
-                visibility.set_if_neq(Visibility::Hidden);
-            }
-        }
-    }
-    for (mesh, mat, transform) in enemy_iter {
-        commands.spawn((
-            EnemyShotOrb,
-            Mesh3d(mesh.clone()),
-            MeshMaterial3d(mat.clone()),
-            transform,
-            Visibility::default(),
-            NotShadowCaster,
-        ));
     }
 
     let mut wanted = wanted.into_iter();
@@ -1148,6 +1214,17 @@ pub fn draw_mark<G: GizmoConfigGroup>(
                     Isometry3d::new(place(center, height * scale), flat),
                     radius * scale,
                     color(ink),
+                );
+            }
+        }
+        _ => {
+            let mut lines = Vec::new();
+            crate::vfx::strokes(mark, &mut lines);
+            for line in lines {
+                gizmos.line(
+                    place(line.a, line.height * scale),
+                    place(line.b, line.height * scale),
+                    style.telegraph_color.with_alpha(line.alpha),
                 );
             }
         }
@@ -1527,7 +1604,9 @@ fn lasers(
 }
 
 fn marks(session: Res<Session>, style: Res<Style>, mut gizmos: Gizmos) {
-    for mark in session.game.marks() {
+    // Warnings are painted by `vfx::warnings`; the rest are thin lines.
+    let marks = session.game.marks();
+    for mark in marks.into_iter().filter(|m| !crate::vfx::is_warning(m)) {
         draw_mark(&mut gizmos, mark, &style, 1.0, |p, height| {
             Vec3::new(p.x, height, p.y)
         });

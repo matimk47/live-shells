@@ -25,7 +25,7 @@ The current state only. Read the section you need. Past work is in [HISTORY.md](
 - Swept collision against outlines (concave too), angled walls, pillars and bodies.
 - Tags and verbs: every hazard and enemy is a body that reacts only to its tags, so any shell
   works on any of them.
-- Seven shells, three frame mods (practice room only), six hazards and six enemies, all defined in `.ron` files and
+- Seven shells, three frame mods (practice room only), six hazards and eight enemies, all defined in `.ron` files and
   checked on startup. A new file that reuses a behaviour needs no code.
 - Generated rooms joined by exit doors, each with a purpose, breakable clutter and doors that
   demonstrate what they give; shield petals, three Wardens, a difficulty ramp, score and combo,
@@ -166,6 +166,9 @@ Chosen during Phase 2, open to change:
 - Enemy shots are stopped by anything solid on the floor, and pass under airborne drones.
   Moving shells, shards and the tether beam break them.
 - Walkers steer round chasms; anything knocked hard enough still goes over.
+- Every shot warning is traced with `sim/trace.rs`, the rule shots fly by. Hostile shots are
+  ivory with a vermilion band; turned ones show two open arcs.
+- An enemy with `per_room` first appears alone among swarmers at its `min_depth`.
 - A chasm is placed with a skater-wide lane between it and any wall.
 - The Bell-Drone's "shield-charge" is 2 s of protection until shields exist in Phase 5.
 - The practice clearing refills with nothing closer than 6 m to the skater.
@@ -184,10 +187,13 @@ Gotchas:
 
 ## Open items
 
-- [Combat roadmap](COMBAT_DESIGN.md) Plan 1 (camera-projected right stick, `StickAim` filter,
-  contextual one-bounce preview and `Aim Guide` setting) is implemented and passes the gate.
-  Owner playtest on controller (clutter check + aim assist `0.0` vs `0.5` in F1) remains before
-  Plan 2.
+- [Combat roadmap](COMBAT_DESIGN.md) Plans 1 and 2 are implemented and pass the gate, but
+  nobody has played them. Owner playtests: right stick (aim assist `0.0` vs `0.5` in F1) and
+  guide clutter; Crab, Twins and Weaver timings; Heron and Beetle in crowds; couch distance,
+  Pixel and 8-bit readability; the new sounds (screenshots were run muted).
+- A Heron only takes a bank whose strike point is on screen. Rooms with few walls offer one
+  from about half of all positions; otherwise it closes in or waits.
+- Not built: the roadmap's crowd rule (stagger a third attack), only wanted if warnings overlap.
 - `release.yml` now fails Windows builds if `game.log` reports shader/pipeline/DX12 errors or
   panics even when the slow WARP screenshot step times out. Because `release.yml` runs only on
   manual dispatch, verify with Wine + Microsoft's compiler before publishing:

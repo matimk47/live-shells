@@ -1,0 +1,15 @@
+(
+    id: "bankshot_heron",
+    name: "Bankshot Heron",
+    behavior_id: "bankshot_heron",
+    tags: [breakable, heavy],
+    radius: 0.7,
+    health: 2.0,
+    body: (mass: 2.6, drag: 3.0),
+    role: Ranged,
+    look: Heron,
+    min_depth: 3,
+    per_room: 1,
+    color: Some("#6C8FB8"),
+    params: {"telegraph_secs": 1.0, "shot_speed": 11.0, "cooldown_secs": 1.6, "walk_speed": 3.2},
+)

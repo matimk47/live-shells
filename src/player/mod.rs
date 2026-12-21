@@ -596,9 +596,9 @@ fn ground_marks(
             let origin = bank.origin + shift;
             let bounce = bank.bounce + shift;
             // Muted shell color so enemy warnings and bullets stay visually louder.
-            let pre_col = style.shell_color.with_alpha(0.38 * ext_alpha);
-            let mark_col = style.shell_color.with_alpha(0.50 * ext_alpha);
-            let exit_col = style.shell_color.with_alpha(0.22 * ext_alpha);
+            let pre_col = style.shell_color.with_alpha(0.68 * ext_alpha);
+            let mark_col = style.shell_color.with_alpha(0.82 * ext_alpha);
+            let exit_col = style.shell_color.with_alpha(0.45 * ext_alpha);
 
             draw_dot_trail(
                 &mut gizmos,
@@ -738,6 +738,11 @@ fn dot_clears_threats(point: Vec2, game: &sim::game::Game, marks: &[Mark]) -> bo
                 b,
                 ink: Ink::Telegraph | Ink::Warning,
             } => {
+                if closest_on_segment(point, a, b).distance_squared(point) < LINE_GAP * LINE_GAP {
+                    return false;
+                }
+            }
+            Mark::Lane { a, b, .. } => {
                 if closest_on_segment(point, a, b).distance_squared(point) < LINE_GAP * LINE_GAP {
                     return false;
                 }
@@ -911,6 +916,8 @@ mod tests {
             left: 2.0,
             kind: ShotKind::Dart,
             near_missed: false,
+            turn: None,
+            bank: None,
         });
         game.world.shots.push(Shot {
             pos: Vec2::new(6.0, 0.0),
@@ -920,6 +927,8 @@ mod tests {
             left: 2.0,
             kind: ShotKind::Dart,
             near_missed: false,
+            turn: None,
+            bank: None,
         });
         game.world.lasers.push(LaserSeg {
             a: Vec2::new(9.0, -2.0),

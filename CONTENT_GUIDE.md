@@ -247,10 +247,12 @@ All three share the `EntityDefinition` schema. The folder determines whether an 
         blast: Some((radius: 3.5, force: 14.0, damage: 2.0)), // required iff `explosive` tag set
     ),
     role: Any,     // optional, enemies only: the kind of post it takes
-    look: Crystal, // Sphere | Crystal | Boulder | Turret | Crab | Bell | Pebble | Mirror | Pit | Vent | Knot | Charger | Lancer | Bastion | Pendulum | Weaver
+    look: Crystal, // Sphere | Crystal | Boulder | Turret | Crab | Bell | Pebble | Mirror | Pit | Vent | Knot | Charger | Lancer | Bastion | Pendulum | Weaver | Heron | Beetle
     color: Some("#FFB347"), // optional
     cluster: 2,    // optional, 1..=16; early clearings send only part of an enemy herd
     min_depth: 4,  // optional, enemies only: first clearing depth (0 = first room) it appears at
+    per_room: 1,   // optional, enemies only: most squads of it in one clearing (0 = no limit);
+                   // a limited kind first appears on its own at `min_depth`, among `Swarm` enemies
     params: {},
 )
 ```
@@ -269,6 +271,8 @@ Registered entity `behavior_id`s and exact params:
 | Enemy | `pebble_bot` | `speed` (> 0) |
 | Enemy | `charger_bomb` | `walk_speed` (> 0), `charge_speed` (> 0), `charge_range` (> 0), `windup_secs` (0.25..=1.5), `rush_secs` (0.3..=2.0), `turn_deg_per_sec` (20..=240) |
 | Enemy | `laser_prism` | `telegraph_secs` (0.85..=1.20), `fire_secs` (0.4..=2.5), `cooldown_secs` (> 0), `sweep_deg_per_sec` (0..=90), `bounces` (0..=4) |
+| Enemy | `bankshot_heron` | `telegraph_secs` (0.85..=1.20), `shot_speed` (8.5..=13.0), `cooldown_secs` (> 0), `walk_speed` (> 0) |
+| Enemy | `kiln_beetle` | `speed` (> 0), `tip_secs` (> 0), `fuse_secs` (> 0), `blast_radius` (> 0), `blast_damage` (> 0), `cooldown_secs` (> 0; keep above `fuse_secs`) |
 | Warden | `bastion_crab` | `plates` (2..=6), `plate_turn_deg_per_sec` (5..=120) |
 | Warden | `twin_pendulum` | `revive_secs` (2.5..=10.0), `orbit_speed` (0.2..=2.5) |
 | Warden | `prism_weaver` | `telegraph_secs` (0.85..=1.20), `shot_speed` (8.5..=13.0), `cooldown_secs` (> 0) |

@@ -1,5 +1,6 @@
 //! Pure-Rust procedural DSP synthesizer and stereo mixer (no Bevy dependency).
 
+use sim::game::Attack;
 use std::f32::consts::TAU;
 
 use sim::content::Material;
@@ -139,6 +140,19 @@ pub enum SoundEvent {
     },
     ShotBroken {
         pan: f32,
+    },
+    /// A shot came off a surface: a glass ping when it changes sides, else a dry knock.
+    ShotTurned {
+        pan: f32,
+        converted: bool,
+    },
+    /// The wooden click of an attack that has stopped tracking.
+    Committed {
+        pan: f32,
+    },
+    Attacked {
+        pan: f32,
+        attack: Attack,
     },
     Collected {
         pan: f32,
@@ -353,6 +367,49 @@ enum VoiceKind {
         freqs: [f32; 4],
         lp: OnePoleLp,
     },
+}
+
+/// A knock: a falling tone under a little filtered noise.
+fn tap(from: f32, to: f32, noise: f32, cutoff: f32) -> VoiceKind {
+    VoiceKind::Impact {
+        body_phase: 0.0,
+        body_start: from,
+        body_end: to,
+        body_gain: 0.8,
+        noise_gain: noise,
+        lp: OnePoleLp::new(cutoff),
+        shimmer_phase: 0.0,
+        shimmer_hz: 0.0,
+        shimmer_gain: 0.0,
+    }
+}
+
+fn bell(carrier_hz: f32, mod_hz: f32, mod_index: f32, mod_decay: f32) -> VoiceKind {
+    VoiceKind::FmBell {
+        carrier_phase: 0.0,
+        mod_phase: 0.0,
+        carrier_hz,
+        mod_hz,
+        mod_index,
+        mod_decay,
+    }
+}
+
+fn whoosh(freq_start: f32, freq_end: f32) -> VoiceKind {
+    VoiceKind::Whoosh {
+        bp: BandPass::new(freq_start, 0.38),
+        freq_start,
+        freq_end,
+    }
+}
+
+fn swell(freq_start: f32, freq_end: f32) -> VoiceKind {
+    VoiceKind::RecallHum {
+        phase: 0.0,
+        freq_start,
+        freq_end,
+        bp: BandPass::new(freq_start * 2.0, 0.34),
+    }
 }
 
 struct Voice {
@@ -598,6 +655,23 @@ impl SynthEngine {
             prev,
             decay,
         }
+    }
+
+    /// One short voice, placed left to right.
+    fn cue(&mut self, kind: VoiceKind, pan: f32, duration: f32, release_exp: f32, gain: f32) {
+        let (pan_l, pan_r) = equal_power_pan(pan * 0.85);
+        self.spawn(Voice {
+            kind,
+            age: 0.0,
+            duration,
+            attack: 0.002,
+            release_exp,
+            gain,
+            pan_l,
+            pan_r,
+            delay_send: 0.2,
+            spawn_order: 0,
+        });
     }
 
     pub fn handle(&mut self, event: SoundEvent) {
@@ -970,6 +1044,29 @@ impl SynthEngine {
                     spawn_order: 0,
                 });
             }
+            SoundEvent::ShotTurned {
+                pan,
+                converted: true,
+            } => self.cue(bell(2_350.0, 3_320.0, 1.1, 10.0), pan, 0.45, 9.0, 0.15),
+            SoundEvent::ShotTurned { pan, .. } => {
+                self.cue(tap(380.0, 290.0, 0.2, 1_600.0), pan, 0.09, 34.0, 0.22);
+            }
+            SoundEvent::Committed { pan } => {
+                self.cue(tap(980.0, 760.0, 0.18, 3_800.0), pan, 0.06, 60.0, 0.2);
+            }
+            SoundEvent::Attacked { pan, attack } => {
+                let jitter = self.rng.humanize(0.04);
+                let (kind, duration, release, gain) = match attack {
+                    Attack::Darts => (whoosh(2_400.0 * jitter, 900.0), 0.14, 6.0, 0.2),
+                    Attack::Chimes => (bell(880.0 * jitter, 1_230.0, 2.0, 7.0), 0.5, 8.0, 0.14),
+                    Attack::Beam => (swell(150.0 * jitter, 430.0), 0.5, 3.0, 0.16),
+                    Attack::Rush => (whoosh(280.0, 1_700.0 * jitter), 0.45, 2.0, 0.24),
+                    Attack::Stones => (tap(150.0 * jitter, 58.0, 0.7, 900.0), 0.22, 14.0, 0.28),
+                    Attack::Bank => (bell(440.0 * jitter, 880.0, 4.0, 18.0), 0.3, 12.0, 0.18),
+                    Attack::Toss => (tap(270.0 * jitter, 130.0, 0.25, 1_200.0), 0.12, 24.0, 0.22),
+                };
+                self.cue(kind, pan, duration, release, gain);
+            }
             SoundEvent::Collected { pan } => {
                 let f1 = self.scale.freq(2, 1);
                 let f2 = self.scale.freq(4, 1);
@@ -1206,6 +1303,19 @@ mod tests {
             },
             SoundEvent::Fell { pan: -0.8 },
             SoundEvent::ShotBroken { pan: 0.4 },
+            SoundEvent::ShotTurned {
+                pan: 0.2,
+                converted: true,
+            },
+            SoundEvent::ShotTurned {
+                pan: -0.2,
+                converted: false,
+            },
+            SoundEvent::Committed { pan: 0.1 },
+            SoundEvent::Attacked {
+                pan: 0.0,
+                attack: Attack::Chimes,
+            },
             SoundEvent::Collected { pan: 0.1 },
             SoundEvent::PlayerHit { pan: 0.0 },
             SoundEvent::RoomCleared,
