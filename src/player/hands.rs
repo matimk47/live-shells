@@ -224,7 +224,7 @@ enum Motion {
 }
 
 /// How long the hand is held out after a shot, and the arms up after a Perfect Catch.
-const CAST_HOLD: f32 = 0.14;
+const CAST_HOLD: f32 = 0.1;
 const FLOURISH_HOLD: f32 = 0.3;
 
 #[derive(Default)]
@@ -336,7 +336,7 @@ impl Gesture {
                     fan: 0.65,
                 };
                 pose.lean = vec3(-0.07, 0.3, 0.0) * strength.min(1.5);
-                (pose, 34.0)
+                (pose, 48.0)
             }
             // Close the hand and draw it in, and hold on until the shell lands.
             Motion::Recall => {
@@ -347,7 +347,7 @@ impl Gesture {
                     fan: 0.0,
                 };
                 pose.lean = vec3(0.07, -0.2, 0.0);
-                (pose, 21.0)
+                (pose, 36.0)
             }
             // The working hand goes up, the other sweeps out low: half a bow.
             Motion::Perfect if self.age < FLOURISH_HOLD => {
@@ -364,7 +364,7 @@ impl Gesture {
                     fan: 0.7,
                 };
                 pose.lean = vec3(0.04, 0.22, -0.07);
-                (pose, 20.0)
+                (pose, 30.0)
             }
             // Held out with the palm up: come here.
             _ if self.preview => {
@@ -375,10 +375,10 @@ impl Gesture {
                     fan: 0.8,
                 };
                 pose.lean = vec3(-0.05, 0.2, 0.0);
-                (pose, 18.0)
+                (pose, 30.0)
             }
-            Motion::Catch if self.age < 0.25 => (pose, 15.0),
-            _ => (pose, 8.5),
+            Motion::Catch if self.age < 0.2 => (pose, 26.0),
+            _ => (pose, 15.0),
         }
     }
 
