@@ -200,7 +200,7 @@ Gotchas:
 
 ## Open items
 
-- Shell Styles "Up Close" (Classic rules, nearer foes, wider view, heavier hits, a choice of shell speed) and "Roll & Reload" (Enter the Gungeon's loop: six shells, a roll through bullets, a timed reload, foes that shoot) are on trial; the owner is to play them and to say whether recall stays.
+- Parked by the owner on 2026-12-22, to be picked up again if new ideas come. They liked the "Roll & Reload" Shell Style best and want a separate new game built on it, without recall or bouncing shells. Both trial styles ("Up Close" and "Roll & Reload") stay in the menu here; Classic is the default.
 - The owner disliked these in Enter the Gungeon, so avoid them: slow progression, a few overpowered guns, high difficulty, ammo that runs out and gets hoarded, a cap on damage to bosses (it makes builds pointless), two players barred from the same kind of main character, and too little focus on the gun and on using it.
   Runs in it stay off the leaderboards. The classic style is the default and is also kept as the tag
   `classic-shells`. The owner wants shooting, trick shots, dodging and timed inputs, not assists.
