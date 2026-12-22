@@ -1,6 +1,6 @@
 //! Shared PBR materials, painted from the region's palette and eased over when it changes.
-//! Architectural sunlit ruins aesthetic: matte travertine, deep slate, brushed brass, glossy
-//! ceramic/opal shells and reflective mirror glass — no comic outlines or cartoon cel bands.
+//! Old ruins that still run: weathered stone in quiet colours, dark slate and bronze, all matte.
+//! Bright colour and light are kept for shells, danger and the machinery in the stone.
 
 use std::collections::HashMap;
 

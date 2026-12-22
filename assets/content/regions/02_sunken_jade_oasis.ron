@@ -3,16 +3,16 @@
     name: "Sunken Jade Oasis",
     palette: (
         // Dark jade flags, lush growth and water that shines.
-        ground: "#4E6B60",
-        wall: "#34524A",
-        wall_top: "#86A888",
-        shadow: "#0E2A3A",
+        ground: "#4A645A",
+        wall: "#364843",
+        wall_top: "#8BA38C",
+        shadow: "#15242D",
         accent: "#C8F5CF",
         water: Some("#1FB5B0"),
-        foliage: "#2F7A45",
-        foliage_tip: "#B6EB6E",
+        foliage: "#3B6647",
+        foliage_tip: "#AAD371",
         sky: "#05141F",
-        horizon: "#1F6A6E",
+        horizon: "#2B595B",
         glow: "#8CFFC8",
     ),
     environment: (

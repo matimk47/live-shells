@@ -1,19 +1,21 @@
-//! The achievements panel: one tab per kind, each card with what to do, how far along it is and
-//! what it unseals.
+//! The achievements panel: one tab per kind, each card one ladder of tiers with what the next asks
+//! for, how far along it is and what it unseals.
 
 use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 
 use super::hub_ui::{close_pressed, panel_frame};
-use super::kit::{self, Art, GEM_GOLD, Kit, Slab};
-use crate::achievements::{ACHIEVEMENTS, Achievement, Category, Reward};
+use super::kit::{self, Art, GEM_GOLD, GEM_SOCKET, Kit, Slab};
+use crate::achievements::{ACHIEVEMENTS, Achievement, Category, Reward, ladders};
 use crate::input::InputDevice;
 use crate::persistence::ProfileData;
 use crate::profiles::ProfileStore;
-use crate::ui::{Panel, TEXT_ACCENT, TEXT_BRASS, TEXT_DARK, TEXT_IVORY, TEXT_MUTED, UiFonts};
+use crate::ui::{
+    Panel, TEXT_ACCENT, TEXT_BRASS, TEXT_DARK, TEXT_IVORY, TEXT_MUTED, UiFonts, format_score,
+};
 
 const WIDTH: f32 = 920.0;
-/// Two cards to a row, inside the panel's padding and with a gap between.
+/// Of two cards to a row, inside the panel's padding and with a gap between.
 const CARD_WIDTH: f32 = 426.0;
 const CARD_HEIGHT: f32 = 60.0;
 
@@ -124,20 +126,27 @@ fn unlocks(reward: Reward) -> String {
     }
 }
 
+/// One ladder: the last tier earned, a gem for each tier, and what the next one asks for.
 fn card(
     commands: &mut Commands,
     art: &mut Art,
     fonts: &UiFonts,
-    def: &Achievement,
+    ladder: &[Achievement],
     profile: &ProfileData,
+    width: Val,
 ) -> Entity {
-    let done = profile.achievements.contains(def.id);
-    let have = def.progress(profile);
-    let slab = if done { Slab::Earned } else { Slab::Tile };
+    let has = |a: &&Achievement| profile.achievements.contains(a.id);
+    let earned = ladder.iter().rfind(has);
+    let next = ladder.iter().find(|a| !has(a));
+    let slab = if next.is_none() {
+        Slab::Earned
+    } else {
+        Slab::Tile
+    };
     let card = commands
         .spawn((
             Node {
-                width: px(CARD_WIDTH),
+                width,
                 min_height: px(CARD_HEIGHT),
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::Center,
@@ -156,53 +165,70 @@ fn card(
             ..default()
         })
         .id();
-    let name = commands
+    let title = kit::text(
+        commands,
+        &fonts.display,
+        earned.unwrap_or(&ladder[0]).title,
+        13.5,
+        if earned.is_some() {
+            TEXT_IVORY
+        } else {
+            TEXT_MUTED
+        },
+    );
+    let tiers = commands
         .spawn(Node {
-            column_gap: px(7),
+            column_gap: px(4),
             align_items: AlignItems::Center,
             ..default()
         })
         .id();
-    // What has been earned is marked with a gem.
-    if done {
-        let gem = art.gem(commands, GEM_GOLD, 11.0);
-        commands.entity(name).add_child(gem);
+    for tier in ladder {
+        let color = if has(&tier) { GEM_GOLD } else { GEM_SOCKET };
+        let gem = art.gem(commands, color, 11.0);
+        commands.entity(tiers).add_child(gem);
     }
-    let title = kit::text(
-        commands,
-        &fonts.display,
-        def.title,
-        13.5,
-        if done { TEXT_IVORY } else { TEXT_MUTED },
-    );
-    commands.entity(name).add_child(title);
-    let status = if done {
-        "DONE".to_owned()
-    } else {
-        format!("{have} / {}", def.goal)
+    commands.entity(top).add_children(&[title, tiers]);
+    commands.entity(card).add_child(top);
+    let Some(next) = next else {
+        let how = kit::text(
+            commands,
+            &fonts.ui,
+            ladder[ladder.len() - 1].how,
+            12.0,
+            TEXT_IVORY.with_alpha(0.8),
+        );
+        commands.entity(card).add_child(how);
+        return card;
     };
-    let status = kit::text(
-        commands,
-        &fonts.ui,
-        &status,
-        11.5,
-        if done { TEXT_ACCENT } else { TEXT_MUTED },
-    );
-    commands.entity(top).add_children(&[name, status]);
+    let row = commands
+        .spawn(Node {
+            width: percent(100),
+            justify_content: JustifyContent::SpaceBetween,
+            ..default()
+        })
+        .id();
     let how = kit::text(
         commands,
         &fonts.ui,
-        def.how,
+        next.how,
         12.0,
-        TEXT_IVORY.with_alpha(if done { 0.8 } else { 0.66 }),
+        TEXT_IVORY.with_alpha(0.72),
     );
-    commands.entity(card).add_children(&[top, how]);
-    if let Some(reward) = def.reward {
+    commands.entity(row).add_child(how);
+    let have = next.progress(profile);
+    if next.goal > 1 {
+        let count = format!("{} / {}", format_score(have), format_score(next.goal));
+        let count = kit::text(commands, &fonts.ui, &count, 11.5, TEXT_MUTED);
+        commands.entity(row).add_child(count);
+    }
+    commands.entity(card).add_child(row);
+    if let Some(reward) = next.reward {
         let reward = kit::text(commands, &fonts.ui, &unlocks(reward), 11.5, TEXT_BRASS);
         commands.entity(card).add_child(reward);
     }
-    if !done && def.goal > 1 {
-        let share = have as f32 / def.goal as f32;
+    if next.goal > 1 {
+        let share = have as f32 / next.goal as f32;
         let progress = bar(commands, &art.kit, share, 7.0, TEXT_ACCENT);
         commands.entity(card).add_child(progress);
     }
@@ -332,8 +358,11 @@ fn sync_overlay(
         })
         .id();
     let category = Category::ALL[state.tab % Category::ALL.len()];
-    for def in ACHIEVEMENTS.iter().filter(|a| a.category == category) {
-        let entry = card(&mut commands, &mut art, &fonts, def, profile);
+    // A tab with few ladders gives each the whole row.
+    let few = ladders().filter(|l| l[0].category == category).count() <= 7;
+    let width = if few { percent(100) } else { px(CARD_WIDTH) };
+    for ladder in ladders().filter(|l| l[0].category == category) {
+        let entry = card(&mut commands, &mut art, &fonts, ladder, profile, width);
         commands.entity(grid).add_child(entry);
     }
     commands.entity(frame).add_child(grid);

@@ -98,6 +98,9 @@ struct Args {
     seals: Option<sim::modes::SealSet>,
     /// Stand still just short of the first door or foe, or at `x,y`.
     near: Option<String>,
+    /// Carry one of every shell.
+    all_shells: bool,
+    loadout: bool,
     /// Frame the whole room from above.
     overview: bool,
     size: Option<(u32, u32)>,
@@ -169,6 +172,8 @@ impl Args {
                         return Err(format!("invalid seal selection {value:?}"));
                     });
                 }
+                "--loadout" => parsed.loadout = true,
+                "--all-shells" => parsed.all_shells = true,
                 "--overview" => parsed.overview = true,
                 "--near" => parsed.near = Some(args.next().ok_or("--near needs exit, foe or x,y")?),
                 "--size" => {
@@ -294,6 +299,18 @@ fn main() -> AppExit {
     {
         session.jump(&catalog, args.region, args.depth, args.room.as_deref());
     }
+    if args.demo && args.all_shells {
+        let ids: Vec<String> = catalog
+            .content
+            .shells
+            .iter()
+            .map(|d| d.id.clone())
+            .collect();
+        session.game.set_clip_size(ids.len());
+        for (slot, id) in ids.iter().enumerate() {
+            session.game.load_shell(slot, &catalog, id);
+        }
+    }
     if args.demo && args.cleared {
         session.game.world.entities.retain(|e| !e.body.foe);
         session.game.world.cleared = true;
@@ -349,6 +366,9 @@ fn main() -> AppExit {
         if let Some(tab) = args.stats_tab {
             app.insert_resource(tab);
         }
+    }
+    if args.demo && args.loadout {
+        app.insert_resource(ui::LoadoutOpen(false, true));
     }
     if args.demo
         && let Some(panel) = args.panel

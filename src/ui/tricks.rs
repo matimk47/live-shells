@@ -80,7 +80,7 @@ fn spawn_trick_and_unlock_ui(mut commands: Commands, fonts: Res<UiFonts>, mut ar
                 TextColor(TEXT_IVORY),
                 TextShadow {
                     offset: Vec2::new(0.0, 2.0),
-                    color: Color::srgba_u8(0x17, 0x0D, 0x26, 0xCC),
+                    color: Color::srgba_u8(0x14, 0x0C, 0x0B, 0xCC),
                 },
             ))
             .id();
@@ -97,7 +97,7 @@ fn spawn_trick_and_unlock_ui(mut commands: Commands, fonts: Res<UiFonts>, mut ar
                 TextColor(TEXT_BRASS),
                 TextShadow {
                     offset: Vec2::new(0.0, 1.5),
-                    color: Color::srgba_u8(0x17, 0x0D, 0x26, 0xCC),
+                    color: Color::srgba_u8(0x14, 0x0C, 0x0B, 0xCC),
                 },
             ))
             .id();

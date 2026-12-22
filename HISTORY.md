@@ -2,6 +2,14 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Restyle, shell icons and tiered achievements (2026-12-22)
+
+- Owner chose the lore (an immortal ancient clearing their own ruins), a serious look with jokes in the text, a Hades-like carved stone UI and an ancient plus sci-fi theme. Recorded in `DESIGN_V2.md` section 0.
+- `slab.wesl` gained scooped corners, lit inlay and round seals; the kit's purple stone became warm dark stone. Every screen follows from the kit.
+- Drew an icon for each shell and for petals (`src/ui/icons/`), used in the clip, loadout and health.
+- Regrouped achievements into 42 ladders, 146 tiers, with new titles. Ids kept, so progress carries over. Defeat counts give a title in Stats.
+- Took colour out of the rooms' stone and plants in all three regions; danger, shells, water and glow are unchanged.
+
 ## Heron rework (2026-12-22)
 
 - Owner playtest: everything in combat Plans 1 and 2 was fine except the Heron, which stood still near the skater when no wall offered a bank, looked wrong and had no animation.

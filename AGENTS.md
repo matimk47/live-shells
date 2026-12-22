@@ -78,7 +78,8 @@ The docs and larger source files will fill your context if read whole.
 - No pairwise entity checks (`if shell == X && hazard == Y`); use tags and verbs.
 - The look is a matte, faceted low-poly diorama: flat colour per face, no grain or noise
   textures, nothing glossy or metallic. Glow marks what matters in play. Model new shapes from
-  image references.
+  image references. Serious, not cartoonish; ancient stone with old machinery in it. The jokes go
+  in the text. Read `DESIGN_V2.md` section 0 before work on looks, lore or wording.
 - Build new UI from `src/ui/kit.rs`, the only place its colours and cuts are set. Text is
   Figtree.
 - Never rewrite a material every frame (see `recolor` in `src/style.rs`). Weld static arena

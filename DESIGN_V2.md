@@ -8,6 +8,28 @@ leaderboards.
 
 ---
 
+## 0. World, Voice & Style (owner, 2026-12-22)
+
+- **Who you are:** an immortal ancient, clearing out your own ruins. You cannot die, only wake up in
+  the courtyard again. The courtyard is home and is being put back in order. Wardens and constructs
+  are your old staff and no longer know you. The shells are yours and always come back.
+- **Ancient plus sci-fi:** the ruins were advanced machinery all along. Carved stone and bronze
+  first, with thin lines of light in cut channels where something still runs. No chrome, screens,
+  holograms or modern gear.
+- **Serious world, tired narrator:** nothing is drawn as a cartoon (no candy colours, big round eyes
+  or bouncy shapes). The humour is in the words: deadpan, someone very old doing the cleaning,
+  with references and tropes. Titles may joke. The line saying what to do is always plain.
+- **Colour:** rooms are quiet so that shells, danger and working machinery are the bright things.
+  Each region keeps its own hue.
+- **UI:** stylised like *Hades*, built only from `src/ui/kit.rs`: dark stone panels with scooped
+  corners and a bronze inlay lit in places, rows with pointed ends, sandstone for headings and focus.
+  Shell icons are two flat tones with an ink outline, in a round bronze seal. The drawing says what
+  the shell does.
+- **Achievements:** every one is a ladder of at least three tiers of one stat. Defeating enemies
+  earns a title, shown beside the player's name in Stats.
+
+---
+
 ## 1. Clip Pacing, `RB`/`LB` Switching & `Y` Loadout UI
 
 ### Default Endless (Option A)

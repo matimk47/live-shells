@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use bevy::text::LetterSpacing;
 use sim::shell::ShellState;
 
-use super::kit::{self, Art, GEM_GOLD, Kit, Legend, Slab, SlabMaterial};
+use super::kit::{self, Art, GEM_GOLD, Kit, Legend, Seal, Slab, SlabMaterial};
 use sim::content::Tag;
 
 use crate::GameContent;
@@ -23,6 +23,8 @@ use crate::ui::{
 
 /// Lettering on the sandstone of the card in hand.
 const BRASS_ON_STONE: Color = Color::srgb_u8(0x7A, 0x3A, 0x1C);
+/// The seal on each card.
+const ICON_SIZE: f32 = 54.0;
 const TEAL_ON_STONE: Color = Color::srgb_u8(0x0B, 0x55, 0x52);
 const STICK_THRESHOLD: f32 = 0.55;
 const STICK_INITIAL: f32 = 0.30;
@@ -30,7 +32,11 @@ const STICK_REPEAT: f32 = 0.14;
 
 /// True while the `Y` Clip / Loadout overlay is open (shares `Paused(true)` with Pause menu).
 #[derive(Resource, Default)]
-pub struct LoadoutOpen(pub bool);
+pub struct LoadoutOpen(
+    pub bool,
+    /// Open as soon as play starts, for a staged screenshot.
+    pub bool,
+);
 
 #[derive(Resource, Default)]
 struct LoadoutState {
@@ -128,7 +134,7 @@ fn toggle_loadout(
     overlays: Query<Entity, With<LoadoutOverlay>>,
     mut art: Art,
 ) {
-    let tab = keys.just_pressed(KeyCode::Tab);
+    let tab = keys.just_pressed(KeyCode::Tab) || open.1;
     // On Linux evdev (`linux/input-event-codes.h`), `BTN_Y` is aliased to `BTN_WEST` and
     // `BTN_X` to `BTN_NORTH`; bind toggle to `West` so physical `Y` opens the clip overlay.
     let clip_btn = !sandbox.active && pads.iter().any(|p| p.just_pressed(GamepadButton::West));
@@ -159,7 +165,7 @@ fn toggle_loadout(
     }
 
     intent.0 = default();
-    open.0 = true;
+    *open = LoadoutOpen(true, false);
     paused.0 = true;
     let count = session.game.shells.len();
     state.focus = session.game.primed.min(count.saturating_sub(1));
@@ -590,12 +596,20 @@ fn spawn_loadout(
             slot: i,
             rest: TEXT_MUTED,
         });
-        let gem = if shell.supercharged {
-            let material = art.kit.own_gem(&mut art.materials, color, 36.0, true);
-            commands.spawn((kit::gem_node(36.0), material)).id()
-        } else {
-            art.gem(commands, color, 36.0)
-        };
+        let seal = Seal::Ready;
+        let material = art.kit.own_seal(
+            &mut art.materials,
+            color,
+            ICON_SIZE,
+            seal,
+            shell.supercharged,
+        );
+        let icon =
+            ImageNode::new(art.kit.icon(&game.kits[i].id)).with_color(kit::icon_ink(color, seal));
+        let gem = commands
+            .spawn((kit::gem_node(ICON_SIZE), material))
+            .with_child((kit::icon_node(0.7), icon))
+            .id();
         let name_node = kit::text(commands, &fonts.display, &name, 13.0, TEXT_IVORY);
         commands.entity(name_node).insert((
             SlotInk {

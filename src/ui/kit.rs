@@ -1,5 +1,7 @@
-//! The pieces every screen is built from: slabs of cut stone with a lit bevel and a brass line,
-//! and the game's faceted gems. All of them are drawn by `slab.wesl`.
+//! The pieces every screen is built from: slabs of dark carved stone with a bronze inlay that is
+//! lit in places, the game's faceted gems, and the round seals that hold shell icons. All of
+//! them are drawn by `slab.wesl`. The icons are drawn in `icons/*.svg`; after changing one, run
+//! `rsvg-convert -w 128 -h 128 NAME.svg -o NAME.png` beside it.
 
 use std::collections::HashMap;
 
@@ -17,7 +19,18 @@ pub const GEM_GOLD: Color = Color::srgb_u8(0xFF, 0xD1, 0x66);
 pub const GEM_ROSE: Color = Color::srgb_u8(0xFF, 0x5A, 0x6E);
 pub const GEM_CORAL: Color = Color::srgb_u8(0xFF, 0x7B, 0x54);
 /// An empty socket where a gem would sit.
-pub const GEM_SOCKET: Color = Color::srgb_u8(0x42, 0x35, 0x5E);
+pub const GEM_SOCKET: Color = Color::srgb_u8(0x4E, 0x3D, 0x37);
+
+const ICONS: [&str; 8] = [
+    "arc_shell",
+    "curved_shell",
+    "heavy_slug",
+    "kinetic_standard",
+    "petal",
+    "prism_shell",
+    "tether_shell",
+    "vortex_shell",
+];
 
 /// What a slab is for, which settles its stone and how it is cut.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -38,6 +51,8 @@ pub enum Slab {
     Drop,
     /// A small tag over the world.
     Chip,
+    /// A key or button.
+    Cap,
     /// A recess cut into a panel.
     Well,
     /// A recess being typed into.
@@ -45,7 +60,7 @@ pub enum Slab {
 }
 
 impl Slab {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Panel,
         Self::Plaque,
         Self::Tile,
@@ -54,6 +69,7 @@ impl Slab {
         Self::Grab,
         Self::Drop,
         Self::Chip,
+        Self::Cap,
         Self::Well,
         Self::WellOn,
     ];
@@ -63,7 +79,7 @@ impl Slab {
         match self {
             Self::Panel => 8.0,
             Self::Plaque => 5.0,
-            Self::Chip => 2.5,
+            Self::Chip | Self::Cap => 2.5,
             Self::Well | Self::WellOn => 0.0,
             Self::Tile | Self::Lit | Self::Earned | Self::Grab | Self::Drop => 3.0,
         }
@@ -77,30 +93,33 @@ impl Slab {
     fn stone(self) -> SlabUniform {
         // Face, lit bevel, shaded bevel and edge.
         let [face, lit, shade, side] = match self {
-            Self::Panel => [0x2C2142, 0x55427A, 0x1D1530, 0x120D20],
+            Self::Panel => [0x2B201F, 0x6E5648, 0x1A1212, 0x0D0808],
             Self::Plaque => [0xE3AE80, 0xFFDDB2, 0xBE7E5E, 0x7C4744],
-            Self::Tile => [0x3A2D55, 0x5A4682, 0x291F40, 0x171128],
+            Self::Tile => [0x40312D, 0x6B5447, 0x2B201E, 0x150D0D],
             Self::Lit => [0xF0C28E, 0xFFE6BE, 0xC98A62, 0x8A5046],
-            Self::Earned => [0x523C3C, 0x8F6C4A, 0x3A2A2E, 0x241820],
+            Self::Earned => [0x54402F, 0xA07B4C, 0x3A2A22, 0x1C1210],
             Self::Grab => [0x6A4A26, 0xFFD166, 0x46301C, 0x2A1C12],
             Self::Drop => [0x1F4F55, 0x2EE6D6, 0x17383F, 0x0E2329],
-            Self::Chip => [0x261C3A, 0x4E3D72, 0x1A132A, 0x100C1C],
+            Self::Chip => [0x271C1B, 0x5E493D, 0x181110, 0x0D0808],
+            Self::Cap => [0x453530, 0x7A6050, 0x2E2220, 0x0D0808],
             // Lit from above, a recess is dark along its top and pale along its foot.
-            Self::Well | Self::WellOn => [0x1D1530, 0x120D20, 0x4A3A6C, 0x1D1530],
+            Self::Well | Self::WellOn => [0x1B1313, 0x0F0909, 0x58443A, 0x1B1313],
         };
         let inlay = match self {
-            Self::Panel => Some((0xB8955A, 9.0)),
+            Self::Panel => Some((0xC2954F, 9.0)),
             Self::Plaque => Some((0xA86F50, 5.0)),
             Self::Earned => Some((0xC49E5A, 4.5)),
             Self::WellOn => Some((0x2EE6D6, 3.0)),
+            Self::Chip => Some((0x8A6A3C, 3.2)),
             _ => None,
         };
         let (chamfer, bevel, crease) = match self {
-            Self::Panel => (16.0, 4.5, 0.22),
-            Self::Plaque => (11.0, 3.5, 0.3),
-            Self::Chip => (5.0, 1.8, 0.0),
+            Self::Panel => (20.0, 3.5, 0.0),
+            Self::Plaque => (40.0, 3.5, 0.3),
+            Self::Chip => (7.0, 1.4, 0.0),
+            Self::Cap => (3.0, 1.2, 0.0),
             Self::Well | Self::WellOn => (6.0, 2.0, 0.0),
-            Self::Tile | Self::Lit | Self::Earned | Self::Grab | Self::Drop => (7.0, 2.5, 0.16),
+            Self::Tile | Self::Lit | Self::Earned | Self::Grab | Self::Drop => (13.0, 2.2, 0.0),
         };
         let alpha = if self == Self::Chip { 0.93 } else { 1.0 };
         let paint = |hex: u32| {
@@ -119,7 +138,21 @@ impl Slab {
                 self.depth(),
                 inlay.map_or(0.0, |(_, at)| at),
             ),
-            tune: Vec4::new(1.0, crease, 0.0, 0.0),
+            tune: Vec4::new(
+                1.0,
+                crease,
+                0.0,
+                if matches!(self, Self::Panel | Self::Chip) {
+                    1.0
+                } else {
+                    0.0
+                },
+            ),
+            glow: if self == Self::Panel {
+                linear(GEM_TEAL)
+            } else {
+                Vec4::ZERO
+            },
         }
     }
 }
@@ -163,6 +196,60 @@ fn facets(color: Color, size: f32, charged: bool) -> SlabUniform {
             },
             0.0,
         ),
+        glow: Vec4::ZERO,
+    }
+}
+
+/// The seal round a shell's icon: whether it is the next to fire, waiting, or out in the room.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Seal {
+    Next,
+    Ready,
+    Out,
+}
+
+/// `charged` turns its slots gold.
+fn seal(color: Color, size: f32, state: Seal, charged: bool) -> SlabUniform {
+    let hex = |hex: u32| {
+        let [_, r, g, b] = hex.to_be_bytes();
+        Color::srgb_u8(r, g, b)
+    };
+    let tint = |base: u32, by: f32| linear(hex(base).mix(&color, by));
+    let ([face, lit], [metal, dull]) = match state {
+        Seal::Next => (
+            [tint(0x2A1F1D, 0.2), tint(0x3D2F2A, 0.28)],
+            [0xF2CB82, 0x9A6A35],
+        ),
+        Seal::Ready => (
+            [tint(0x2A1F1D, 0.06), tint(0x3A2C28, 0.1)],
+            [0xB48A4E, 0x6E4C2A],
+        ),
+        Seal::Out => (
+            [tint(0x1C1413, 0.0), tint(0x231917, 0.0)],
+            [0x5C483C, 0x3A2C26],
+        ),
+    };
+    SlabUniform {
+        face,
+        lit,
+        shade: linear(hex(dull)),
+        side: linear(hex(0x0D0808)),
+        inlay: linear(hex(metal)),
+        cut: Vec4::new(0.0, (size * 0.055).max(1.6), gem_depth(size), 0.0),
+        tune: Vec4::new(1.0, 0.0, 0.0, 2.0),
+        glow: match (charged, state) {
+            (true, _) => linear(GEM_GOLD.mix(&Color::WHITE, 0.4)),
+            (_, Seal::Out) => linear(hex(0x1C1413)),
+            _ => linear(color.mix(&Color::WHITE, 0.15)),
+        },
+    }
+}
+
+/// The colour an icon is painted in, which its drawing shades.
+pub fn icon_ink(color: Color, state: Seal) -> Color {
+    match state {
+        Seal::Out => color.mix(&GEM_SOCKET, 0.75),
+        _ => color.mix(&TEXT_IVORY, 0.16),
     }
 }
 
@@ -170,7 +257,7 @@ fn gem_depth(size: f32) -> f32 {
     (size * 0.13).max(1.5)
 }
 
-#[derive(ShaderType, Reflect, Debug, Clone, Default)]
+#[derive(ShaderType, Reflect, Debug, Clone, Default, PartialEq)]
 pub struct SlabUniform {
     face: Vec4,
     lit: Vec4,
@@ -179,6 +266,7 @@ pub struct SlabUniform {
     inlay: Vec4,
     cut: Vec4,
     tune: Vec4,
+    glow: Vec4,
 }
 
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
@@ -198,6 +286,7 @@ impl UiMaterial for SlabMaterial {
 pub struct Kit {
     slabs: HashMap<Slab, Handle<SlabMaterial>>,
     gems: HashMap<(u32, u32), Handle<SlabMaterial>>,
+    icons: HashMap<&'static str, Handle<Image>>,
     /// Physical pixels to a UI pixel, which the shader needs to cut in UI pixels.
     scale: f32,
 }
@@ -205,6 +294,56 @@ pub struct Kit {
 impl Kit {
     pub fn slab(&self, slab: Slab) -> MaterialNode<SlabMaterial> {
         MaterialNode(self.slabs.get(&slab).cloned().unwrap_or_default())
+    }
+
+    /// The drawing for a shell, or for anything else in `icons/`.
+    pub fn icon(&self, id: &str) -> Handle<Image> {
+        self.icons
+            .get(id)
+            .or_else(|| self.icons.get("kinetic_standard"))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// A seal of its own, since it changes as play goes on.
+    pub fn own_seal(
+        &self,
+        materials: &mut Assets<SlabMaterial>,
+        color: Color,
+        size: f32,
+        state: Seal,
+        charged: bool,
+    ) -> MaterialNode<SlabMaterial> {
+        let mut data = seal(color, size, state, charged);
+        data.tune.x = self.scale;
+        MaterialNode(materials.add(SlabMaterial { data }))
+    }
+
+    /// Redraws a seal made by [`Kit::own_seal`].
+    pub fn reseal(
+        &self,
+        materials: &mut Assets<SlabMaterial>,
+        node: &MaterialNode<SlabMaterial>,
+        color: Color,
+        size: f32,
+        state: Seal,
+        charged: bool,
+    ) {
+        let mut wanted = seal(color, size, state, charged);
+        wanted.tune.x = self.scale;
+        self.replace(materials, node, wanted);
+    }
+
+    fn replace(
+        &self,
+        materials: &mut Assets<SlabMaterial>,
+        node: &MaterialNode<SlabMaterial>,
+        wanted: SlabUniform,
+    ) {
+        let changed = materials.get(&node.0).is_some_and(|m| m.data != wanted);
+        if changed && let Some(mut material) = materials.get_mut(&node.0) {
+            material.data = wanted;
+        }
     }
 
     /// A gem of `color` to fill a node made by [`gem_node`] with the same `size`.
@@ -249,12 +388,7 @@ impl Kit {
     ) {
         let mut wanted = facets(color, size, charged);
         wanted.tune.x = self.scale;
-        let changed = materials.get(&node.0).is_some_and(|m| {
-            m.data.face != wanted.face || m.data.cut != wanted.cut || m.data.inlay != wanted.inlay
-        });
-        if changed && let Some(mut material) = materials.get_mut(&node.0) {
-            material.data = wanted;
-        }
+        self.replace(materials, node, wanted);
     }
 }
 
@@ -264,6 +398,18 @@ pub fn gem_node(size: f32) -> Node {
         width: px(size),
         height: px(size + gem_depth(size)),
         flex_shrink: 0.0,
+        ..default()
+    }
+}
+
+/// An icon filling `share` of the seal it is the child of.
+pub fn icon_node(share: f32) -> Node {
+    Node {
+        position_type: PositionType::Absolute,
+        width: percent(share * 100.0),
+        aspect_ratio: Some(1.0),
+        left: percent((1.0 - share) * 50.0),
+        top: percent((1.0 - share) * 44.0),
         ..default()
     }
 }
@@ -382,12 +528,12 @@ pub fn keycap(
     let cap = commands
         .spawn((
             Node {
-                padding: Slab::Chip.pad(size * 0.55, 0.0),
+                padding: Slab::Cap.pad(size * 0.55, 0.0),
                 min_width: px(size * 1.9),
                 justify_content: JustifyContent::Center,
                 ..default()
             },
-            kit.slab(Slab::Chip),
+            kit.slab(Slab::Cap),
         ))
         .id();
     let text = commands
@@ -471,7 +617,15 @@ pub fn set_legend(
     fill_legend(commands, kit, fonts, row, line);
 }
 
-fn cut_stone(mut kit: ResMut<Kit>, mut materials: ResMut<Assets<SlabMaterial>>) {
+fn cut_stone(
+    mut kit: ResMut<Kit>,
+    mut materials: ResMut<Assets<SlabMaterial>>,
+    assets: Res<AssetServer>,
+) {
+    for id in ICONS {
+        let path = format!("embedded://live_shells/ui/icons/{id}.png");
+        kit.icons.insert(id, assets.load(path));
+    }
     kit.scale = 1.0;
     for slab in Slab::ALL {
         let handle = materials.add(SlabMaterial { data: slab.stone() });
@@ -501,6 +655,14 @@ fn scale_stone(
 
 pub fn plugin(app: &mut App) {
     embedded_asset!(app, "slab.wesl");
+    embedded_asset!(app, "icons/arc_shell.png");
+    embedded_asset!(app, "icons/curved_shell.png");
+    embedded_asset!(app, "icons/heavy_slug.png");
+    embedded_asset!(app, "icons/kinetic_standard.png");
+    embedded_asset!(app, "icons/petal.png");
+    embedded_asset!(app, "icons/prism_shell.png");
+    embedded_asset!(app, "icons/tether_shell.png");
+    embedded_asset!(app, "icons/vortex_shell.png");
     app.add_plugins(UiMaterialPlugin::<SlabMaterial>::default())
         .init_resource::<Kit>()
         .add_systems(PreStartup, cut_stone)

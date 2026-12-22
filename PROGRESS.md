@@ -16,7 +16,7 @@ The current state only. Read the section you need. Past work is in [HISTORY.md](
 
 - The courtyard compass points north to the Endless door. Its gates share the chamber exits’ stone arch, stretched taller in the hub to frame the floating gems.
 - Variable-height courses share subdued joints. The floor shader draws up to 64 strip or ring inlays per room. The hub compass replaces the default floor medallion.
-- A gold outline on a clip or loadout gem marks a perfect catch without replacing the shell colour.
+- Gold slots in a shell's seal, in the clip or loadout, mark a perfect catch without replacing the shell colour.
 - The courtyard Profile Mirror previews headwear, shoulders and skates. Hold Q/E or LB/RB to rotate. Each slot shows progress toward its locked styles.
 - The mirror animates the skater on real time while gameplay stays paused. Outfit changes leave courtyard doors intact.
 - Defeated enemies tumble briefly after the hit. The animation pauses with play and clears on room changes.
@@ -63,7 +63,7 @@ packaging/build-local.sh                # release builds for Linux and Windows, 
 To stage a screenshot, add to `--demo`: `--at SECS` (when to take it, at least 2 s), `--region N`,
 `--depth N`, `--room ID`, `--overview` (the whole room from above), `--title`, `--cleared` (doors
 open), `--near exit|foe|x,y` (stand still there), `--pixel`, `--retro` (8-Bit Mode) and
-`--menu main|video` (pause there). `--hour 0..1` freezes the day cycle there, and `--size WxH`
+`--menu main|video` (pause there), `--all-shells` (carry one of each) and `--loadout`. `--hour 0..1` freezes the day cycle there, and `--size WxH`
 sets the window. A demo ignores saved video settings, but a connected controller still reaches it.
 
 `--bench SECS` times every frame after a 4 s warm-up (or `--at`), prints the percentiles, the
@@ -184,6 +184,8 @@ Gotchas:
 
 - The Practice Hall's grate is added by `Session::enter_hub`, not `hub.ron`, because a shape
   obstacle may not touch the outline.
+- Achievements are tiers of ladders (`achievements::ladders`), one ladder to a stat. Saved ids never
+  change; four that repeated another tier's goal were dropped on 2026-12-22.
 - Achievements count only in live runs, never the courtyard, the practice room or a demo.
 - `floor_bake.rs` bakes static floor albedo/normals offscreen into two `RenderTarget::Image`
   targets; wait for `PipelineCache::waiting_pipelines()` to drain and both `ground_bake.wesl`
@@ -194,6 +196,8 @@ Gotchas:
 
 ## Open items
 
+- Playtest the 2026-12-22 restyle: panels, shell seals and quieter rooms, also on a TV and in Pixel
+  and 8-Bit Mode. Other text (death, chamber and challenge lines) has not had the joke pass yet.
 - [Combat roadmap](COMBAT_DESIGN.md) Plans 1 and 2 are implemented, and the owner has playtested
   them and is happy apart from the Heron (reworked 2026-12-22, to be played again).
 - A Heron with no bank on offer prowls round the skater, then takes a straight shot with the same

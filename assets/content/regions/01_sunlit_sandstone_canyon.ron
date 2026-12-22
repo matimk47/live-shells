@@ -3,16 +3,16 @@
     name: "Sunlit Sandstone Canyon",
     palette: (
         // Clay-rose stone under a low sun, violet shade, golden dry grass.
-        ground: "#8F6B6E",
-        wall: "#8A4F47",
-        wall_top: "#D29A74",
-        shadow: "#3A2850",
+        ground: "#7D6E6F",
+        wall: "#76534F",
+        wall_top: "#C59D81",
+        shadow: "#362C42",
         accent: "#FF8A54",
         water: Some("#35A8A6"),
-        foliage: "#7C7C36",
-        foliage_tip: "#ECC468",
+        foliage: "#686841",
+        foliage_tip: "#D4B46C",
         sky: "#1E1230",
-        horizon: "#B4586A",
+        horizon: "#9F606C",
         glow: "#FFA94D",
     ),
     environment: (

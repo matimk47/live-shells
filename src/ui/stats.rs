@@ -256,7 +256,11 @@ pub(super) fn spawn(
     let title = kit::text(commands, &fonts.display, heading, 18.0, TEXT_BRASS);
     commands.entity(header).add_child(title);
     if menu.stats.tab != Tab::Run {
-        let name = kit::text(commands, &fonts.ui, &profile.nickname, 14.0, TEXT_MUTED);
+        let known = match crate::achievements::title(profile) {
+            Some(title) => format!("{}, the {title}", profile.nickname),
+            None => profile.nickname.clone(),
+        };
+        let name = kit::text(commands, &fonts.ui, &known, 14.0, TEXT_MUTED);
         commands.entity(header).add_child(name);
     }
     commands.entity(table).add_child(header);

@@ -26,7 +26,7 @@ use bevy::ui::widget::NodeImageMode;
 use bevy::ui_widgets::{SelectAllOnFocus, TextInput};
 use bevy::window::PrimaryWindow;
 use kit::{
-    Art, GEM_CORAL, GEM_GOLD, GEM_ROSE, GEM_SOCKET, GEM_TEAL, Kit, Legend, Slab, SlabMaterial,
+    Art, GEM_CORAL, GEM_GOLD, GEM_ROSE, GEM_SOCKET, GEM_TEAL, Kit, Legend, Seal, Slab, SlabMaterial,
 };
 
 use crate::GameContent;
@@ -49,11 +49,13 @@ const BOOT_HOLD_SECS: f32 = 1.1;
 const BOOT_FADE_SECS: f32 = 0.8;
 const BOOT_DUSK: Color = Color::srgb_u8(0x10, 0x0B, 0x1E);
 const VOLUME_STEP: f32 = 0.05;
-const PIP_SIZE: f32 = 19.0;
+/// A petal still held.
+const PETAL: Color = Color::srgb_u8(0xF6, 0xE3, 0xBF);
+const PIP_SIZE: f32 = 25.0;
 /// Gem sizes in the clip: the one a shot would fire, one in hand, and one out in the world.
-const CLIP_NEXT: f32 = 28.0;
-const CLIP_READY: f32 = 19.0;
-const CLIP_OUT: f32 = 13.0;
+const CLIP_NEXT: f32 = 50.0;
+const CLIP_READY: f32 = 38.0;
+const CLIP_OUT: f32 = 32.0;
 const STICK_NAV_THRESHOLD: f32 = 0.55;
 const STICK_REPEAT_INITIAL: f32 = 0.34;
 const STICK_REPEAT_FAST: f32 = 0.14;
@@ -70,15 +72,15 @@ const SHAKE_LEVELS: [(f32, &str); 3] = [(1.0, "On"), (0.45, "Reduced"), (0.0, "O
 
 // The game's own colours: dusk violet, sunlit sandstone, brass and crystal. The stone itself is
 // cut in `kit`; these are what is written on it.
-pub(super) const SCRIM_BG: Color = Color::srgba_u8(0x17, 0x0D, 0x26, 0xBE);
+pub(super) const SCRIM_BG: Color = Color::srgba_u8(0x14, 0x0C, 0x0B, 0xC4);
 pub(super) const TEXT_IVORY: Color = Color::srgb_u8(0xFB, 0xF0, 0xDC);
-pub(super) const TEXT_MUTED: Color = Color::srgb_u8(0xC3, 0xAF, 0xCB);
+pub(super) const TEXT_MUTED: Color = Color::srgb_u8(0xC9, 0xB4, 0x9C);
 pub(super) const TEXT_ACCENT: Color = Color::srgb_u8(0x2E, 0xE6, 0xD6);
 pub(super) const TEXT_BRASS: Color = Color::srgb_u8(0xEC, 0xC4, 0x86);
 /// Lettering carved into sandstone.
-pub(super) const TEXT_DARK: Color = Color::srgb_u8(0x2F, 0x1A, 0x2E);
+pub(super) const TEXT_DARK: Color = Color::srgb_u8(0x2E, 0x1D, 0x18);
 /// The block letters' edge and the shadow under large lettering.
-const LETTER_EDGE: Color = Color::srgb_u8(0x4A, 0x20, 0x38);
+const LETTER_EDGE: Color = Color::srgb_u8(0x3A, 0x1C, 0x18);
 
 #[derive(Resource, Default)]
 pub struct Paused(pub bool);
@@ -400,6 +402,9 @@ struct ClipSlot(usize);
 struct ClipCore(usize);
 
 #[derive(Component)]
+struct ClipIcon(usize);
+
+#[derive(Component)]
 struct ScoreNumber;
 
 #[derive(Component)]
@@ -533,7 +538,7 @@ fn spawn_transition_curtain(mut commands: Commands) {
             border: UiRect::axes(px(4), px(0)),
             ..default()
         },
-        BackgroundColor(Color::srgba_u8(0x1C, 0x12, 0x2E, 0xFC)),
+        BackgroundColor(Color::srgba_u8(0x16, 0x0E, 0x0C, 0xFC)),
         BorderColor::all(Color::srgb_u8(0xC4, 0x9E, 0x5A)),
         Visibility::Hidden,
     ));
@@ -929,7 +934,7 @@ fn update_combo_hud(
     }
 }
 
-fn spawn_health_hud(mut commands: Commands, mut art: Art) {
+fn spawn_health_hud(mut commands: Commands, art: Art) {
     let root = commands
         .spawn((
             HealthHud,
@@ -948,10 +953,18 @@ fn spawn_health_hud(mut commands: Commands, mut art: Art) {
         .id();
 
     for i in 0..3 {
-        let pip = art.gem(&mut commands, GEM_TEAL, PIP_SIZE);
-        commands
-            .entity(pip)
-            .insert((HealthPip(i), UiTransform::IDENTITY));
+        let pip = commands
+            .spawn((
+                HealthPip(i),
+                UiTransform::IDENTITY,
+                Node {
+                    width: px(PIP_SIZE),
+                    height: px(PIP_SIZE),
+                    ..default()
+                },
+                ImageNode::new(art.kit.icon("petal")).with_color(PETAL),
+            ))
+            .id();
         commands.entity(root).add_child(pip);
     }
 }
@@ -961,12 +974,11 @@ fn update_health_hud(
     time: Res<Time>,
     paused: Res<Paused>,
     session: Res<Session>,
-    mut art: Art,
     mut hud: Single<&mut Visibility, With<HealthHud>>,
     mut pips: Query<
         (
             &HealthPip,
-            &mut MaterialNode<SlabMaterial>,
+            &mut ImageNode,
             &mut UiTransform,
             &mut Visibility,
         ),
@@ -996,7 +1008,7 @@ fn update_health_hud(
     let pulse = 0.5 + 0.5 * (time.elapsed_secs() * 7.0).sin();
     let low = player.petals == 1;
     let heal_t = (*heal_flash / 0.75).clamp(0.0, 1.0);
-    for (pip, mut material, mut xform, mut vis) in &mut pips {
+    for (pip, mut image, mut xform, mut vis) in &mut pips {
         if pip.0 >= player.max_petals as usize {
             vis.set_if_neq(Visibility::Hidden);
             continue;
@@ -1012,11 +1024,10 @@ fn update_health_hud(
         } else if low {
             (GEM_ROSE, 1.0 + pulse * 0.16)
         } else {
-            (GEM_TEAL, 1.0 + heal_t * 0.18)
+            (PETAL, 1.0 + heal_t * 0.18)
         };
-        let wanted = art.gem_material(color, PIP_SIZE);
-        if material.0 != wanted.0 {
-            *material = wanted;
+        if image.color != color {
+            image.color = color;
         }
         let s = Vec2::splat(scale);
         if xform.scale != s {
@@ -1062,36 +1073,37 @@ fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art) {
         .id();
 
     let row = commands
-        .spawn((
-            Node {
-                padding: Slab::Chip.pad(16.0, 3.0),
-                height: px(46),
-                align_items: AlignItems::Center,
-                column_gap: px(6),
-                ..default()
-            },
-            art.slab(Slab::Chip),
-        ))
+        .spawn((Node {
+            height: px(58),
+            align_items: AlignItems::Center,
+            column_gap: px(5),
+            ..default()
+        },))
         .id();
 
     for i in 0..sim::tuning::shell::MAX_CLIP {
-        // A fixed seat for each, so that the row holds still as the gems change size.
+        // A fixed seat for each, so that the row holds still as the seals change size.
         let seat = commands
             .spawn((
                 ClipSlot(i),
                 Node {
-                    width: px(32),
+                    width: px(CLIP_NEXT),
                     justify_content: JustifyContent::Center,
                     align_items: AlignItems::Center,
                     ..default()
                 },
             ))
             .id();
-        let material = art
-            .kit
-            .own_gem(&mut art.materials, GEM_TEAL, CLIP_READY, false);
+        let material =
+            art.kit
+                .own_seal(&mut art.materials, GEM_TEAL, CLIP_READY, Seal::Ready, false);
         let gem = commands
             .spawn((ClipCore(i), kit::gem_node(CLIP_READY), material))
+            .with_child((
+                ClipIcon(i),
+                kit::icon_node(0.7),
+                ImageNode::new(art.kit.icon("kinetic_standard")),
+            ))
             .id();
         commands.entity(seat).add_child(gem);
         commands.entity(row).add_child(seat);
@@ -1114,6 +1126,7 @@ fn update_clip_hud(
         (&ClipCore, &mut Node, &MaterialNode<SlabMaterial>),
         (Without<ClipHud>, Without<ClipSlot>),
     >,
+    mut icons: Query<(&ClipIcon, &mut ImageNode)>,
 ) {
     let hide = paused.0 || *panel != Panel::None || session.run.phase != RunPhase::Playing;
     hud.set_if_neq(if hide {
@@ -1160,38 +1173,50 @@ fn update_clip_hud(
             node.display = wanted;
         }
     }
+    let look = |slot: usize| {
+        let ready = matches!(
+            game.shells[slot].state,
+            sim::shell::ShellState::Idle | sim::shell::ShellState::Caught
+        );
+        let color = game.kits[slot]
+            .color
+            .map_or(GEM_TEAL, |[r, g, b]| Color::srgb_u8(r, g, b));
+        // Out in the world it is dim, but still says which shell it is.
+        let (size, state) = if next == Some(slot) {
+            (CLIP_NEXT, Seal::Next)
+        } else if ready {
+            (CLIP_READY, Seal::Ready)
+        } else {
+            (CLIP_OUT, Seal::Out)
+        };
+        (size, state, color, ready && game.shells[slot].supercharged)
+    };
+    for (slot, mut image) in &mut icons {
+        if slot.0 >= count {
+            continue;
+        }
+        let (_, state, color, _) = look(slot.0);
+        let drawing = art.kit.icon(&game.kits[slot.0].id);
+        if image.image != drawing {
+            image.image = drawing;
+        }
+        let ink = kit::icon_ink(color, state);
+        if image.color != ink {
+            image.color = ink;
+        }
+    }
     for (slot, mut node, material) in &mut gems {
         if slot.0 >= count {
             continue;
         }
-        let shell = &game.shells[slot.0];
-        let ready = matches!(
-            shell.state,
-            sim::shell::ShellState::Idle | sim::shell::ShellState::Caught
-        );
-        let base = game.kits[slot.0]
-            .color
-            .map_or(GEM_TEAL, |[r, g, b]| Color::srgb_u8(r, g, b));
-        let (size, color) = if next == Some(slot.0) {
-            (CLIP_NEXT, base)
-        } else if ready {
-            (CLIP_READY, base)
-        } else {
-            // Out in the world: a dim chip that still says which shell it is.
-            (CLIP_OUT, base.mix(&GEM_SOCKET, 0.7))
-        };
+        let (size, state, color, charged) = look(slot.0);
         let shape = kit::gem_node(size);
         if node.width != shape.width {
             node.width = shape.width;
             node.height = shape.height;
         }
-        art.kit.repaint(
-            &mut art.materials,
-            material,
-            color,
-            size,
-            ready && shell.supercharged,
-        );
+        art.kit
+            .reseal(&mut art.materials, material, color, size, state, charged);
     }
 }
 
@@ -1342,7 +1367,7 @@ fn spawn_lost_scrim(mut commands: Commands) {
             height: percent(100),
             ..default()
         },
-        BackgroundColor(Color::srgba_u8(0x1C, 0x12, 0x2E, 0x00)),
+        BackgroundColor(Color::srgba_u8(0x16, 0x0E, 0x0C, 0x00)),
         Visibility::Hidden,
     ));
 }
@@ -1419,7 +1444,7 @@ fn title_dusk_texture() -> Image {
             (0.66, 0x20 as f32),
             (1.0, 0xF0 as f32),
         ],
-        [0x17, 0x0D, 0x26],
+        [0x14, 0x0C, 0x0B],
     )
 }
 
@@ -1431,7 +1456,7 @@ fn death_dusk_texture() -> Image {
             (0.62, 0xC8 as f32),
             (0.82, 0x00 as f32),
         ],
-        [0x17, 0x0D, 0x26],
+        [0x14, 0x0C, 0x0B],
     )
 }
 

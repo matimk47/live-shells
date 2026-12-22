@@ -1,6 +1,8 @@
 // A slab of cut stone: corners taken off, a flat face, a bevel of flat facets lit from the top
 // left, a line of inlay, and the block's edge showing below it. With corners cut to half its
-// width the same shape is one of the game's four-faced gems.
+// width the same shape is one of the game's four-faced gems. Corners can be scooped out instead,
+// and the inlay lit in places, like the channels of an old machine. The last shape is the round
+// seal a shell's icon sits in.
 
 import bevy_ui_render::ui_vertex_output::UiVertexOutput;
 
@@ -13,8 +15,10 @@ struct Slab {
     // Corner cut, bevel width, depth of the edge below, inlay inset: all in UI pixels.
     cut: vec4<f32>,
     // x: physical pixels to a UI pixel. y: how strong the crease across the face is.
-    // z: charged gem outline width in UI pixels.
+    // z: charged gem outline width in UI pixels. w: 0 cut corners, 1 scooped, 2 a round seal.
     tune: vec4<f32>,
+    // Light running in the inlay.
+    glow: vec4<f32>,
 }
 
 @group(1) @binding(0) var<uniform> slab: Slab;
@@ -29,19 +33,65 @@ fn octagon(p: vec2<f32>, half: vec2<f32>, cut: f32) -> f32 {
     return max(straight, corner);
 }
 
+// The same with a quarter circle scooped from each corner.
+fn scooped(p: vec2<f32>, half: vec2<f32>, cut: f32) -> f32 {
+    let q = abs(p) - half;
+    return max(max(q.x, q.y), cut - length(q));
+}
+
+fn outline(p: vec2<f32>, half: vec2<f32>, cut: f32) -> f32 {
+    if slab.tune.w > 0.5 {
+        return scooped(p, half, cut);
+    }
+    return octagon(p, half, cut);
+}
+
+fn over(below: vec3<f32>, above: vec4<f32>, cover: f32) -> vec3<f32> {
+    return mix(below, above.rgb, clamp(cover, 0.0, 1.0) * above.a);
+}
+
+// A bronze ring round a dark face, broken by four lit slots, standing on a thick edge.
+fn seal(p: vec2<f32>, radius: f32, depth: f32, scale: f32) -> vec4<f32> {
+    let drop = clamp(p.y, 0.0, depth);
+    let whole = length(p - vec2<f32>(0.0, drop)) - radius;
+    let r = length(p) - radius;
+    let ring = slab.cut.y * scale;
+    var color = slab.side.rgb;
+    // Dark lip, ring, dark groove, face.
+    let lit = clamp(0.5 - dot(normalize(p + vec2<f32>(0.001)), vec2<f32>(0.44, 0.9)) * 0.5, 0.0, 1.0);
+    let metal = mix(slab.shade, slab.inlay, lit);
+    let lip = 1.2 * scale;
+    color = over(color, metal, 0.5 - (r + lip));
+    // The slots lie on the diagonals.
+    let slot = abs(abs(p.x) - abs(p.y)) * DIAGONAL - 2.2 * scale;
+    color = over(color, slab.side, min(0.5 - (r + lip), 0.5 - (slot - 1.1 * scale)));
+    color = over(color, slab.glow, min(0.5 - (r + lip), 0.5 - slot));
+    color = over(color, slab.side, 0.5 - (r + lip + ring));
+    // The face is two flat facets, split across.
+    let facet = select(slab.face, slab.lit, p.x * 0.5 + p.y < 0.0);
+    color = over(color, facet, 0.5 - (r + lip + ring + 1.1 * scale));
+    return vec4<f32>(color, clamp(0.5 - whole, 0.0, 1.0));
+}
+
 @fragment
 fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
     let scale = max(slab.tune.x, 0.01);
     let depth = slab.cut.z * scale;
     let half = vec2<f32>(in.size.x, in.size.y - depth) * 0.5;
-    let cut = min(slab.cut.x * scale, min(half.x, half.y));
+    // Small pieces keep shallow scoops, or there would be no side left between them.
+    let most = min(half.x, half.y) * select(1.0, 0.42, slab.tune.w > 0.5);
+    let cut = min(slab.cut.x * scale, most);
     let bevel = slab.cut.y * scale;
     let p = in.uv * in.size - half;
 
-    let top = octagon(p, half, cut);
+    if slab.tune.w > 1.5 {
+        return seal(p, min(half.x, half.y), depth, scale);
+    }
+
+    let top = outline(p, half, cut);
     // The edge below is the face drawn again, swept downwards.
     let drop = clamp(p.y, 0.0, depth);
-    let whole = octagon(p - vec2<f32>(0.0, drop), half, cut);
+    let whole = outline(p - vec2<f32>(0.0, drop), half, cut);
     let cover = clamp(0.5 - whole, 0.0, 1.0);
     if cover <= 0.0 {
         return vec4<f32>(0.0);
@@ -72,7 +122,10 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
             normal = vec2<f32>(0.0, -1.0);
         }
         let q = abs(p);
-        let away = (reach - (q.x + q.y)) * DIAGONAL;
+        var away = (reach - (q.x + q.y)) * DIAGONAL;
+        if slab.tune.w > 0.5 {
+            away = length(q - half) - cut;
+        }
         if away < nearest {
             nearest = away;
             normal = vec2<f32>(
@@ -92,6 +145,20 @@ fn fragment(in: UiVertexOutput) -> @location(0) vec4<f32> {
             let line = abs(nearest - slab.cut.w * scale) - 0.6 * scale;
             let ink = clamp(0.5 - line, 0.0, 1.0) * slab.inlay.a;
             color = vec4<f32>(mix(color.rgb, slab.inlay.rgb, ink), color.a);
+            if slab.glow.a > 0.0 {
+                // A lit run in the middle of the top and foot, ending in small square nodes,
+                // and a lit stud inside each corner.
+                let run = min(half.x * 0.34, 90.0 * scale);
+                let level = abs(q.y - (half.y - slab.cut.w * scale));
+                let light = max(
+                    min(run - q.x, 1.1 * scale - level),
+                    2.6 * scale - max(abs(q.x - run), level),
+                );
+                let stud = q - (half - vec2<f32>(cut * 0.72 + slab.cut.w * scale));
+                let corner = 3.0 * scale - (abs(stud.x) + abs(stud.y));
+                let shine = clamp(max(light, corner) + 0.5, 0.0, 1.0);
+                color = vec4<f32>(mix(color.rgb, slab.glow.rgb, shine * slab.glow.a), color.a);
+            }
         }
     } else {
         color = slab.side;
