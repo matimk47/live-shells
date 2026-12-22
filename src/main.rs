@@ -106,6 +106,9 @@ struct Args {
     /// Clear the room and stand one of every enemy, or every Warden, round the skater. With
     /// `--title` they hold still.
     lineup: Option<String>,
+    /// Save this many frames in a row, a thirtieth of a second apart, numbered from the
+    /// screenshot's name. Prints where the skater is in each.
+    film: Option<u32>,
     /// Start on the screen shown after a defeat.
     fallen: bool,
     /// Every other shell starts perfect-caught.
@@ -190,6 +193,7 @@ impl Args {
                     parsed.outfit = Some(args.next().ok_or("--outfit needs three piece names")?);
                 }
                 "--fallen" => parsed.fallen = true,
+                "--film" => parsed.film = Some(number(&arg, args.next())?),
                 "--lineup" => {
                     parsed.lineup = Some(args.next().ok_or("--lineup needs enemies or wardens")?);
                 }
@@ -508,7 +512,11 @@ fn main() -> AppExit {
 
     let mut exit_after = args.exit_after;
     let at = args.screenshot_at.unwrap_or(SCREENSHOT_AT_SECS);
-    if let Some(path) = args.screenshot {
+    if let Some(frames) = args.film
+        && let Some(path) = args.screenshot
+    {
+        diagnostics::film(&mut app, path, at, frames);
+    } else if let Some(path) = args.screenshot {
         exit_after.get_or_insert(at + SCREENSHOT_PATIENCE_SECS);
         app.add_systems(
             Update,

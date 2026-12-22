@@ -16,6 +16,8 @@ leaderboards.
 - **What you look like:** an armoured scholar, and plainly not human. Long robe with dark plates over
   it, a tome and scrolls on the belt, an armillary ring behind the hood, and an astrolabe dial with
   one lit slit where a face would be. (A jackal construct was tried and turned down.)
+  It moves like an old scholar conducting: left hand behind the back, right hand doing the work,
+  unhurried between gestures.
 - **Ancient plus sci-fi:** the ruins were advanced machinery all along. Carved stone and bronze
   first, with thin lines of light in cut channels where something still runs. No chrome, screens,
   holograms or modern gear.

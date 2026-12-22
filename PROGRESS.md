@@ -66,7 +66,8 @@ open), `--near exit|foe|x,y` (stand still there), `--pixel`, `--retro` (8-Bit Mo
 `--menu main|video|mirror` (pause there), `--all-shells` (carry one of each), `--charged` (every
 other one perfect-caught) `--loadout`,
 `--fallen` (the defeat screen),
-`--lineup enemies|wardens` (one of each round the skater; add `--title` to hold them still) and `--outfit HEAD,SHOULDERS,SKATES` (names from the mirror; `,,` for the original look). `--hour 0..1` freezes the day cycle there, and `--size WxH`
+`--lineup enemies|wardens` (one of each round the skater; add `--title` to hold them still),
+`--film N` (saves N frames in a row from `--at`, as `NAME.000.png` on, to judge motion) and `--outfit HEAD,SHOULDERS,SKATES` (names from the mirror; `,,` for the original look). `--hour 0..1` freezes the day cycle there, and `--size WxH`
 sets the window. A demo ignores saved video settings, but a connected controller still reaches it.
 
 `--bench SECS` times every frame after a 4 s warm-up (or `--at`), prints the percentiles, the
@@ -199,7 +200,7 @@ Gotchas:
 
 ## Open items
 
-- Playtest the 2026-12-22 restyle: panels, shell seals, quieter rooms, the scholar's arms in motion
+- Playtest the 2026-12-22 restyle: panels, shell seals, quieter rooms, the scholar's arms (checked frame by frame only)
   and the Shield-Crab's narrower guard (55° each side), also on a TV. Pixel and 8-Bit Mode were only
   checked in screenshots.
 - [Combat roadmap](COMBAT_DESIGN.md) Plans 1 and 2 are implemented, and the owner has playtested

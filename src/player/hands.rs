@@ -1,5 +1,7 @@
-//! Each sleeve is rigid. Solve the elbow from the shoulder and wrist so the
-//! hands can cup a hovering shell, cast it away and relax without stretching.
+//! An old scholar conducting: the right hand carries the next shell on its palm, sends it and
+//! calls it back, while the left stays behind the back unless there is something to celebrate.
+//! Each moment only names where the hands should be. Springs take them there, so any gesture can
+//! interrupt any other without a jump. Sleeves are rigid; the elbow is solved from the ends.
 use bevy::prelude::*;
 use sim::game::Event;
 use sim::shell::{Shell, ShellState};
@@ -9,11 +11,11 @@ use crate::session::{Session, SimEvent};
 use crate::style::Style;
 
 const LENGTH: f32 = 0.39;
-/// How far the arms were drawn in when the body was slimmed.
-const NARROW: f32 = 0.07;
 const KNUCKLE: f32 = 0.083;
-const RECOVER: f32 = 0.55;
 const SIDES: [f32; 2] = [-1.0, 1.0];
+/// The hand behind the back, and the one that does the work.
+const REST: usize = 0;
+const CAST: usize = 1;
 
 #[derive(Component)]
 pub(super) struct Rig {
@@ -131,25 +133,17 @@ struct Hand {
 }
 
 impl Hand {
-    fn blend(self, next: Self, t: f32) -> Self {
-        Self {
-            wrist: self.wrist.lerp(next.wrist, t),
-            angles: self.angles.lerp(next.angles, t),
-            curl: self.curl + (next.curl - self.curl) * t,
-            fan: self.fan + (next.fan - self.fan) * t,
-        }
-    }
-
     fn joints(self, side: f32) -> [Transform; 3] {
         let v = |x: f32, y, z| vec3(side * x, y, z);
-        let shoulder = v(0.358 - NARROW, 0.958, -0.03);
-        let wrist = (self.wrist - Vec3::X * NARROW) * v(1.0, 1.0, 1.0);
+        let shoulder = v(0.288, 0.958, -0.03);
+        let wrist = self.wrist * v(1.0, 1.0, 1.0);
         // An arm never locks straight: a hand asked too far stops short.
         let span = (wrist - shoulder).clamp_length_max(LENGTH * 1.96);
         let wrist = shoulder + span;
         let axis = span.normalize();
-        // Elbows hang down and back, close to the ribs.
-        let pole = v(0.22, -1.0, 0.5);
+        // Elbows hang down and back, but point outwards for a hand behind the back.
+        let behind = ramp(self.wrist.z, -0.1, 0.25);
+        let pole = v(0.25 + 0.9 * behind, -1.0 + 0.8 * behind, 0.5 - 0.3 * behind);
         let bend = (pole - axis * axis.dot(pole)).normalize();
         let elbow = shoulder
             + span * 0.5
@@ -177,7 +171,7 @@ impl Hand {
         // The little finger closes first. The index lingers in the line of fire.
         let i = index as f32;
         let flex = ((self.curl - 0.038 * i) * (1.22 - 0.065 * i)
-            + 0.043 * (time * 3.6 + i * 0.93 + side).sin())
+            + 0.018 * (time * 2.2 + i * 0.93 + side).sin())
         .clamp(0.0, 1.0);
         let (origin, splay, bend, hinge, scale) = if index == 4 {
             // Thumb opposes the palm, sweeping across as the glove closes.
@@ -219,72 +213,46 @@ struct Pose {
     lean: Vec3,
 }
 
-impl Pose {
-    fn blend(self, next: Self, t: f32) -> Self {
-        Self {
-            hands: std::array::from_fn(|i| self.hands[i].blend(next.hands[i], t)),
-            lean: self.lean.lerp(next.lean, t),
-        }
-    }
-
-    // The same open palm anticipates a held recall and begins a quick tap.
-    fn reach(lead: usize, time: f32) -> Self {
-        let pulse = (time * 5.4).sin();
-        let mut pose = Self {
-            lean: vec3(-0.09, SIDES[lead] * 0.145, 0.0),
-            ..default()
-        };
-        pose.hands[lead] = Hand {
-            wrist: vec3(0.44, 0.93 + 0.025 * pulse, -0.812),
-            angles: vec3(0.54, -0.49, -0.93),
-            curl: 0.095 + 0.06 * pulse,
-            fan: 0.95,
-        };
-        pose.hands[1 - lead] = Hand {
-            wrist: vec3(0.82, 0.72, -0.55),
-            angles: vec3(0.14, 0.06, -1.17),
-            curl: 0.21,
-            fan: 0.68,
-        };
-        pose
-    }
-}
-
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Motion {
     #[default]
     Idle,
     Fire(f32),
-    Recall {
-        windup: f32,
-    },
+    Recall,
     Catch,
     Perfect,
 }
 
+/// How long the hand is held out after a shot, and the arms up after a Perfect Catch.
+const CAST_HOLD: f32 = 0.14;
+const FLOURISH_HOLD: f32 = 0.3;
+
 #[derive(Default)]
 pub(super) struct Gesture {
+    started: bool,
+    /// How far a shell is up on the palm, and how far below its usual place a big one needs it.
     ready: f32,
     spread: f32,
-    lead: usize,
     motion: Motion,
-    preview: f32,
+    preview: bool,
     age: f32,
-    start: Pose,
-    current: Pose,
+    /// What the skater's own speed drags the hands by, in body space.
+    drag: Vec3,
+    pose: Pose,
+    speed: Pose,
+}
+
+/// A damped spring. `rate` is how briskly it answers; it overshoots a little.
+fn spring(at: &mut Vec3, speed: &mut Vec3, goal: Vec3, rate: f32, dt: f32) {
+    const DAMPING: f32 = 0.78;
+    *speed += ((goal - *at) * rate * rate - *speed * 2.0 * DAMPING * rate) * dt;
+    *at += *speed * dt;
 }
 
 impl Gesture {
     fn begin(&mut self, motion: Motion) {
-        self.start = self.current;
         self.motion = motion;
         self.age = 0.0;
-    }
-
-    fn fire(&mut self, mass: f32, supercharged: bool) {
-        self.lead = 1 - self.lead;
-        let strength = 1.0 + (mass - 1.0).clamp(0.0, 5.0) * 0.075 + 0.25 * f32::from(supercharged);
-        self.begin(Motion::Fire(strength));
     }
 
     fn on_event(&mut self, event: Event, shells: &[Shell]) {
@@ -294,196 +262,157 @@ impl Gesture {
                 supercharged,
             } => {
                 let mass = shells.get(shell).map_or(1.0, |s| s.stats.mass);
-                self.fire(mass, supercharged);
+                let extra = 0.25 * f32::from(supercharged);
+                self.begin(Motion::Fire(
+                    1.0 + (mass - 1.0).clamp(0.0, 5.0) * 0.1 + extra,
+                ));
             }
-            Event::RecallStarted { .. } => {
-                // A held preview already supplied the windup.
-                self.begin(Motion::Recall {
-                    windup: 0.065 * (1.0 - self.preview),
-                });
-            }
+            Event::RecallStarted { .. } => self.begin(Motion::Recall),
             Event::PerfectCatch { .. } => self.begin(Motion::Perfect),
             // Several shells can land together. Keep the flourish visible and
             // don't interrupt a fresh shot for a trailing ordinary catch.
             Event::Caught { .. } => match self.motion {
-                Motion::Perfect if self.age < 0.38 => {}
-                Motion::Fire(_) if self.age < 0.16 => {}
-                _ => self.begin(Motion::Catch),
+                Motion::Perfect if self.age < FLOURISH_HOLD => {}
+                Motion::Fire(_) if self.age < CAST_HOLD => {}
+                _ => {
+                    self.begin(Motion::Catch);
+                    // The weight of it carries the hand back and down.
+                    self.speed.hands[CAST].wrist += vec3(0.0, -1.6, 3.2);
+                }
             },
             _ => {}
         }
     }
 
-    fn sample(&self, time: f32) -> Pose {
+    /// Where everything should be at rest.
+    fn rest(&self, time: f32) -> Pose {
+        let breath = (time * 1.7).sin();
+        let behind = Hand {
+            wrist: vec3(0.07, 0.63 + 0.012 * breath, 0.35),
+            angles: vec3(-0.25, 1.25, 0.1),
+            curl: 0.55,
+            fan: 0.05,
+        };
+        let empty = Hand {
+            wrist: vec3(0.6, 0.55 + 0.015 * breath, -0.2),
+            angles: vec3(-0.5, 0.2, 0.1),
+            curl: 0.42,
+            fan: 0.12,
+        };
+        // Palm up under the shell, rising and sinking with it.
+        let carry = Hand {
+            wrist: vec3(
+                0.62,
+                0.6 + crate::shells::suspension(time) - self.spread,
+                -0.42,
+            ),
+            angles: vec3(0.15, 0.5, -1.1),
+            curl: 0.24,
+            fan: 0.4,
+        };
         let mut pose = Pose::default();
-        for (i, side) in SIDES.into_iter().enumerate() {
-            let sway = (time * 2.7 + side * 0.45).cos();
-            // Even empty, keep one palm raised to call the shell back.
-            let guard = if i == self.lead {
-                Hand {
-                    wrist: vec3(0.42, 0.84 + 0.034 * sway, -0.56),
-                    angles: vec3(0.29, 0.17, -0.92 + 0.12 * sway),
-                    curl: 0.34,
-                    fan: 0.52,
-                }
-            } else {
-                Hand {
-                    wrist: vec3(0.44, 0.58 + 0.028 * sway, -0.4),
-                    angles: vec3(-0.13, 0.38, -0.28),
-                    curl: 0.71,
-                    fan: 0.12,
-                }
-            };
-            let hold = Hand {
-                wrist: vec3(
-                    0.535 + NARROW + self.spread + 0.025 * sway,
-                    0.57 + crate::shells::suspension(time),
-                    -0.635 + 0.025 * sway,
-                ),
-                angles: vec3(0.21, 0.09, -0.48 + 0.18 * sway),
-                curl: 0.28 + 0.075 * sway,
-                fan: 0.5 - 0.13 * sway,
-            };
-            pose.hands[i] = guard.blend(hold, self.ready);
-        }
-        let reach = Pose::reach(self.lead, time);
-        let idle = pose.blend(reach, self.preview);
+        pose.hands[REST] = behind;
+        let t = self.ready;
+        pose.hands[CAST] = Hand {
+            wrist: empty.wrist.lerp(carry.wrist, t),
+            angles: empty.angles.lerp(carry.angles, t),
+            curl: empty.curl + (carry.curl - empty.curl) * t,
+            fan: empty.fan + (carry.fan - empty.fan) * t,
+        };
+        pose
+    }
+
+    /// Where everything should be now, and how briskly to go there.
+    fn goal(&self, time: f32) -> (Pose, f32) {
+        let mut pose = self.rest(time);
+        let hand = &mut pose.hands[CAST];
         match self.motion {
-            Motion::Fire(strength) if self.age < RECOVER => self.shoot(idle, strength),
-            Motion::Recall { windup } => self.recall(reach, windup),
-            Motion::Catch | Motion::Perfect => self.catch(idle),
-            _ => idle,
-        }
-    }
-
-    fn recall(&self, reach: Pose, windup: f32) -> Pose {
-        // Hook the fingers and draw the leading fist back to the shoulder.
-        // Keep the other palm open to guide the incoming shell until it lands.
-        let mut pull = Pose {
-            lean: vec3(0.115, -SIDES[self.lead] * 0.215, SIDES[self.lead] * 0.065),
-            ..default()
-        };
-        pull.hands[self.lead] = Hand {
-            wrist: vec3(0.51, 1.015, -0.37),
-            angles: vec3(0.74, 0.63, -1.18),
-            curl: 0.88,
-            fan: 0.06,
-        };
-        pull.hands[1 - self.lead] = Hand {
-            wrist: vec3(0.805, 0.935, -0.65),
-            angles: vec3(0.39, -0.12, -0.61),
-            curl: 0.26,
-            fan: 0.65,
-        };
-        let extended = if windup > 0.01 {
-            self.start.blend(reach, ramp(self.age, 0.0, windup))
-        } else {
-            self.start
-        };
-        extended.blend(pull, ramp(self.age, windup, windup + 0.145))
-    }
-
-    fn catch(&self, idle: Pose) -> Pose {
-        // Cushion the impact outside the shell's brief enlarged catch flash.
-        let t = self.age;
-        let cradle = Pose {
-            hands: [Hand {
-                wrist: vec3(0.735 + NARROW * 0.5 + self.spread, 0.795, -0.53),
-                angles: vec3(0.17, 0.25, -0.83),
-                curl: 0.55,
-                fan: 0.31,
-            }; 2],
-            lean: vec3(0.105, 0.0, 0.0),
-        };
-        let absorb = self.start.blend(cradle, ramp(t, 0.0, 0.072));
-        if self.motion == Motion::Catch {
-            return absorb.blend(idle, ramp(t, 0.075, 0.285));
-        }
-        // Uncoil into a high, broad silhouette with the gold shockwave.
-        let flare = Pose {
-            hands: [Hand {
-                wrist: vec3(0.93, 1.23, -0.39),
-                angles: vec3(0.98, -0.62, -0.46),
-                curl: 0.0,
-                fan: 1.0,
-            }; 2],
-            lean: vec3(-0.085, SIDES[self.lead] * 0.08, -SIDES[self.lead] * 0.095),
-        };
-        absorb
-            .blend(flare, ramp(t, 0.052, 0.177))
-            .blend(idle, ramp(t, 0.205, 0.48))
-    }
-
-    fn shoot(&self, idle: Pose, strength: f32) -> Pose {
-        let t = self.age;
-        let lead = SIDES[self.lead];
-        // Throw the lead shoulder forward, rock back at the hips, then
-        // counterbalance. A new shot picks up wherever the last one left off.
-        let drive = ramp(t, 0.0, 0.072);
-        let kick = ramp(t, 0.06, 0.175);
-        let rebound = ramp(t, 0.175, 0.365);
-        let settle = ramp(t, 0.365, RECOVER);
-        let torque = vec3(-0.058, lead * 0.22, -lead * 0.06) * (drive - kick)
-            + vec3(0.14, -lead * 0.11, lead * 0.088) * (kick - rebound)
-            + vec3(-0.035, lead * 0.044, -lead * 0.018) * (rebound - settle);
-        Pose {
-            lean: self.start.lean * (1.0 - drive) + torque * strength + idle.lean * settle,
-            hands: std::array::from_fn(|i| self.cast(i, idle.hands[i], strength)),
-        }
-    }
-
-    fn cast(&self, i: usize, idle: Hand, kick: f32) -> Hand {
-        let t = self.age;
-        let (release, recoil, delay) = if i == self.lead {
-            // Open the palm toward the shot, then let the wrist flick up.
-            (
-                Hand {
-                    wrist: vec3(0.39, 0.88, -0.825),
-                    angles: vec3(0.42, -0.83, -0.11),
+            // Turn the palm over and push the shell away.
+            Motion::Fire(strength) if self.age < CAST_HOLD => {
+                *hand = Hand {
+                    wrist: vec3(0.4, 0.92, -0.72),
+                    angles: vec3(0.7, 0.25, 1.2),
+                    curl: 0.0,
+                    fan: 0.65,
+                };
+                pose.lean = vec3(-0.07, 0.3, 0.0) * strength.min(1.5);
+                (pose, 34.0)
+            }
+            // Close the hand and draw it in, and hold on until the shell lands.
+            Motion::Recall => {
+                *hand = Hand {
+                    wrist: vec3(0.56, 0.9, -0.24),
+                    angles: vec3(0.35, 0.35, -1.2),
+                    curl: 0.95,
+                    fan: 0.0,
+                };
+                pose.lean = vec3(0.07, -0.2, 0.0);
+                (pose, 21.0)
+            }
+            // The working hand goes up, the other sweeps out low: half a bow.
+            Motion::Perfect if self.age < FLOURISH_HOLD => {
+                *hand = Hand {
+                    wrist: vec3(0.55, 1.38, -0.27),
+                    angles: vec3(1.05, -0.35, -0.9),
                     curl: 0.0,
                     fan: 1.0,
-                },
-                Hand {
-                    wrist: vec3(0.59, 0.94 + kick * 0.105, -0.745 + kick * 0.135),
-                    angles: vec3(0.91, -0.22, -0.66),
-                    curl: 0.13,
-                    fan: 0.81,
-                },
-                0.0,
-            )
-        } else {
-            // The trailing arm sweeps out and folds in close to the ribs.
-            (
-                Hand {
-                    wrist: vec3(0.79, 0.72, -0.56),
-                    angles: vec3(0.01, -0.38, -0.85),
-                    curl: 0.08,
-                    fan: 0.88,
-                },
-                Hand {
-                    wrist: vec3(0.65, 0.64, -0.29),
-                    angles: vec3(0.17, 0.72, -1.12),
-                    curl: 0.76,
-                    fan: 0.08,
-                },
-                0.035,
-            )
-        };
-        let follow_through = self.start.hands[i]
-            .blend(release, ramp(t, 0.0, 0.065 + delay))
-            .blend(recoil, ramp(t, 0.075 + delay, 0.185 + delay));
-        if i != self.lead {
-            return follow_through.blend(idle, ramp(t, 0.22, 0.46));
+                };
+                pose.hands[REST] = Hand {
+                    wrist: vec3(0.76, 0.62, 0.12),
+                    angles: vec3(-0.2, -0.9, 1.2),
+                    curl: 0.05,
+                    fan: 0.7,
+                };
+                pose.lean = vec3(0.04, 0.22, -0.07);
+                (pose, 20.0)
+            }
+            // Held out with the palm up: come here.
+            _ if self.preview => {
+                *hand = Hand {
+                    wrist: vec3(0.52, 0.88 + 0.015 * (time * 5.4).sin(), -0.66),
+                    angles: vec3(0.2, 0.2, -1.25),
+                    curl: 0.14 + 0.1 * (time * 5.4).sin(),
+                    fan: 0.8,
+                };
+                pose.lean = vec3(-0.05, 0.2, 0.0);
+                (pose, 18.0)
+            }
+            Motion::Catch if self.age < 0.25 => (pose, 15.0),
+            _ => (pose, 8.5),
         }
-        let gather = Hand {
-            wrist: vec3(0.48, 0.71, -0.445),
-            angles: vec3(0.13, 0.56, -1.02),
-            curl: 0.82,
-            fan: 0.08,
-        };
-        follow_through
-            .blend(gather, ramp(t, 0.20, 0.35))
-            .blend(idle, ramp(t, 0.325, RECOVER))
+    }
+
+    fn step(&mut self, time: f32, dt: f32) {
+        if !self.started {
+            self.started = true;
+            self.pose = self.rest(time);
+        }
+        // Short steps, so a slow frame cannot throw the springs.
+        let steps = (dt * 240.0).ceil().clamp(1.0, 60.0);
+        let dt = dt.min(0.25) / steps;
+        for _ in 0..steps as usize {
+            self.age += dt;
+            let (goal, rate) = self.goal(time);
+            for i in [REST, CAST] {
+                let (at, speed, to) = (
+                    &mut self.pose.hands[i],
+                    &mut self.speed.hands[i],
+                    goal.hands[i],
+                );
+                let drag = self.drag * vec3(SIDES[i], 1.0, 1.0);
+                spring(&mut at.wrist, &mut speed.wrist, to.wrist + drag, rate, dt);
+                // The palm follows the wrist round a little late.
+                spring(&mut at.angles, &mut speed.angles, to.angles, rate * 0.8, dt);
+                let mut grip = vec3(at.curl, at.fan, 0.0);
+                let mut grip_speed = vec3(speed.curl, speed.fan, 0.0);
+                let wanted = vec3(to.curl, to.fan, 0.0);
+                spring(&mut grip, &mut grip_speed, wanted, rate, dt);
+                (at.curl, at.fan) = (grip.x, grip.y);
+                (speed.curl, speed.fan) = (grip_speed.x, grip_speed.y);
+            }
+            let lean = &mut self.pose.lean;
+            spring(lean, &mut self.speed.lean, goal.lean, rate * 0.85, dt);
+        }
     }
 }
 
@@ -499,32 +428,35 @@ pub(super) fn animate(
     let dt = time.delta_secs();
     let now = time.elapsed_secs();
     let game = &session.game;
-    if gesture.motion == Motion::Idle && gesture.age == 0.0 {
-        gesture.current = gesture.sample(now);
-    }
     for e in events.read() {
         gesture.on_event(e.0, &game.shells);
     }
     // A room change can remove a returning shell without a catch event.
-    if matches!(gesture.motion, Motion::Recall { .. })
+    if gesture.motion == Motion::Recall
         && !game.shells.iter().any(|s| s.state == ShellState::Recalling)
     {
         gesture.begin(Motion::Idle);
     }
     let dressing = mirror.open(&session);
-    let preview = !dressing && game.recall_held && game.shells.iter().any(|s| s.can_recall());
-    gesture.preview += (f32::from(preview) - gesture.preview) * (1.0 - (-dt * 18.0).exp());
-    gesture.age += dt;
+    gesture.preview = !dressing && game.recall_held && game.shells.iter().any(|s| s.can_recall());
     let slot = if dressing { None } else { game.next_shell() };
     let spread = slot.map_or(0.0, |i| {
         let mass = game.shells[i].stats.mass;
-        (crate::shells::visual_scale(mass) - 1.0).max(0.0) * 0.35
+        (crate::shells::visual_scale(mass) - 1.0).max(0.0) * 0.3
     });
     let ease = 1.0 - (-dt * 12.0).exp();
     gesture.ready += (f32::from(slot.is_some()) - gesture.ready) * ease;
     gesture.spread += (spread - gesture.spread) * ease;
-    gesture.current = gesture.sample(now);
-    let pose = gesture.current;
+    let player = &game.player;
+    let across = vec2(-player.aim.y, player.aim.x);
+    let drag = vec3(-player.vel.dot(across), 0.0, player.vel.dot(player.aim)) * 0.013;
+    gesture.drag = if dressing {
+        Vec3::ZERO
+    } else {
+        drag.clamp_length_max(0.17)
+    };
+    gesture.step(now, dt);
+    let pose = gesture.pose;
     let (torso, rig) = rig.into_inner();
     let mut set = |id, at| {
         if let Ok(mut transform) = transforms.get_mut(id) {
@@ -556,160 +488,111 @@ pub(super) fn animate(
 mod tests {
     use super::*;
 
-    fn check_reach(pose: Pose) {
-        for (hand, side) in pose.hands.into_iter().zip(SIDES) {
-            let [upper, lower, palm] = hand.joints(side);
-            for (bone, next) in [(upper, lower), (lower, palm)] {
-                assert!(
-                    bone.transform_point(Vec3::Y * LENGTH)
-                        .distance(next.translation)
-                        < 1e-4
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn sleeves_stay_connected_through_cast_and_recovery() {
-        for ready in [0.0, 0.5, 1.0] {
-            let mut gesture = Gesture {
-                ready,
-                spread: 0.13,
-                ..default()
-            };
-            for _ in 0..2 {
-                gesture.current = gesture.sample(0.0);
-                gesture.fire(6.0, true);
-                for frame in 0..240 {
-                    gesture.age = frame as f32 / 120.0;
-                    let pose = gesture.sample(gesture.age);
-                    check_reach(pose);
+    /// The most the wrist and lean move in one frame at 60 Hz, over `secs`.
+    fn play(g: &mut Gesture, secs: f32) -> f32 {
+        let mut most = 0.0_f32;
+        for _ in 0..(secs * 60.0) as usize {
+            let before = g.pose;
+            g.step(0.0, 1.0 / 60.0);
+            for (i, side) in SIDES.into_iter().enumerate() {
+                let hand = g.pose.hands[i];
+                most = most.max(hand.wrist.distance(before.hands[i].wrist));
+                let [upper, lower, palm] = hand.joints(side);
+                for (bone, next) in [(upper, lower), (lower, palm)] {
+                    let end = bone.transform_point(Vec3::Y * LENGTH);
+                    assert!(end.distance(next.translation) < 1e-4, "a sleeve came apart");
                 }
             }
         }
+        most
     }
 
-    #[test]
-    fn fingers_open_on_release_then_curl_and_settle_into_guard() {
-        let mut gesture = Gesture::default();
-        gesture.current = gesture.sample(0.0);
-        gesture.fire(1.0, false);
-        gesture.age = 0.07;
-        let release = gesture.sample(0.07).hands[gesture.lead];
-        gesture.age = 0.35;
-        let gathered = gesture.sample(0.35).hands[gesture.lead];
-        for i in 0..5 {
-            let open = release.finger(1.0, i, 0.07);
-            let closed = gathered.finger(1.0, i, 0.35);
-            for (a, b) in open.into_iter().zip(closed) {
-                assert!(a.rotation.angle_between(b.rotation) > 0.3);
-            }
-        }
-        gesture.age = RECOVER;
-        let guard = gesture.sample(RECOVER);
-        assert_eq!(guard.lean, Vec3::ZERO);
-        assert!(guard.hands[1].wrist.y > guard.hands[0].wrist.y + 0.2);
-        assert!(guard.hands[1].curl < gathered.curl);
-    }
-
-    #[test]
-    fn quick_follow_up_switches_hands_without_resetting_the_pose() {
-        let mut gesture = Gesture::default();
-        gesture.fire(1.0, false);
-        gesture.age = 0.175;
-        let kick = gesture.sample(0.175);
-        gesture.current = kick;
-        let lead = gesture.lead;
-        gesture.fire(6.0, true);
-        assert_ne!(lead, gesture.lead);
-        let start = gesture.sample(0.175);
-        assert_eq!(start.lean, kick.lean);
-        for (a, b) in start.hands.into_iter().zip(kick.hands) {
-            assert_eq!(a.wrist, b.wrist);
-            assert_eq!(a.angles, b.angles);
-            assert_eq!(a.curl, b.curl);
-        }
-        gesture.age = 0.175;
-        assert!(gesture.sample(0.35).lean.x > kick.lean.x);
-    }
-
-    #[test]
-    fn recall_draws_back_the_lead_hand_and_guides_with_the_other() {
-        for lead in 0..2 {
-            for preview in [0.0, 0.5, 1.0] {
-                let mut g = Gesture {
-                    lead,
-                    preview,
-                    ..default()
-                };
-                g.current = g.sample(0.0);
-                g.on_event(Event::RecallStarted { count: 1 }, &[]);
-                let start = g.sample(0.0);
-                assert_eq!(start.hands[lead].wrist, g.current.hands[lead].wrist);
-                g.age = 0.06;
-                let early = g.sample(0.06);
-                check_reach(early);
-                if preview == 1.0 {
-                    assert!(early.hands[lead].curl > start.hands[lead].curl);
-                } else if preview == 0.0 {
-                    assert!(early.hands[lead].fan > 0.9);
-                }
-                g.age = 0.25;
-                let pull = g.sample(0.25);
-                check_reach(pull);
-                assert!(pull.hands[lead].curl > 0.8);
-                assert!(pull.hands[lead].wrist.z > pull.hands[1 - lead].wrist.z + 0.25);
-                assert!(pull.hands[1 - lead].curl < 0.3);
-            }
+    fn fired() -> Event {
+        Event::Fired {
+            shell: 0,
+            supercharged: true,
         }
     }
 
     #[test]
-    fn late_perfect_catch_unfolds_from_the_catch_and_survives_a_second_shell() {
-        let mut g = Gesture::default();
-        g.current = g.sample(0.0);
+    fn a_shot_pushes_out_at_once_then_settles_back() {
+        let mut g = Gesture {
+            ready: 1.0,
+            ..default()
+        };
+        play(&mut g, 0.5);
+        let rest = g.pose;
+        g.on_event(fired(), &[]);
+        play(&mut g, 0.1);
+        let out = g.pose.hands[CAST];
+        assert!(out.wrist.z < rest.hands[CAST].wrist.z - 0.12);
+        assert!(out.wrist.y > rest.hands[CAST].wrist.y + 0.08);
+        let behind = g.pose.hands[REST].wrist;
+        assert!(behind.distance(rest.hands[REST].wrist) < 0.02);
+        play(&mut g, 1.5);
+        assert!(g.pose.hands[CAST].wrist.distance(rest.hands[CAST].wrist) < 0.01);
+        assert!(g.pose.lean.length() < 0.01);
+    }
+
+    #[test]
+    fn a_recall_draws_the_fist_in_until_the_shell_lands() {
+        let mut g = Gesture {
+            preview: true,
+            ..default()
+        };
+        play(&mut g, 0.6);
+        let called = g.pose.hands[CAST];
+        assert!(called.fan > 0.7);
+        g.preview = false;
+        g.on_event(Event::RecallStarted { count: 1 }, &[]);
+        play(&mut g, 0.4);
+        let drawn = g.pose.hands[CAST];
+        assert!(drawn.wrist.z > called.wrist.z + 0.3);
+        assert!(drawn.curl > 0.8);
         g.on_event(Event::Caught { shell: 0 }, &[]);
-        g.age = 0.05;
-        g.current = g.sample(0.05);
-        g.on_event(Event::PerfectCatch { shell: 0 }, &[]);
-        assert_eq!(g.sample(0.05).lean, g.current.lean);
-        assert_eq!(g.sample(0.05).hands[0].wrist, g.current.hands[0].wrist);
-        g.age = 0.1;
-        g.on_event(Event::Caught { shell: 1 }, &[]);
-        g.age = 0.18;
-        let flare = g.sample(0.23);
-        for hand in flare.hands {
-            assert!(hand.wrist.y > 1.2 && hand.wrist.x > 0.9);
-            assert!(hand.curl < 0.05 && hand.fan > 0.95);
-        }
-        g.current = flare;
-        g.fire(1.0, true);
-        assert_eq!(g.sample(0.23).hands[1].wrist, flare.hands[1].wrist);
+        play(&mut g, 1.2);
+        assert!(g.pose.hands[CAST].curl < 0.5);
     }
 
     #[test]
-    fn both_catches_settle_around_the_next_shell() {
-        for event in [Event::Caught { shell: 0 }, Event::PerfectCatch { shell: 0 }] {
-            let mut g = Gesture {
-                ready: 1.0,
-                spread: 0.13,
-                ..default()
-            };
-            let idle = g.sample(0.6);
-            g.on_event(Event::RecallStarted { count: 1 }, &[]);
-            g.age = 0.3;
-            g.current = g.sample(0.3);
-            g.on_event(event, &[]);
-            for frame in 0..=72 {
-                g.age = frame as f32 / 120.0;
-                let pose = g.sample(g.age);
-                check_reach(pose);
-            }
-            let end = g.sample(0.6);
-            assert_eq!(end.lean, Vec3::ZERO);
-            for (a, b) in end.hands.into_iter().zip(idle.hands) {
-                assert!(a.wrist.distance(b.wrist) < 1e-5);
+    fn a_perfect_catch_brings_out_both_hands_and_outlasts_a_second_shell() {
+        let mut g = Gesture::default();
+        play(&mut g, 0.2);
+        g.on_event(Event::PerfectCatch { shell: 0 }, &[]);
+        play(&mut g, 0.1);
+        g.on_event(Event::Caught { shell: 1 }, &[]);
+        play(&mut g, 0.15);
+        assert!(g.pose.hands[CAST].wrist.y > 1.2);
+        assert!(g.pose.hands[REST].wrist.x > 0.6);
+    }
+
+    #[test]
+    fn no_gesture_jumps_whatever_it_interrupts() {
+        let events = [
+            fired(),
+            Event::RecallStarted { count: 1 },
+            Event::Caught { shell: 0 },
+            Event::PerfectCatch { shell: 0 },
+        ];
+        for first in events {
+            for second in events {
+                let mut g = Gesture::default();
+                play(&mut g, 0.2);
+                g.on_event(first, &[]);
+                play(&mut g, 0.07);
+                g.on_event(second, &[]);
+                assert!(play(&mut g, 1.0) < 0.3);
             }
         }
+    }
+
+    #[test]
+    fn a_long_frame_does_not_throw_the_hands() {
+        let mut g = Gesture::default();
+        g.on_event(fired(), &[]);
+        g.step(0.0, 2.0);
+        g.step(0.0, 2.0);
+        assert!(g.pose.hands[CAST].wrist.is_finite());
+        assert!(g.pose.hands[CAST].wrist.length() < 1.5);
     }
 }

@@ -85,6 +85,45 @@ fn time_frames(
     exit.write(AppExit::Success);
 }
 
+/// Saves `frames` consecutive frames from `at` seconds on, with time moving by a fixed step so
+/// that slow saving does not show, then closes.
+pub fn film(app: &mut App, path: std::path::PathBuf, at: f32, frames: u32) {
+    const STEP: std::time::Duration = std::time::Duration::from_nanos(33_333_333);
+    app.add_systems(
+        PostUpdate,
+        move |mut commands: Commands,
+              time: Res<Time<Real>>,
+              session: Res<crate::session::Session>,
+              camera: Single<(&Camera, &GlobalTransform), With<Camera3d>>,
+              mut clock: ResMut<bevy::time::TimeUpdateStrategy>,
+              mut taken: Local<u32>,
+              mut exit: MessageWriter<AppExit>| {
+            if time.elapsed_secs() < at {
+                return;
+            }
+            *clock = bevy::time::TimeUpdateStrategy::ManualDuration(STEP);
+            // A few frames more, for the last ones to be written.
+            if *taken >= frames {
+                *taken += 1;
+                if *taken > frames + 30 {
+                    exit.write(AppExit::Success);
+                }
+                return;
+            }
+            let pos = session.game.player.pos;
+            let (camera, eye) = *camera;
+            if let Ok(spot) = camera.world_to_viewport(eye, Vec3::new(pos.x, 0.7, pos.y)) {
+                println!("film {:03} {:.0} {:.0}", *taken, spot.x, spot.y);
+            }
+            let name = path.with_extension(format!("{:03}.png", *taken));
+            commands
+                .spawn(bevy::render::view::screenshot::Screenshot::primary_window())
+                .observe(bevy::render::view::screenshot::save_to_disk(name));
+            *taken += 1;
+        },
+    );
+}
+
 fn log_new_gamepads(pads: Query<(&Name, &Gamepad), Added<Gamepad>>) {
     for (name, pad) in &pads {
         info!(

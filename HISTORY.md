@@ -2,6 +2,10 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Arm animation (2026-12-22)
+
+- Owner: "still bad", no reference to give. Filmed frame by frame, both hands were held up by the head and snapped between keyframes. `src/player/hands.rs` now gives each moment a goal pose and lets springs carry the hands there; only the right hand casts and recalls, and a Perfect Catch brings out both.
+
 ## 8-Bit Mode colours (2026-12-22)
 
 - The quieter stone fell between two steps of the old palette and came out as pink and khaki noise. `palette_8bit` now rounds brightness (dithered) and tint (not dithered) apart, instead of red, green and blue.
