@@ -328,6 +328,10 @@ fn forward_events(
             _ => {}
         }
         let sound = match event.0 {
+            Event::Ordered { pos, perfect, .. } => SoundEvent::Fired {
+                pan: pan_for(pos.x, center_x),
+                supercharged: perfect,
+            },
             Event::Fired {
                 shell,
                 supercharged,

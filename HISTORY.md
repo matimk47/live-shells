@@ -2,6 +2,13 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Telepathy, on trial (2026-12-22)
+
+- Owner on guided bounces: easier, not more fun; fired at walls and let the assist aim; does not fit the lore. A closing seal drawn between shells was turned down unbuilt. Wanted: shooting, trick shots, dodging and timed inputs, like Enter the Gungeon's shoot, roll, reload, with "a single bullet" used telepathically.
+- `Tunables::telepathy` (menu: Video, Shell Style; demos: `--telepathy`): one shell out at a time. Firing again sends it to the spot pointed at, twice a throw, or as many times as the clip holds if more; each order turns it into the next shell in the clip. An order within 0.08 s before or 0.15 s after it strikes something is free and adds to its blow; a mistimed press shuts that for 0.45 s. A dash through the shell catches it perfectly.
+- Four foes, scripted: throw and recall 6.2 s, mashing 5.8 s, untimed orders 4.0 s, timed 2.9 s, timed with dash catches 2.6 s. Before the lockout, mashing won in 1.1 s.
+- Guided bounces are removed (they are in `4c45e99`).
+
 ## Guided bounces, on trial (2026-12-22)
 
 - Owner on drop and burst: no difference in gameplay, fights end first; the fun was in bounces, which were never reliable. Drop and burst is removed (it is in `4d3b79b`).

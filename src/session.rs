@@ -1194,11 +1194,11 @@ pub fn plugin(app: &mut App) {
 
 /// Plays in whichever shell style the menu says, from the next step on.
 fn set_shell_style(play: Option<Res<crate::player::PlaySettings>>, mut session: ResMut<Session>) {
-    let guided = play.is_some_and(|p| p.guided_bounces);
-    if session.game.tunables.guided_bounces != guided {
-        session.game.tunables.guided_bounces = guided;
+    let telepathy = play.is_some_and(|p| p.telepathy);
+    if session.game.tunables.telepathy != telepathy {
+        session.game.tunables.telepathy = telepathy;
     }
-    if guided && session.live_run && !session.run.trial {
+    if telepathy && session.live_run && !session.run.trial {
         session.run.trial = true;
     }
 }

@@ -201,6 +201,20 @@ fn react_to_events(
                     shake.add(0.06);
                 }
             }
+            Event::Ordered {
+                pos, perfect: true, ..
+            } => {
+                shake.add(0.16);
+                hitstop.trigger(0.045);
+                warps.push(pos, 0.3, 0.2, 0.022);
+                spawn_burst(
+                    pos,
+                    3.4,
+                    0.3,
+                    Color::srgb(1.0, 0.85, 0.30),
+                    Color::srgb(0.28, 0.96, 0.92),
+                );
+            }
             Event::PerfectCatch { .. } => {
                 shake.add(0.18);
                 hitstop.trigger(0.032);

@@ -8,9 +8,9 @@ use crate::aim;
 use crate::arena::Arena;
 use crate::behaviors::{enemies::Dummy, shells::Kinetic};
 use crate::catch::CatchWindow;
-use crate::collision::reflect;
+use crate::collision::{reflect, segment_touches_circle};
 use crate::content::{DecorKind, ShapeDefinition, Tag, WallKind};
-use crate::entity::{Behavior, Body, Mark, Peer, Tags};
+use crate::entity::{Behavior, Body, Ink, Mark, Peer, Tags};
 use crate::hooks::{Cast, Hooks};
 use crate::modes::ChallengeSeal;
 use crate::nav::NavField;
@@ -18,20 +18,29 @@ use crate::player::Player;
 use crate::props::{self, Prop};
 use crate::registry::Catalog;
 use crate::shell::{
-    FLIGHT_FAILSAFE_SECS, Flight, GLIDE_DRAG, GUIDED_SPEED, MIRROR_SPEED_MULT, SUPERCHARGE_SPEED,
-    Shell, ShellState, WALL_CONE, guide, recall_speed,
+    FLIGHT_FAILSAFE_SECS, Flight, GLIDE_DRAG, MIRROR_SPEED_MULT, SUPERCHARGE_SPEED, Shell,
+    ShellState, recall_speed,
 };
 use crate::tuning::{input as buffer, player, shell, world as rules};
-use crate::world::World;
+use crate::world::{Flash, World};
 
 /// Fixed simulation rate.
 pub const STEP_HZ: f64 = 120.0;
 /// Default combo decay window for timed modes (Endless defaults to `None`: resets only on hit).
 pub const COMBO_WINDOW_SECS: f32 = 6.0;
 
-/// How much tougher foes are when bounces are guided and add up.
-const GUIDED_HEALTH: f32 = 2.0;
-const GUIDED_WARDEN_HEALTH: f32 = 1.5;
+/// Orders to a throw, unless the clip holds more.
+const ORDERS: usize = 2;
+/// How long after a shell strikes something an order is perfect, and how long before.
+const ORDER_LATE_SECS: f32 = 0.15;
+const ORDER_EARLY_SECS: f32 = 0.08;
+/// After a badly timed press none is perfect for this long, so mashing cannot find the moment.
+const ORDER_MISS_SECS: f32 = 0.45;
+/// A shell this newly sent on takes no more orders.
+const ORDER_LOCKOUT_SECS: f32 = 0.06;
+/// How near a dash has to pass to a shell to snatch it, and how long after it was thrown.
+const SNATCH_REACH: f32 = 1.3;
+const SNATCH_AFTER_SECS: f32 = 0.25;
 /// Speed taken from the skater by each shot.
 const RECOIL_SPEED: f32 = 2.5;
 /// A skater moving at least this fast, this squarely into a returning shell, catches it
@@ -54,8 +63,8 @@ pub struct Tunables {
     pub ricochet_only: bool,
     /// Challenge Seal (`Conductive`): every shell delivers shock on impact.
     pub force_conductive: bool,
-    /// On trial: bounces bend towards foes and add to the blow, and foes are tougher.
-    pub guided_bounces: bool,
+    /// On trial: one shell at a time, sent on by firing again while it is out.
+    pub telepathy: bool,
     /// What every point scored is multiplied by, in percent. Challenge Seals raise it.
     pub score_percent: u32,
 }
@@ -70,7 +79,7 @@ impl Default for Tunables {
             combo_decay_secs: None,
             ricochet_only: false,
             force_conductive: false,
-            guided_bounces: false,
+            telepathy: false,
             score_percent: 100,
         }
     }
@@ -124,6 +133,12 @@ pub enum Event {
     },
     Caught {
         shell: usize,
+    },
+    /// A shell in flight was sent on, `perfect` if just as it struck something.
+    Ordered {
+        shell: usize,
+        pos: Vec2,
+        perfect: bool,
     },
     PerfectCatch {
         shell: usize,
@@ -291,6 +306,16 @@ pub struct Game {
     recall_rewarded: bool,
     /// Respawning bodies (dummies, Twin Pendulums) that have already paid out once.
     scored_respawners: Vec<u32>,
+    /// Orders the shell in flight will still take.
+    pub orders: usize,
+    /// The spot being pointed at, when the device points at one and not just a way.
+    aim_point: Option<Vec2>,
+    /// When and on whom the shell in flight last struck.
+    struck: Option<(f32, Option<u32>)>,
+    /// No order is perfect until this time.
+    order_shut: f32,
+    /// An order given just before a blow, waiting for it until this time.
+    order_due: Option<f32>,
     pub score: u64,
     pub combo: u32,
     pub best_combo: u32,
@@ -324,6 +349,11 @@ impl Game {
             recall_kills: 0,
             recall_rewarded: false,
             scored_respawners: Vec::new(),
+            orders: 0,
+            aim_point: None,
+            struck: None,
+            order_shut: f32::NEG_INFINITY,
+            order_due: None,
             score: 0,
             combo: 0,
             best_combo: 0,
@@ -481,16 +511,6 @@ impl Game {
         body.pos = self.arena.recover(pos, room);
         body.prev_pos = body.pos;
         body.facing = facing.normalize_or(Vec2::Y);
-        if self.tunables.guided_bounces && body.foe {
-            let warden = catalog.content.wardens.iter().any(|w| w.id == id);
-            let more = if warden {
-                GUIDED_WARDEN_HEALTH
-            } else {
-                GUIDED_HEALTH
-            };
-            body.health = (body.health * more).round();
-            body.max_health = body.health;
-        }
         Some(self.world.spawn(body, mind))
     }
 
@@ -561,6 +581,9 @@ impl Game {
         if len == 0 {
             return None;
         }
+        if self.tunables.telepathy && self.shells.iter().any(|s| s.state != ShellState::Idle) {
+            return None;
+        }
         let start = self.primed.min(len - 1);
         (0..len)
             .map(|offset| (start + offset) % len)
@@ -602,7 +625,6 @@ impl Game {
     /// straight bank previews for curved shells.
     pub fn aim_preview(&self) -> Option<AimPreview> {
         const EXIT_PREVIEW_LEN: f32 = 3.0;
-        const GUIDED_PREVIEW_LEN: f32 = 16.0;
         const SURFACE_STEP: f32 = 0.4;
         const STILL_SPEED_SQ: f32 = 0.05;
 
@@ -704,26 +726,8 @@ impl Game {
             return Some(AimPreview { dir, bank: None });
         };
 
+        let exit_dir = reflect(dir, normal).normalize_or_zero();
         let speed_at_bounce = (speed - drag * travelled).max(0.0);
-        let off = reflect(dir, normal) * speed_at_bounce;
-        let turned = self
-            .tunables
-            .guided_bounces
-            .then(|| {
-                let least = GUIDED_SPEED * shell.stats.speed_scale * speed_scale;
-                guide(
-                    &self.arena,
-                    &self.world,
-                    bounce,
-                    off,
-                    least,
-                    WALL_CONE,
-                    skip_uid,
-                )
-            })
-            .flatten();
-        let exit_dir = turned.unwrap_or(off).normalize_or_zero();
-        let speed_at_bounce = turned.map_or(speed_at_bounce, Vec2::length);
         let (exit_speed, exit_drag) = if is_mirror {
             (speed_at_bounce * MIRROR_SPEED_MULT, drag)
         } else {
@@ -734,18 +738,12 @@ impl Game {
             };
             (speed_at_bounce, next_drag)
         };
-        // Shown all the way to a foe it will turn to.
-        let exit_len = if turned.is_some() {
-            GUIDED_PREVIEW_LEN
-        } else {
-            EXIT_PREVIEW_LEN
-        };
         let exit_range = if exit_speed <= settle || exit_dir == Vec2::ZERO {
             0.0
         } else if exit_drag > 0.0 {
-            ((exit_speed - settle) / exit_drag).min(exit_len)
+            ((exit_speed - settle) / exit_drag).min(EXIT_PREVIEW_LEN)
         } else {
-            exit_len
+            EXIT_PREVIEW_LEN
         };
 
         let mut exit_end = None;
@@ -859,8 +857,33 @@ impl Game {
         let mut marks = Vec::new();
         self.world.marks(&mut marks);
         let peers = self.peers();
-        for (shell, kit) in self.shells.iter().zip(&self.kits) {
-            kit.hooks.marks(shell, &peers, self.player.pos, &mut marks);
+        if let Some(index) = self.commanded() {
+            let shell = &self.shells[index];
+            for left in 0..self.orders {
+                marks.push(Mark::Ring {
+                    center: shell.pos,
+                    radius: 0.6 + 0.2 * left as f32,
+                    ink: Ink::Shimmer,
+                });
+            }
+            let reach = self
+                .aim_point
+                .map_or(5.0, |p| p.distance(shell.pos).clamp(1.0, 9.0));
+            let dir = self.order_direction(index);
+            marks.push(Mark::Line {
+                a: shell.pos + dir * 0.9,
+                b: shell.pos + dir * reach,
+                ink: Ink::Shimmer,
+            });
+        }
+        for (index, (shell, kit)) in self.shells.iter().zip(&self.kits).enumerate() {
+            // With one shell out at a time, each is on its own.
+            let peers = if self.tunables.telepathy {
+                &peers[index..=index]
+            } else {
+                &peers[..]
+            };
+            kit.hooks.marks(shell, peers, self.player.pos, &mut marks);
         }
         for kit in &self.mods {
             for shell in &self.shells {
@@ -916,6 +939,11 @@ impl Game {
         }
         if let Some(aim) = input.aim.and_then(Vec2::try_normalize) {
             self.player.aim = aim;
+            // A stick is never pushed further than 1.
+            self.aim_point = input
+                .aim
+                .filter(|a| a.length() > 1.01)
+                .map(|a| self.player.pos + a);
         }
         self.recall_held = input.recall_held;
         // A recall that ends on this step still owns whatever it cut down on the way.
@@ -927,6 +955,9 @@ impl Game {
         }
         self.player.cleared_haste = self.world.cleared;
         self.player.step(dt, input.move_dir, &self.arena);
+        if self.tunables.telepathy && self.player.dash_left > 0.0 {
+            self.snatch(events);
+        }
         self.step_world(dt, events);
 
         // Recall is deliberately unbuffered: deferring it would let a double-tap swallow a
@@ -938,8 +969,17 @@ impl Game {
             && let Some(index) = self.next_shell()
         {
             self.fire(index, events);
+            self.orders = self.shells.len().max(ORDERS);
+            self.struck = None;
+            self.order_due = None;
+        } else if self.tunables.telepathy {
+            self.take_order(events);
         }
+        let flight_start = events.len();
         self.step_shells(dt, events);
+        if self.tunables.telepathy {
+            self.note_blow(flight_start, events);
+        }
         self.shells_break_props(dt, events);
         self.count_recall_kills(was_recalling, step_start, events);
 
@@ -1139,7 +1179,11 @@ impl Game {
             let mut cast = Cast {
                 shell: &mut self.shells[index],
                 index,
-                peers: &buf[..len],
+                peers: if self.tunables.telepathy {
+                    &buf[index..=index]
+                } else {
+                    &buf[..len]
+                },
                 player: &mut self.player,
                 world: &mut self.world,
                 arena: &self.arena,
@@ -1231,7 +1275,6 @@ impl Game {
             speed_scale,
             ricochet_only: self.tunables.ricochet_only,
             force_conductive: self.tunables.force_conductive,
-            guided: self.tunables.guided_bounces,
             events,
         };
         self.shells[index].leave_muzzle(index, &mut flight);
@@ -1245,6 +1288,161 @@ impl Game {
                 .find(|&slot| self.shells[slot].state == ShellState::Idle);
             self.primed = next.unwrap_or(self.opener.min(len - 1));
         }
+    }
+
+    /// The one shell out in the room, in the telepathic style.
+    pub fn commanded(&self) -> Option<usize> {
+        self.shells
+            .iter()
+            .position(Shell::is_out)
+            .filter(|_| self.tunables.telepathy)
+    }
+
+    /// Which way an order would send the shell in `index`: at the spot pointed at, or the way
+    /// the stick is held, with the usual aim assist from where the shell is.
+    fn order_direction(&self, index: usize) -> Vec2 {
+        let from = self.shells[index].pos;
+        let dir = self
+            .aim_point
+            .map(|p| p - from)
+            .filter(|to| to.length() > 0.4)
+            .and_then(Vec2::try_normalize)
+            .unwrap_or(self.player.aim);
+        aim::assist(
+            dir,
+            from,
+            self.world
+                .bodies()
+                .filter(|b| !b.floor && b.tags.has(Tag::Breakable))
+                .map(|b| b.pos),
+            &self.arena,
+            self.tunables.assist_strength,
+        )
+    }
+
+    fn take_order(&mut self, events: &mut Vec<Event>) {
+        let Some(index) = self.commanded() else {
+            self.order_due = None;
+            return;
+        };
+        let landed = self
+            .struck
+            .is_some_and(|(at, _)| self.time - at <= ORDER_LATE_SECS);
+        if let Some(until) = self.order_due {
+            if landed {
+                self.give_order(index, true, events);
+            } else if self.time > until {
+                self.give_order(index, false, events);
+            }
+            return;
+        }
+        if self.fire_buffer <= 0.0 || self.shells[index].age < ORDER_LOCKOUT_SECS {
+            return;
+        }
+        self.fire_buffer = 0.0;
+        if self.time < self.order_shut {
+            self.give_order(index, false, events);
+            return;
+        }
+        if !landed && self.about_to_strike(index) {
+            self.order_due = Some(self.time + ORDER_EARLY_SECS);
+        } else {
+            self.give_order(index, landed, events);
+        }
+    }
+
+    fn about_to_strike(&self, index: usize) -> bool {
+        let shell = &self.shells[index];
+        let ahead = shell.vel * ORDER_EARLY_SECS;
+        matches!(shell.state, ShellState::Launched | ShellState::Flying)
+            && (self
+                .arena
+                .sweep_projectile(shell.pos, ahead, shell::RADIUS)
+                .is_some()
+                || self
+                    .world
+                    .first_hit(shell.pos, ahead, shell::RADIUS, &[])
+                    .is_some())
+    }
+
+    /// Sends the shell in flight on. The next one in the clip takes over from it, so that the
+    /// order they are carried in is the order their powers come in.
+    fn give_order(&mut self, index: usize, perfect: bool, events: &mut Vec<Event>) {
+        self.order_due = None;
+        if !perfect {
+            self.order_shut = self.time + ORDER_MISS_SECS;
+            if self.orders == 0 {
+                return;
+            }
+            self.orders -= 1;
+        }
+        let off = self
+            .struck
+            .take()
+            .filter(|_| perfect)
+            .and_then(|(_, uid)| uid);
+        let dir = self.order_direction(index);
+        let last = &mut self.shells[index];
+        let (at, overdrive) = (last.pos, last.overdrive);
+        let will = last.will + u32::from(perfect);
+        last.dismiss();
+        let next = (index + 1) % self.shells.len();
+        let speed = self.tunables.speed_scale;
+        self.shells[next].order(at, dir, speed, overdrive, will, off);
+        self.primed = next;
+        events.push(Event::Ordered {
+            shell: next,
+            pos: at,
+            perfect,
+        });
+        self.hook(next, events, |h, cast| h.on_fire(cast));
+    }
+
+    /// Remembers the last thing the shell in flight struck, and shows that now is the time.
+    fn note_blow(&mut self, start: usize, events: &[Event]) {
+        let Some(index) = self.commanded() else {
+            return;
+        };
+        let shell = &self.shells[index];
+        if shell.state == ShellState::Recalling {
+            return;
+        }
+        for event in &events[start..] {
+            let uid = match *event {
+                Event::ShellHit { shell, uid } if shell == index => Some(uid),
+                Event::Bounced { shell, .. } if shell == index => None,
+                _ => continue,
+            };
+            self.struck = Some((self.time, uid));
+            self.world.flashes.push(Flash::new(
+                Mark::Ring {
+                    center: shell.pos,
+                    radius: 1.0,
+                    ink: Ink::Shimmer,
+                },
+                ORDER_LATE_SECS,
+            ));
+        }
+    }
+
+    /// A dash through the shell takes it out of the air, as good as a Perfect Catch.
+    fn snatch(&mut self, events: &mut Vec<Event>) {
+        let Some(index) = self.commanded() else {
+            return;
+        };
+        let (from, to) = (self.player.prev_pos, self.player.pos);
+        let shell = &mut self.shells[index];
+        if shell.age < SNATCH_AFTER_SECS
+            || !segment_touches_circle(from, to, shell.pos, SNATCH_REACH)
+        {
+            return;
+        }
+        shell.snatch();
+        self.primed = self.opener.min(self.shells.len() - 1);
+        self.catch.reward();
+        events.push(Event::Caught { shell: index });
+        events.push(Event::PerfectCatch { shell: index });
+        self.hook(index, events, |h, cast| h.on_catch(cast, true));
     }
 
     fn step_shells(&mut self, dt: f32, events: &mut Vec<Event>) {
@@ -1261,7 +1459,6 @@ impl Game {
                 speed_scale: self.tunables.speed_scale,
                 ricochet_only: self.tunables.ricochet_only,
                 force_conductive: self.tunables.force_conductive,
-                guided: self.tunables.guided_bounces,
                 events,
             };
             self.shells[index].step(index, dt, &mut flight);

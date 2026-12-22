@@ -29,15 +29,8 @@ pub(crate) const SUPERCHARGE_SPEED: f32 = 1.35;
 pub(crate) const MIRROR_SPEED_MULT: f32 = 1.22;
 /// Wall bounces beyond a shell's own limit before one wedged in a gap is stopped dead.
 const WEDGED_BOUNCES: u32 = 8;
-/// How far a guided bounce looks for a foe, and how far it will turn to meet it: further off
-/// another foe, so that a hit in a crowd carries on through it.
-const GUIDE_RANGE: f32 = 16.0;
-pub(crate) const WALL_CONE: f32 = 0.6;
-const FOE_CONE: f32 = 1.3;
-/// The least a guided bounce sets off at, before a shell's own pace.
-pub(crate) const GUIDED_SPEED: f32 = 22.0;
-/// The most bounces that add to a blow.
-pub const MAX_CHAIN: u32 = 3;
+/// The most well-timed orders that add to a blow.
+pub const MAX_WILL: u32 = 3;
 /// A supercharged flight hits this many times as hard.
 const OVERDRIVE_DAMAGE: f32 = 2.0;
 
@@ -87,10 +80,8 @@ pub struct Shell {
     pub ricochets: u32,
     /// The next launch is boosted (earned by a Perfect Catch).
     pub supercharged: bool,
-    /// Bounces so far on this flight under `Tunables::guided_bounces`; each adds to the blow.
-    pub chain: u32,
-    /// The last bounce sent it at a foe, so nothing else should turn it.
-    pub homed: bool,
+    /// Well-timed orders since it was last thrown (`Tunables::telepathy`); each adds to the blow.
+    pub will: u32,
     /// The current flight is boosted.
     pub overdrive: bool,
     pub stats: ShellStats,
@@ -114,8 +105,7 @@ impl Default for Shell {
             bounces: 0,
             ricochets: 0,
             supercharged: false,
-            chain: 0,
-            homed: false,
+            will: 0,
             overdrive: false,
             stats: ShellStats::default(),
             heat: 0.0,
@@ -123,35 +113,6 @@ impl Default for Shell {
             touched: Vec::new(),
         }
     }
-}
-
-/// Where a shell at `from` bouncing off along `vel` should go to meet a foe instead: the
-/// nearest one within `cone` of its heading with nothing in the way, led a little. It goes at
-/// `least` that fast, or a long shot would have nothing left to bounce with.
-pub(crate) fn guide(
-    arena: &Arena,
-    world: &World,
-    from: Vec2,
-    vel: Vec2,
-    least: f32,
-    cone: f32,
-    off: Option<u32>,
-) -> Option<Vec2> {
-    let speed = vel.length().max(least);
-    world
-        .bodies()
-        .filter(|b| b.foe && b.solid() && Some(b.uid) != off)
-        .filter_map(|b| {
-            let away = b.pos.distance(from);
-            let to = b.pos + b.vel * (away / speed) - from;
-            let turn = vel.angle_to(to).abs();
-            let clear = away <= GUIDE_RANGE
-                && turn <= cone
-                && arena.sweep_projectile(from, to, tune::RADIUS).is_none();
-            clear.then_some((away * (1.0 + turn), to))
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, to)| to.normalize_or_zero() * speed)
 }
 
 /// How fast a recall has ramped up to after `secs`, before any stage slows it.
@@ -173,8 +134,6 @@ pub struct Flight<'a> {
     pub ricochet_only: bool,
     /// Challenge Seal: every shell delivers shock on impact.
     pub force_conductive: bool,
-    /// Bounces bend towards foes and add to the blow.
-    pub guided: bool,
     pub events: &'a mut Vec<Event>,
 }
 
@@ -199,38 +158,45 @@ impl Shell {
         } else {
             1.0
         };
-        let chain = 1.0 + self.chain.min(MAX_CHAIN) as f32;
-        self.stats.damage * boost * chain + self.heat
+        self.stats.damage * (boost + self.will as f32) + self.heat
     }
 
     /// Whether the next blow is worth more than usual.
     pub fn is_hot(&self) -> bool {
-        self.supercharged || self.overdrive || self.heat > 0.0 || self.chain > 0
+        self.supercharged || self.overdrive || self.heat > 0.0 || self.will > 0
     }
 
-    fn unchain(&mut self) {
-        self.chain = 0;
-        self.homed = false;
+    /// Lets go of this shell in flight, so that another can take its place.
+    pub(crate) fn dismiss(&mut self) {
+        *self = Self {
+            stats: self.stats,
+            ..Self::idle_at(self.pos)
+        };
     }
 
-    /// Counts a bounce just made, and turns it on a foe within `cone` of where it was going.
-    fn steer(&mut self, cone: f32, off: Option<u32>, flight: &Flight) {
-        if !flight.guided {
-            return;
-        }
-        self.chain += 1;
-        let least = GUIDED_SPEED * self.stats.speed_scale * flight.speed_scale;
-        let turned = guide(
-            flight.arena,
-            flight.world,
-            self.pos,
-            self.vel,
-            least,
-            cone,
-            off,
-        );
-        self.homed = turned.is_some();
-        self.vel = turned.unwrap_or(self.vel);
+    /// Sent on from `at` under orders, passing through whatever it has just struck.
+    pub(crate) fn order(
+        &mut self,
+        at: Vec2,
+        dir: Vec2,
+        speed_scale: f32,
+        overdrive: bool,
+        will: u32,
+        off: Option<u32>,
+    ) {
+        self.supercharged = overdrive;
+        self.launch(0, at, dir, speed_scale, &mut Vec::new());
+        self.will = will.min(MAX_WILL);
+        self.touched.extend(off);
+    }
+
+    pub(crate) fn snatch(&mut self) {
+        self.enter(ShellState::Caught);
+        self.vel = Vec2::ZERO;
+        self.overdrive = false;
+        self.heat = 0.0;
+        self.will = 0;
+        self.supercharged = true;
     }
 
     pub fn peer(&self) -> Peer {
@@ -271,7 +237,7 @@ impl Shell {
         self.overdrive = self.supercharged;
         self.supercharged = false;
         self.heat = 0.0;
-        self.unchain();
+        self.will = 0;
         self.drift = Vec2::ZERO;
         let speed = tune::LAUNCH_SPEED
             * self.stats.speed_scale
@@ -306,7 +272,6 @@ impl Shell {
 
     pub fn recall(&mut self) {
         self.enter(ShellState::Recalling);
-        self.unchain();
         self.touched.clear();
     }
 
@@ -378,7 +343,7 @@ impl Shell {
 
     fn settle(&mut self, index: usize, flight: &mut Flight) {
         self.enter(ShellState::Sitting);
-        self.unchain();
+        self.will = 0;
         self.overdrive = false;
         self.heat = 0.0;
         flight.events.push(Event::Settled { shell: index });
@@ -418,7 +383,6 @@ impl Shell {
                     self.pos = flight.arena.hold_to_floor(self.pos, contact, tune::RADIUS);
                     self.vel = reflect(self.vel, hit.normal);
                     left *= 1.0 - hit.t;
-                    self.steer(if foe { FOE_CONE } else { WALL_CONE }, Some(uid), flight);
                     if mirror {
                         // A mirror shot costs no bounce.
                         self.ricochets += 1;
@@ -458,7 +422,6 @@ impl Shell {
                 }
                 self.ricochets += 1;
                 self.touched.clear();
-                self.steer(WALL_CONE, None, flight);
                 flight.events.push(Event::Bounced {
                     shell: index,
                     pos: self.pos,
@@ -572,6 +535,7 @@ impl Shell {
         self.pos = next;
         self.vel = dir * speed;
         if arrived {
+            self.will = 0;
             self.overdrive = false;
             self.heat = 0.0;
             self.enter(ShellState::Caught);

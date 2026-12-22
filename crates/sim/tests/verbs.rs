@@ -1875,35 +1875,121 @@ fn challenge_hazards_hurt_but_player_shells_stay_safe() {
     }
 }
 
+/// A room in the telepathic style, with one shell thrown up the middle.
+fn thrown() -> Game {
+    let mut game = room();
+    game.tunables.telepathy = true;
+    fire(&mut game, 0.0, -1.0);
+    game
+}
+
 #[test]
-fn a_guided_bounce_turns_to_a_foe_and_hits_harder() {
-    let catalog = catalog();
-    for guided in [true, false] {
+fn an_order_sends_the_one_shell_out_to_the_spot_pointed_at() {
+    let mut game = thrown();
+    run(&mut game, 0.3);
+    let at = game.shells[0].pos;
+    // Pointing is from the skater, at a spot square to the right of the shell.
+    let spot = at + Vec2::X * 6.0 - game.player.pos;
+    let events = fire(&mut game, spot.x, spot.y);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Ordered { perfect: false, .. }))
+    );
+    assert_eq!(game.shells.iter().filter(|s| s.is_out()).count(), 1);
+    let shell = &game.shells[game.commanded().unwrap()];
+    assert!(
+        shell.vel.normalize().distance(Vec2::X) < 0.05,
+        "{}",
+        shell.vel
+    );
+    assert_eq!(game.orders, 2);
+    for _ in 0..4 {
+        run(&mut game, 0.15);
+        fire(&mut game, 0.0, -1.0);
+    }
+    assert_eq!(game.orders, 0, "no more than it was thrown with");
+}
+
+#[test]
+fn an_order_just_before_or_after_a_blow_is_free_and_stronger() {
+    for early in [true, false] {
         let mut game = room();
-        game.tunables.guided_bounces = guided;
-        // Off the right wall, an unguided shell passes well below the Sentinel.
-        let foe = place(&mut game, &catalog, "stone_sentinel", 6.0, -9.5);
-        let health = body(&game, foe).unwrap().health;
-        assert_eq!(health, if guided { 4.0 } else { 2.0 });
-        fire(&mut game, 1.0, -0.6);
-        let preview = game.aim_preview().and_then(|p| p.bank).unwrap();
-        let end = preview.exit_end.unwrap();
-        assert_eq!(end.distance(Vec2::new(6.0, -9.5)) < 2.0, guided, "{end}");
-        run(&mut game, 2.7);
-        let left = body(&game, foe).map_or(0.0, |b| b.health);
-        assert_eq!(left, if guided { health - 2.0 } else { health });
+        game.tunables.telepathy = true;
+        // The near wall, so that it strikes at speed.
+        fire(&mut game, 0.0, 1.0);
+        let mut events = Vec::new();
+        while game.shells[0].bounces == 0 {
+            let near = game.shells[0].pos.y > 18.8;
+            events.extend(step(
+                &mut game,
+                Input {
+                    fire: early && near,
+                    aim: Some(Vec2::X),
+                    ..Input::default()
+                },
+            ));
+            if events.iter().any(|e| matches!(e, Event::Ordered { .. })) {
+                break;
+            }
+        }
+        if !early {
+            run(&mut game, 0.05);
+            events.extend(fire(&mut game, 1.0, 0.0));
+        } else {
+            events.extend(run(&mut game, 0.05));
+        }
+        let perfect = events
+            .iter()
+            .filter(|e| matches!(e, Event::Ordered { perfect: true, .. }))
+            .count();
+        assert_eq!(perfect, 1, "early {early}");
+        assert_eq!(game.orders, 3);
+        assert_eq!(game.shells[game.commanded().unwrap()].power(), 2.0);
     }
 }
 
 #[test]
-fn a_recall_starts_the_count_of_bounces_again() {
+fn dashing_through_the_shell_reloads_it_charged() {
+    let mut game = thrown();
+    run(&mut game, 0.4);
+    let index = game.commanded().unwrap();
+    game.shells[index].pos = game.player.pos + Vec2::new(1.8, 0.0);
+    game.shells[index].vel = Vec2::ZERO;
+    let mut events = step(
+        &mut game,
+        Input {
+            dash: true,
+            move_dir: Vec2::X,
+            ..Input::default()
+        },
+    );
+    events.extend(run(&mut game, 0.3));
+    let caught = |e: &&Event| matches!(e, Event::PerfectCatch { .. });
+    assert_eq!(events.iter().filter(caught).count(), 1);
+    assert!(game.shells[index].supercharged);
+    assert!(game.next_shell().is_some());
+}
+
+#[test]
+fn mashing_never_finds_the_moment() {
     let mut game = room();
-    game.tunables.guided_bounces = true;
-    fire(&mut game, 1.0, -0.4);
-    run(&mut game, 1.4);
-    assert!(game.shells[0].chain > 0);
-    assert!(game.shells[0].power() > 1.0);
-    recall(&mut game);
-    assert_eq!(game.shells[0].chain, 0);
-    assert_eq!(game.shells[0].power(), 1.0);
+    game.tunables.telepathy = true;
+    let mut perfect = 0;
+    for i in 0..2400 {
+        let events = step(
+            &mut game,
+            Input {
+                fire: i % 12 == 0,
+                aim: Some(Vec2::from_angle(i as f32 * 0.01)),
+                recall_released: i % 240 == 239,
+                ..Input::default()
+            },
+        );
+        perfect += events
+            .iter()
+            .filter(|e| matches!(e, Event::Ordered { perfect: true, .. }))
+            .count();
+    }
+    assert!(perfect <= 10, "{perfect} in 20 s");
 }

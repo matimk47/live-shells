@@ -89,7 +89,7 @@ struct Args {
     /// Start in Pixel Mode.
     pixel: bool,
     /// Demo in the shell style on trial.
-    guided: bool,
+    telepathy: bool,
     /// Start in 8-bit mode.
     retro: bool,
     /// Open the pause menu at this page.
@@ -140,7 +140,7 @@ impl Args {
                 "--hour" => parsed.hour = Some(number(&arg, args.next())?),
                 "--title" => parsed.title = true,
                 "--cleared" => parsed.cleared = true,
-                "--guided" => parsed.guided = true,
+                "--telepathy" => parsed.telepathy = true,
                 "--pixel" => parsed.pixel = true,
                 "--retro" => parsed.retro = true,
                 "--menu" => {
@@ -410,9 +410,9 @@ fn main() -> AppExit {
     }
 
     let mut app = App::new();
-    if args.demo && args.guided {
+    if args.demo && args.telepathy {
         app.insert_resource(player::PlaySettings {
-            guided_bounces: true,
+            telepathy: true,
             ..default()
         });
     }

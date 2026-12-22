@@ -212,6 +212,14 @@ fn emit_from_events(
                     dust.with_alpha(0.7),
                 );
             }
+            Event::Ordered { pos, perfect, .. } => {
+                let (count, col) = if perfect {
+                    (16, hdr(gold, 1.6))
+                } else {
+                    (7, hdr(shell_col, 1.3))
+                };
+                store.sparks(pos, count, 8.0, col);
+            }
             Event::Bounced { pos, speed, .. } => {
                 let count = if speed > 18.0 { 7 } else { 4 };
                 store.sparks(pos, count, (speed * 0.35).clamp(4.0, 9.0), hdr(gold, 1.4));

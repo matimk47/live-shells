@@ -491,7 +491,8 @@ fn rumble(
 ) {
     for event in events.read() {
         let (strong_motor, weak_motor, millis) = match event.0 {
-            Event::Fired { .. } => (0.0, 0.3, 60),
+            Event::Fired { .. } | Event::Ordered { perfect: false, .. } => (0.0, 0.3, 60),
+            Event::Ordered { perfect: true, .. } => (0.5, 0.4, 110),
             Event::PerfectCatch { .. } => (0.6, 0.4, 130),
             // Crystal chains, falling slabs and boulder smashes.
             Event::Blast { .. } => (0.7, 0.3, 160),

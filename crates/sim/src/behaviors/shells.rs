@@ -359,8 +359,7 @@ impl Hooks for Arc {
     }
 
     fn on_tick(&mut self, cast: &mut Cast, dt: f32) {
-        let live = matches!(cast.shell.state, ShellState::Launched | ShellState::Flying);
-        if live && !cast.shell.homed {
+        if matches!(cast.shell.state, ShellState::Launched | ShellState::Flying) {
             cast.shell.vel = Vec2::from_angle(self.turn * dt).rotate(cast.shell.vel);
         }
     }

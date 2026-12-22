@@ -1180,7 +1180,12 @@ fn update_clip_hud(
         };
         (shell_name, col)
     } else {
-        ("RECALL", Color::srgb_u8(0xFF, 0xD9, 0xC4))
+        let left = game.commanded().map_or(0, |_| game.orders);
+        let word = ["RECALL", "1 ORDER", "2 ORDERS", "3 ORDERS"]
+            .get(left)
+            .copied()
+            .unwrap_or("4+ ORDERS");
+        (word, Color::srgb_u8(0xFF, 0xD9, 0xC4))
     };
     if !label.0.0.eq_ignore_ascii_case(raw_name) {
         label.0.0 = raw_name.to_uppercase();
@@ -2076,8 +2081,8 @@ fn row_value(
                 "Short Dashes".into()
             }
         }
-        MenuRow::ShellStyle => if play.guided_bounces {
-            "Guided Bounces"
+        MenuRow::ShellStyle => if play.telepathy {
+            "Telepathy"
         } else {
             "Classic"
         }
@@ -2184,7 +2189,7 @@ fn apply_adjust(
         MenuRow::PixelMode => pixel_mode.toggle_pixel(),
         MenuRow::Retro => pixel_mode.toggle_retro(),
         MenuRow::AimGuide => play.bank_preview = !play.bank_preview,
-        MenuRow::ShellStyle => play.guided_bounces = !play.guided_bounces,
+        MenuRow::ShellStyle => play.telepathy = !play.telepathy,
         MenuRow::Screenshake => cycle_shake(shake, dir),
         MenuRow::Resume
         | MenuRow::Video
@@ -2923,7 +2928,7 @@ fn activate_row(
         MenuRow::PixelMode => pixel_mode.toggle_pixel(),
         MenuRow::Retro => pixel_mode.toggle_retro(),
         MenuRow::AimGuide => play.bank_preview = !play.bank_preview,
-        MenuRow::ShellStyle => play.guided_bounces = !play.guided_bounces,
+        MenuRow::ShellStyle => play.telepathy = !play.telepathy,
         MenuRow::Video => menu.turn_to(MenuPage::Video, MenuRow::PixelMode),
         MenuRow::Profile => menu.turn_to(MenuPage::Profile, MenuRow::ActiveProfile),
         MenuRow::Stats => {
@@ -3075,7 +3080,7 @@ fn sync_overlay(
             Some(MenuRow::CloakColor) => crate::wardrobe::cloak_hints(profile),
             Some(MenuRow::ShaderFinish) => crate::wardrobe::finish_hints(profile),
             Some(MenuRow::ShellStyle) => {
-                "On trial: bounces bend towards enemies and each one hits harder. Enemies are\ntougher from the next chamber on. Runs played this way stay off the leaderboards.".into()
+                "On trial: one shell. Fire again to send it where you aim, best just as it hits.\nDash through it to reload. Runs played this way stay off the leaderboards.".into()
             }
             _ if menu.preview(&session) => "Choose a look · Changes save automatically".into(),
             _ => String::new(),

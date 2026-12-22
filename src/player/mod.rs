@@ -38,15 +38,15 @@ const PREVIEW_FADE_IN_SECS: f32 = 0.07;
 pub struct PlaySettings {
     /// Whether holding aim steady shows a one-bounce preview.
     pub bank_preview: bool,
-    /// The shell style on trial (`Tunables::guided_bounces`) in place of the classic one.
-    pub guided_bounces: bool,
+    /// The shell style on trial (`Tunables::telepathy`) in place of the classic one.
+    pub telepathy: bool,
 }
 
 impl Default for PlaySettings {
     fn default() -> Self {
         Self {
             bank_preview: true,
-            guided_bounces: false,
+            telepathy: false,
         }
     }
 }
