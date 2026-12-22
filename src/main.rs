@@ -103,6 +103,9 @@ struct Args {
     all_shells: bool,
     /// Pieces to wear, as `Head,Shoulders,Skates`. An unknown name is the original.
     outfit: Option<String>,
+    /// Clear the room and stand one of every enemy, or every Warden, round the skater. With
+    /// `--title` they hold still.
+    lineup: Option<String>,
     /// Start on the screen shown after a defeat.
     fallen: bool,
     /// Every other shell starts perfect-caught.
@@ -187,6 +190,9 @@ impl Args {
                     parsed.outfit = Some(args.next().ok_or("--outfit needs three piece names")?);
                 }
                 "--fallen" => parsed.fallen = true,
+                "--lineup" => {
+                    parsed.lineup = Some(args.next().ok_or("--lineup needs enemies or wardens")?);
+                }
                 "--overview" => parsed.overview = true,
                 "--near" => parsed.near = Some(args.next().ok_or("--near needs exit, foe or x,y")?),
                 "--size" => {
@@ -360,6 +366,25 @@ fn main() -> AppExit {
             let player = &mut session.game.player;
             player.pos = stand;
             player.prev_pos = stand;
+        }
+    }
+    if args.demo
+        && let Some(kind) = &args.lineup
+    {
+        let (all, apart) = if kind == "wardens" {
+            (&catalog.content.wardens, 6.0)
+        } else {
+            (&catalog.content.enemies, 3.2)
+        };
+        session.game.world.entities.clear();
+        let stand = session.game.player.pos;
+        for (i, def) in all.iter().enumerate() {
+            let (row, column) = (i / 4, i % 4);
+            let across = column as f32 - (all.len().min(4) - 1) as f32 * 0.5;
+            let at = stand + bevy::math::Vec2::new(across * apart, row as f32 * 3.4);
+            session
+                .game
+                .spawn_entity(&catalog, &def.id, at, bevy::math::Vec2::new(0.35, 1.0));
         }
     }
     if (args.demo && !args.title) || args.sandbox {

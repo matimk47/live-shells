@@ -2,6 +2,11 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Machine details on enemies and Wardens (2026-12-22)
+
+- Toothed rings, hinges and lit slits added to every construct except the Heron, which was remodelled the same day. Shapes, sizes and behaviour are unchanged. The Sentinel has no ring because it looked like a Charger from above.
+- `--lineup` stages one of each for screenshots.
+
 ## Player model and narrator lines (2026-12-22)
 
 - The player is now an armoured scholar with a dial for a face (`DESIGN_V2.md` section 0). A jackal construct came first; the owner did not like it. The armillary ring comes off when headwear is worn. On the owner's notes the figure was then slimmed, given real blades, and its arms drawn in (elbows down, reach capped).

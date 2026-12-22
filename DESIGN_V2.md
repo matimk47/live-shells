@@ -19,6 +19,8 @@ leaderboards.
 - **Ancient plus sci-fi:** the ruins were advanced machinery all along. Carved stone and bronze
   first, with thin lines of light in cut channels where something still runs. No chrome, screens,
   holograms or modern gear.
+- **Constructs** share a kit of machine parts: toothed bronze rings, hinge drums and thin amber slits.
+  Amber, never shell cyan. Each must still be told apart from directly above.
 - **Serious world, tired narrator:** nothing is drawn as a cartoon (no candy colours, big round eyes
   or bouncy shapes). The humour is in the words: deadpan, someone very old doing the cleaning,
   with references and tropes. Titles may joke. The line saying what to do is always plain.

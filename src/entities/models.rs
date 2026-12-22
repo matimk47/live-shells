@@ -158,6 +158,36 @@ pub fn limb(shape: &Shape) -> Option<(Vec3, Welds<Surface>)> {
     Some((pivot * shape.radius, scaled(model, shape.radius * size)))
 }
 
+/// A toothed bronze ring lying flat, the mark of the old machinery. `teeth` is its number of teeth.
+fn cog(p: &mut Model, s: &Style, at: Vec3, radius: f32, teeth: usize) {
+    let h = radius * 0.16;
+    p.add(&s.brass, arc(teeth, PI, radius * 0.76, radius, h), at);
+    for i in 0..teeth {
+        let d = radial(TAU * (i as f32 + 0.5) / teeth as f32);
+        let width = radius * 1.5 / teeth as f32;
+        p.strut(
+            &s.brass,
+            at + d * radius * 0.92,
+            at + d * radius * 1.15,
+            width,
+            width * 0.7,
+        );
+    }
+}
+
+/// A bronze drum across a joint, along the line it turns about.
+fn hinge(p: &mut Model, s: &Style, at: Vec3, axis: Vec3, size: f32) {
+    let half = axis.normalize() * size;
+    p.strut(&s.brass, at - half, at + half, size * 0.85, size * 0.85);
+    p.strut(
+        &s.ink,
+        at - half * 1.15,
+        at + half * 1.15,
+        size * 0.4,
+        size * 0.4,
+    );
+}
+
 /// A squat clay jar with a lit fuse, standing on `at`.
 fn pot(p: &mut Model, s: &Style, main: &Paint, at: Vec3) {
     p.add(
@@ -207,6 +237,7 @@ fn beetle(p: &mut Model, s: &Style, main: &Paint) {
             let knee = v(1.04, 0.5, z + sweep * 0.5);
             p.strut(&s.brass, v(0.6, 0.38, z), knee, 0.12, 0.09);
             p.strut(&s.brass, knee, v(1.2, 0.03, z + sweep), 0.09, 0.03);
+            hinge(p, s, knee, Vec3::Z, 0.095);
         }
         let elbow = v(0.42, 0.54, -1.42);
         p.strut(&s.brass, v(0.23, 0.47, -1.05), elbow, 0.14, 0.095);
@@ -224,6 +255,14 @@ fn beetle(p: &mut Model, s: &Style, main: &Paint) {
         main,
         profile(8, &[(0.39, 0.54), (0.69, 0.67), (0.88, 0.44)]).scaled_by(vec3(1.0, 1.0, 0.57)),
         vec3(0.0, 0.0, -0.49),
+    );
+    // The kiln shows through the seam between the cases.
+    p.strut(
+        &s.gold,
+        vec3(0.0, 0.76, -0.1),
+        vec3(0.0, 0.76, 0.85),
+        0.07,
+        0.03,
     );
     for side in [-1.0_f32, 1.0] {
         p.add(&s.fire, gem(0.105, 0.21), vec3(0.29 * side, 0.66, -1.12));
@@ -387,6 +426,7 @@ fn crab(p: &mut Model, s: &Style, main: &Paint, guard: Option<f32>) {
                 0.155,
                 0.046,
             );
+            hinge(p, s, knee, Vec3::Z, 0.15);
         }
         let claw = v(0.58, 0.68, -0.48);
         p.strut(&s.ink, v(0.72, 0.35, -0.1), claw, 0.14, 0.18);
@@ -421,9 +461,14 @@ fn crab(p: &mut Model, s: &Style, main: &Paint, guard: Option<f32>) {
         ] {
             p.add(mat, arc(8, half, inside, outside, height), Vec3::Y * y);
         }
-        p.add(&s.brass, gem(0.18, 0.15), vec3(0.0, 0.98, 0.07));
+        // A winding wheel let into the back, still warm.
+        let hub = vec3(0.0, 0.98, 0.07);
+        cog(p, s, hub, 0.42, 10);
+        p.add(&s.ink, profile(8, &[(-0.04, 0.32), (0.02, 0.3)]), hub);
+        p.add(&s.gold, gem(0.13, 0.16), hub + Vec3::Y * 0.04);
     } else {
         // Fortress crown, with a bright heart surrounded by a broken parapet.
+        cog(p, s, vec3(0.0, 0.89, 0.04), 0.68, 16);
         p.stack(&s.ink, 8, &[(0.86, 0.46), (1.04, 0.41)]);
         p.stack(&s.brass, 8, &[(1.04, 0.42), (1.1, 0.39)]);
         p.add(&s.recall, gem(0.29, 0.56), Vec3::Y * 1.13);
@@ -456,6 +501,18 @@ fn bell(p: &mut Model, s: &Style, main: &Paint, warden: bool) {
     p.stack(&s.brass, 12, &[(-0.6, 0.975), (-0.51, 0.91)]);
     p.stack(&s.slate, 12, &[(0.15, 0.66), (0.39, 0.62)]);
     p.stack(&s.gold, 12, &[(0.23, 0.66), (0.31, 0.653)]);
+    cog(p, s, Vec3::Y * 0.6, 0.55, 12);
+    // Slits cut through the waist, lit from inside.
+    for i in 0..6 {
+        let d = radial(TAU * i as f32 / 6.0);
+        p.strut(
+            &s.gold,
+            d * 0.76 - Vec3::Y * 0.36,
+            d * 0.66 + Vec3::Y * 0.02,
+            0.045,
+            0.03,
+        );
+    }
     p.add(&s.gold, gem(0.24, 0.56), Vec3::NEG_Y * 0.83);
     p.put(
         &s.brass,
@@ -502,6 +559,7 @@ fn weaver(p: &mut Model, s: &Style, main: &Paint) {
         Vec3::ZERO,
     );
     p.add(main, arc(8, PI, 0.53, 0.64, 0.12), Vec3::Y * 0.52);
+    cog(p, s, Vec3::Y * 0.36, 0.74, 16);
     for i in 0..4 {
         let a = i as f32 * FRAC_PI_2;
         let d = radial(a);
@@ -535,6 +593,10 @@ fn turret(p: &mut Model, s: &Style, main: &Paint, r: f32) {
     p.stack(&s.brass, 8, &[(0.39, 0.95), (0.48, 0.92)]);
     p.stack(&s.ink, 8, &[(0.46, 0.65), (1.2, 0.69), (1.38, 0.49)]);
     p.stack(main, 8, &[(1.36, 0.51), (1.51, 0.39), (1.63, 0.18)]);
+    // It vents through lit slits behind. No toothed ring: from above it would pass for a Charger.
+    for (x, low) in [(-0.2, 0.78), (0.0, 0.7), (0.2, 0.78)] {
+        p.strut(&s.gold, vec3(x, low, 0.65), vec3(x, 1.16, 0.65), 0.05, 0.05);
+    }
     // Stone cheek blocks flank the bore. Match the launch point, including height.
     let bore = super::LINE_HEIGHT / r;
     let end = 1.0 + 0.3 / r;
@@ -587,6 +649,7 @@ fn lancer(p: &mut Model, s: &Style, main: &Paint, r: f32) {
         &[(0.0, 0.78), (0.32, 0.98), (0.52, 0.63), (y, 0.35)],
     );
     p.stack(main, 6, &[(0.3, 0.99), (0.37, 0.91)]);
+    cog(p, s, Vec3::Y * 0.45, 0.86, 12);
     p.add(main, gem(0.48, 1.94), Vec3::Y * (y + 0.17));
     p.strut(
         &s.slate,
@@ -617,6 +680,7 @@ fn lancer(p: &mut Model, s: &Style, main: &Paint, r: f32) {
             0.23,
             0.0,
         );
+        hinge(p, s, v(0.75, 1.54, 0.18), Vec3::X, 0.21);
         p.strut(main, v(0.62, 0.95, -0.22), v(0.88, 1.71, -0.1), 0.115, 0.0);
     }
 }
@@ -645,6 +709,19 @@ fn pebble(p: &mut Model, s: &Style, main: &Paint) {
             );
         }
     }
+    // A key in the back, for whoever used to wind them.
+    p.strut(
+        &s.brass,
+        vec3(0.0, 0.95, 0.12),
+        vec3(0.0, 1.5, 0.3),
+        0.09,
+        0.08,
+    );
+    p.put(
+        &s.brass,
+        arc(8, PI, 0.14, 0.27, 0.12),
+        Transform::from_xyz(0.0, 1.68, 0.36).with_rotation(Quat::from_rotation_x(FRAC_PI_2 - 0.6)),
+    );
     p.strut(
         &s.recall,
         vec3(-0.41, 0.76, -0.72),
@@ -663,7 +740,8 @@ fn charger(p: &mut Model, s: &Style, main: &Paint) {
         Vec3::ZERO,
     );
     p.add(main, gem(0.55, 1.17), vec3(0.0, 0.88, 0.18));
-    p.add(&s.gold, arc(8, PI, 0.45, 0.6, 0.095), vec3(0.0, 0.93, 0.18));
+    p.add(&s.gold, arc(8, PI, 0.45, 0.53, 0.12), vec3(0.0, 0.93, 0.18));
+    cog(p, s, vec3(0.0, 0.9, 0.18), 0.68, 12);
     for side in [-1.0_f32, 1.0] {
         let v = |x: f32, y, z| vec3(x * side, y, z);
         p.strut(
@@ -688,6 +766,7 @@ fn charger(p: &mut Model, s: &Style, main: &Paint) {
             0.19,
             0.0,
         );
+        hinge(p, s, v(0.83, 0.78, -0.56), Vec3::Y, 0.17);
         p.strut(main, v(0.02, 0.62, -0.91), v(0.4, 0.74, -0.72), 0.08, 0.085);
     }
 }
