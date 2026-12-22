@@ -29,6 +29,8 @@ pub(crate) const SUPERCHARGE_SPEED: f32 = 1.35;
 pub(crate) const MIRROR_SPEED_MULT: f32 = 1.22;
 /// Wall bounces beyond a shell's own limit before one wedged in a gap is stopped dead.
 const WEDGED_BOUNCES: u32 = 8;
+/// How fast a shell that drops comes off what it hit.
+const DROP_SPEED: f32 = 3.0;
 /// A supercharged flight hits this many times as hard.
 const OVERDRIVE_DAMAGE: f32 = 2.0;
 
@@ -78,6 +80,8 @@ pub struct Shell {
     pub ricochets: u32,
     /// The next launch is boosted (earned by a Perfect Catch).
     pub supercharged: bool,
+    /// Has burst where it lies, and will not again until it is next fired.
+    pub spent: bool,
     /// The current flight is boosted.
     pub overdrive: bool,
     pub stats: ShellStats,
@@ -101,6 +105,7 @@ impl Default for Shell {
             bounces: 0,
             ricochets: 0,
             supercharged: false,
+            spent: false,
             overdrive: false,
             stats: ShellStats::default(),
             heat: 0.0,
@@ -129,6 +134,8 @@ pub struct Flight<'a> {
     pub ricochet_only: bool,
     /// Challenge Seal: every shell delivers shock on impact.
     pub force_conductive: bool,
+    /// The shell falls beside a foe it hurts instead of flying on.
+    pub drops: bool,
     pub events: &'a mut Vec<Event>,
 }
 
@@ -193,6 +200,7 @@ impl Shell {
     ) {
         self.overdrive = self.supercharged;
         self.supercharged = false;
+        self.spent = false;
         self.heat = 0.0;
         self.drift = Vec2::ZERO;
         let speed = tune::LAUNCH_SPEED
@@ -332,6 +340,17 @@ impl Shell {
                 // killing blow; shattered props/jars and non-bouncy heavy slugs fly through.
                 let should_bounce =
                     outcome != Outcome::Destroyed || (foe && self.stats.tags.has(Tag::Bouncy));
+                if flight.drops
+                    && foe
+                    && !mirror
+                    && matches!(outcome, Outcome::Damaged | Outcome::Destroyed)
+                {
+                    let contact = Arena::contact_point(self.pos, delta, hit);
+                    self.pos = flight.arena.hold_to_floor(self.pos, contact, tune::RADIUS);
+                    self.vel = reflect(self.vel, hit.normal).normalize_or_zero() * DROP_SPEED;
+                    self.settle(index, flight);
+                    return;
+                }
                 if should_bounce {
                     let contact = Arena::contact_point(self.pos, delta, hit);
                     // Easing off the body must not carry the shell into a wall behind it.

@@ -5,7 +5,7 @@ use bevy::prelude::*;
 use crate::camera::PixelMode;
 use crate::frame_cap::FrameCap;
 use crate::persistence::{self, Video};
-use crate::player::AimGuideSetting;
+use crate::player::PlaySettings;
 use crate::vfx::Shake;
 
 /// Starts from what the player last chose and keeps their changes. Demo runs leave this out,
@@ -22,8 +22,9 @@ pub fn remember(app: &mut App) {
     app.insert_resource(FrameCap(video.frame_cap))
         .insert_resource(pixel)
         .insert_resource(Shake::scaled(video.shake))
-        .insert_resource(AimGuideSetting {
+        .insert_resource(PlaySettings {
             bank_preview: video.bank_preview,
+            drop_and_burst: video.drop_and_burst,
         })
         .add_systems(Last, keep);
 }
@@ -34,7 +35,7 @@ fn keep(
     cap: Res<FrameCap>,
     pixel: Res<PixelMode>,
     shake: Res<Shake>,
-    aim_guide: Res<AimGuideSetting>,
+    play: Res<PlaySettings>,
     mut last: Local<Option<Video>>,
 ) {
     let now = Video {
@@ -42,7 +43,8 @@ fn keep(
         pixel: pixel.enabled,
         retro: pixel.retro,
         shake: shake.scale,
-        bank_preview: aim_guide.bank_preview,
+        bank_preview: play.bank_preview,
+        drop_and_burst: play.drop_and_burst,
     };
     if last.is_some_and(|last| last != now) {
         persistence::save_video(&now);

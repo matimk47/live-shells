@@ -734,11 +734,12 @@ impl Leaderboards {
     }
 
     /// The mode's best runs, challenges and all, at most `PLAYER_PLACES` for any one player.
-    pub fn top(&self, mode: &str, limit: usize) -> Vec<&LeaderboardEntry> {
+    /// With a `seed`, only runs of it count.
+    pub fn top(&self, mode: &str, seed: Option<u64>, limit: usize) -> Vec<&LeaderboardEntry> {
         let mut places: BTreeMap<&str, usize> = BTreeMap::new();
         self.entries
             .iter()
-            .filter(|e| e.mode == mode)
+            .filter(|e| e.mode == mode && seed.is_none_or(|seed| e.seed == seed))
             .filter(|e| {
                 let taken = places.entry(&e.profile_id).or_default();
                 *taken += 1;
@@ -810,6 +811,8 @@ pub struct Video {
     pub shake: f32,
     /// Whether holding the right stick steady expands the aim guide into a one-bounce preview.
     pub bank_preview: bool,
+    /// The shell style on trial, in place of the classic one.
+    pub drop_and_burst: bool,
 }
 
 impl Default for Video {
@@ -820,6 +823,7 @@ impl Default for Video {
             retro: false,
             shake: 1.0,
             bank_preview: true,
+            drop_and_burst: false,
         }
     }
 }
@@ -831,12 +835,13 @@ fn settings_path() -> Option<PathBuf> {
 
 fn encode_settings(video: &Video) -> String {
     format!(
-        "frame_cap={}\npixel_mode={}\nretro={}\nscreenshake={}\nbank_preview={}\n",
+        "frame_cap={}\npixel_mode={}\nretro={}\nscreenshake={}\nbank_preview={}\ndrop_and_burst={}\n",
         video.frame_cap.map_or(0, NonZeroU32::get),
         video.pixel,
         video.retro,
         video.shake,
         video.bank_preview,
+        video.drop_and_burst,
     )
 }
 
@@ -849,6 +854,7 @@ fn decode_settings(text: &str) -> Video {
             "pixel_mode" => video.pixel = value == "true",
             "retro" => video.retro = value == "true",
             "bank_preview" => video.bank_preview = value != "false",
+            "drop_and_burst" => video.drop_and_burst = value == "true",
             "screenshake" => {
                 if let Ok(shake) = value.parse::<f32>()
                     && shake.is_finite()
@@ -926,6 +932,7 @@ mod tests {
                 retro: false,
                 shake: 0.45,
                 bank_preview: false,
+                drop_and_burst: true,
             },
             Video {
                 frame_cap: NonZeroU32::new(1),
@@ -933,6 +940,7 @@ mod tests {
                 retro: true,
                 shake: 0.0,
                 bank_preview: true,
+                drop_and_burst: false,
             },
         ] {
             assert_eq!(decode_settings(&encode_settings(&video)), video);
@@ -1022,10 +1030,13 @@ mod tests {
             shells: vec!["prism_shell".into(), "tether_shell".into()],
         });
         let decoded = Leaderboards::decode(&boards.encode());
-        let top = decoded.top("endless", 10);
+        let top = decoded.top("endless", None, 10);
         assert_eq!(top.len(), 2);
         assert_eq!(top[0].nickname, "Two");
         assert_eq!(top[1].nickname, "One");
+        let one_day = decoded.top("endless", Some(10), 10);
+        assert_eq!(one_day.len(), 1);
+        assert_eq!(one_day[0].nickname, "One");
 
         // Runs with challenges share the board, and one player holds three lines at most.
         for score in [5_000, 6_000, 7_000, 8_000] {
@@ -1035,7 +1046,11 @@ mod tests {
                 ..boards.entries[0].clone()
             });
         }
-        let top: Vec<u64> = boards.top("endless", 10).iter().map(|e| e.score).collect();
+        let top: Vec<u64> = boards
+            .top("endless", None, 10)
+            .iter()
+            .map(|e| e.score)
+            .collect();
         assert_eq!(top, [8_000, 7_000, 6_000, 1_500]);
     }
 }

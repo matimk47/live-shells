@@ -12,7 +12,7 @@ use crate::input::InputDevice;
 use crate::online_boards::{BoardFetchStatus, LeaderboardService};
 use crate::persistence::LeaderboardEntry;
 use crate::profiles::ProfileStore;
-use crate::session::Session;
+use crate::session::{Session, today};
 use crate::ui::{
     Panel, TEXT_ACCENT, TEXT_BRASS, TEXT_DARK, TEXT_IVORY, TEXT_MUTED, UiFonts, format_multiplier,
     format_score,
@@ -31,6 +31,7 @@ struct BoardOverlay;
 #[derive(Clone, PartialEq)]
 struct Drawn {
     mode: usize,
+    seed: Option<u64>,
     global: bool,
     status: BoardFetchStatus,
     profile: String,
@@ -53,13 +54,19 @@ pub fn plugin(app: &mut App) {
         .add_systems(Update, (handle_input, sync_overlay).chain());
 }
 
+/// The Daily's board is for today alone; every other mode keeps all its runs.
+fn only_seed(mode: GameMode) -> Option<u64> {
+    (mode == GameMode::Daily).then(today)
+}
+
 fn mode_at(index: usize) -> GameMode {
     GameMode::ALL[index % GameMode::ALL.len()]
 }
 
 fn fetch(state: &BoardState, online: &mut LeaderboardService) {
     if state.global {
-        online.request_fetch(mode_at(state.mode).id());
+        let mode = mode_at(state.mode);
+        online.request_fetch(mode.id(), only_seed(mode));
     }
 }
 
@@ -255,9 +262,11 @@ fn sync_overlay(
         return;
     }
     let mode = mode_at(state.mode);
+    let seed = only_seed(mode);
     let status = online.status_for(mode.id());
     let next = Drawn {
         mode: state.mode,
+        seed,
         global: state.global,
         status: status.clone(),
         profile: profiles.active().id.clone(),
@@ -276,8 +285,8 @@ fn sync_overlay(
 
     // The global board, or this device's while it cannot be had.
     let active = &profiles.active().uid();
-    let local = profiles.boards.top(mode.id(), usize::MAX);
-    let shared = online.cached(mode.id(), 50);
+    let local = profiles.boards.top(mode.id(), seed, usize::MAX);
+    let shared = online.cached(mode.id(), seed, 50);
     let show_global = state.global && !shared.is_empty();
     let listed: Vec<&LeaderboardEntry> = if show_global {
         shared.iter().collect()
@@ -381,7 +390,12 @@ fn sync_overlay(
             ..default()
         })
         .id();
-    let heading = kit::text(&mut commands, &fonts.display, "YOUR BEST", 12.0, TEXT_BRASS);
+    let heading = if seed.is_some() {
+        "YOUR BEST TODAY"
+    } else {
+        "YOUR BEST"
+    };
+    let heading = kit::text(&mut commands, &fonts.display, heading, 12.0, TEXT_BRASS);
     let score = my_best.map_or_else(|| "—".to_owned(), |e| format_score(e.score));
     let score = kit::text(&mut commands, &fonts.display, &score, 28.0, TEXT_IVORY);
     commands.entity(left).add_children(&[heading, score]);

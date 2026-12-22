@@ -134,6 +134,7 @@ enum MenuRow {
     Retro,
     Screenshake,
     AimGuide,
+    ShellStyle,
     FrameCap,
     ActiveProfile,
     Nickname,
@@ -166,6 +167,7 @@ impl MenuRow {
             Self::Retro => "8-Bit Mode",
             Self::Screenshake => "Screen Shake",
             Self::AimGuide => "Aim Guide",
+            Self::ShellStyle => "Shell Style",
             Self::FrameCap => "FPS Limit",
             Self::ActiveProfile => "Switch Profile",
             Self::Nickname => "Nickname",
@@ -208,7 +210,15 @@ impl MenuPage {
                 Restart,
                 Quit,
             ],
-            Self::Video => &[PixelMode, Retro, Screenshake, AimGuide, FrameCap, Back],
+            Self::Video => &[
+                PixelMode,
+                Retro,
+                Screenshake,
+                AimGuide,
+                ShellStyle,
+                FrameCap,
+                Back,
+            ],
             Self::Stats => &[
                 StatsTab(stats::Tab::Lifetime),
                 StatsTab(stats::Tab::Bests),
@@ -2046,7 +2056,7 @@ fn row_value(
     mix: &AudioMix,
     pixel_mode: &PixelMode,
     shake: &Shake,
-    aim_guide: &crate::player::AimGuideSetting,
+    play: &crate::player::PlaySettings,
     profiles: &ProfileStore,
     live_run: bool,
 ) -> String {
@@ -2060,12 +2070,18 @@ fn row_value(
         MenuRow::PixelMode => on_off(pixel_mode.enabled),
         MenuRow::Retro => on_off(pixel_mode.retro),
         MenuRow::AimGuide => {
-            if aim_guide.bank_preview {
+            if play.bank_preview {
                 "Bank Preview".into()
             } else {
                 "Short Dashes".into()
             }
         }
+        MenuRow::ShellStyle => if play.drop_and_burst {
+            "Drop & Burst"
+        } else {
+            "Classic"
+        }
+        .into(),
         MenuRow::Video
         | MenuRow::Profile
         | MenuRow::Achievements
@@ -2159,7 +2175,7 @@ fn apply_adjust(
     mix: &mut AudioMix,
     pixel_mode: &mut PixelMode,
     shake: &mut Shake,
-    aim_guide: &mut crate::player::AimGuideSetting,
+    play: &mut crate::player::PlaySettings,
 ) {
     match row {
         MenuRow::Master => step_volume(&mut mix.master, dir),
@@ -2167,7 +2183,8 @@ fn apply_adjust(
         MenuRow::Sfx => step_volume(&mut mix.sfx, dir),
         MenuRow::PixelMode => pixel_mode.toggle_pixel(),
         MenuRow::Retro => pixel_mode.toggle_retro(),
-        MenuRow::AimGuide => aim_guide.bank_preview = !aim_guide.bank_preview,
+        MenuRow::AimGuide => play.bank_preview = !play.bank_preview,
+        MenuRow::ShellStyle => play.drop_and_burst = !play.drop_and_burst,
         MenuRow::Screenshake => cycle_shake(shake, dir),
         MenuRow::Resume
         | MenuRow::Video
@@ -2330,7 +2347,7 @@ fn spawn_overlay(
     mix: &AudioMix,
     pixel_mode: &PixelMode,
     shake: &Shake,
-    aim_guide: &crate::player::AimGuideSetting,
+    play: &crate::player::PlaySettings,
     cap: FrameCap,
     profiles: &ProfileStore,
     session: &Session,
@@ -2479,7 +2496,7 @@ fn spawn_overlay(
                         mix,
                         pixel_mode,
                         shake,
-                        aim_guide,
+                        play,
                         profiles,
                         session.live_run(),
                     )),
@@ -2527,7 +2544,7 @@ struct ToggleSettings<'w> {
     mix: Res<'w, AudioMix>,
     pixel_mode: Res<'w, PixelMode>,
     shake: Res<'w, Shake>,
-    aim_guide: Res<'w, crate::player::AimGuideSetting>,
+    play: Res<'w, crate::player::PlaySettings>,
     cap: Res<'w, FrameCap>,
     profiles: Res<'w, ProfileStore>,
     panel: Res<'w, Panel>,
@@ -2629,7 +2646,7 @@ fn toggle(
         &settings.mix,
         &settings.pixel_mode,
         &settings.shake,
-        &settings.aim_guide,
+        &settings.play,
         *settings.cap,
         &settings.profiles,
         &session,
@@ -2645,7 +2662,7 @@ fn redraw_menu(
     mix: Res<AudioMix>,
     pixel_mode: Res<PixelMode>,
     shake: Res<Shake>,
-    aim_guide: Res<crate::player::AimGuideSetting>,
+    play: Res<crate::player::PlaySettings>,
     cap: Res<FrameCap>,
     profiles: Res<ProfileStore>,
     session: Res<Session>,
@@ -2668,7 +2685,7 @@ fn redraw_menu(
         &mix,
         &pixel_mode,
         &shake,
-        &aim_guide,
+        &play,
         *cap,
         &profiles,
         &session,
@@ -2708,7 +2725,7 @@ struct MenuSettings<'w, 's> {
     mix: ResMut<'w, AudioMix>,
     pixel_mode: ResMut<'w, PixelMode>,
     shake: ResMut<'w, Shake>,
-    aim_guide: ResMut<'w, crate::player::AimGuideSetting>,
+    play: ResMut<'w, crate::player::PlaySettings>,
     cap: ResMut<'w, FrameCap>,
     profiles: ResMut<'w, ProfileStore>,
     focus: ResMut<'w, InputFocus>,
@@ -2845,7 +2862,7 @@ fn navigate(
                 &mut settings.mix,
                 &mut settings.pixel_mode,
                 &mut settings.shake,
-                &mut settings.aim_guide,
+                &mut settings.play,
             ),
         }
     }
@@ -2866,7 +2883,7 @@ fn navigate(
             &mut time,
             &mut settings.pixel_mode,
             &mut settings.shake,
-            &mut settings.aim_guide,
+            &mut settings.play,
             &mut settings.profiles,
             &mut settings.focus,
             &settings.cap_box,
@@ -2889,7 +2906,7 @@ fn activate_row(
     time: &mut Time<Virtual>,
     pixel_mode: &mut PixelMode,
     shake: &mut Shake,
-    aim_guide: &mut crate::player::AimGuideSetting,
+    play: &mut crate::player::PlaySettings,
     profiles: &mut ProfileStore,
     focus: &mut ResMut<InputFocus>,
     cap_box: &Query<Entity, With<CapBox>>,
@@ -2905,7 +2922,8 @@ fn activate_row(
         MenuRow::Resume => resume_game(paused, time, commands, overlay),
         MenuRow::PixelMode => pixel_mode.toggle_pixel(),
         MenuRow::Retro => pixel_mode.toggle_retro(),
-        MenuRow::AimGuide => aim_guide.bank_preview = !aim_guide.bank_preview,
+        MenuRow::AimGuide => play.bank_preview = !play.bank_preview,
+        MenuRow::ShellStyle => play.drop_and_burst = !play.drop_and_burst,
         MenuRow::Video => menu.turn_to(MenuPage::Video, MenuRow::PixelMode),
         MenuRow::Profile => menu.turn_to(MenuPage::Profile, MenuRow::ActiveProfile),
         MenuRow::Stats => {
@@ -3037,7 +3055,7 @@ fn sync_overlay(
             &settings.mix,
             &settings.pixel_mode,
             &settings.shake,
-            &settings.aim_guide,
+            &settings.play,
             &settings.profiles,
             session.live_run(),
         );
@@ -3056,6 +3074,9 @@ fn sync_overlay(
             Some(MenuRow::Apparel(slot)) => slot.hints(profile),
             Some(MenuRow::CloakColor) => crate::wardrobe::cloak_hints(profile),
             Some(MenuRow::ShaderFinish) => crate::wardrobe::finish_hints(profile),
+            Some(MenuRow::ShellStyle) => {
+                "On trial, plain and Vortex shells only: shells fall where they hit, and\nanother shot bursts them. Runs played this way stay off the leaderboards.".into()
+            }
             _ if menu.preview(&session) => "Choose a look · Changes save automatically".into(),
             _ => String::new(),
         };
@@ -3617,7 +3638,7 @@ mod tests {
             .init_resource::<TrinketCache>()
             .init_resource::<AudioMix>()
             .init_resource::<PixelMode>()
-            .init_resource::<crate::player::AimGuideSetting>()
+            .init_resource::<crate::player::PlaySettings>()
             .init_resource::<Shake>()
             .init_resource::<Sandbox>()
             .init_resource::<Intent>()

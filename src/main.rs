@@ -88,6 +88,8 @@ struct Args {
     cleared: bool,
     /// Start in Pixel Mode.
     pixel: bool,
+    /// Demo in the shell style on trial.
+    burst: bool,
     /// Start in 8-bit mode.
     retro: bool,
     /// Open the pause menu at this page.
@@ -138,6 +140,7 @@ impl Args {
                 "--hour" => parsed.hour = Some(number(&arg, args.next())?),
                 "--title" => parsed.title = true,
                 "--cleared" => parsed.cleared = true,
+                "--burst" => parsed.burst = true,
                 "--pixel" => parsed.pixel = true,
                 "--retro" => parsed.retro = true,
                 "--menu" => {
@@ -407,6 +410,12 @@ fn main() -> AppExit {
     }
 
     let mut app = App::new();
+    if args.demo && args.burst {
+        app.insert_resource(player::PlaySettings {
+            drop_and_burst: true,
+            ..default()
+        });
+    }
     if args.demo && args.pixel {
         app.insert_resource(PixelMode::on());
     }

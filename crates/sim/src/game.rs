@@ -8,9 +8,9 @@ use crate::aim;
 use crate::arena::Arena;
 use crate::behaviors::{enemies::Dummy, shells::Kinetic};
 use crate::catch::CatchWindow;
-use crate::collision::reflect;
+use crate::collision::{reflect, segment_touches_circle};
 use crate::content::{DecorKind, ShapeDefinition, Tag, WallKind};
-use crate::entity::{Behavior, Body, Mark, Peer, Tags};
+use crate::entity::{Behavior, Body, Ink, Mark, Peer, Tags};
 use crate::hooks::{Cast, Hooks};
 use crate::modes::ChallengeSeal;
 use crate::nav::NavField;
@@ -29,6 +29,10 @@ pub const STEP_HZ: f64 = 120.0;
 /// Default combo decay window for timed modes (Endless defaults to `None`: resets only on hit).
 pub const COMBO_WINDOW_SECS: f32 = 6.0;
 
+/// How near a shell must fly to one lying about to set it off. Generous: aiming at the foe
+/// it fell beside should do.
+const SET_OFF_REACH: f32 = 1.3;
+const ARMED_RING: f32 = 0.75;
 /// Speed taken from the skater by each shot.
 const RECOIL_SPEED: f32 = 2.5;
 /// A skater moving at least this fast, this squarely into a returning shell, catches it
@@ -51,6 +55,8 @@ pub struct Tunables {
     pub ricochet_only: bool,
     /// Challenge Seal (`Conductive`): every shell delivers shock on impact.
     pub force_conductive: bool,
+    /// On trial: a shell falls where it hits, and another flown into it sets it off.
+    pub drop_and_burst: bool,
     /// What every point scored is multiplied by, in percent. Challenge Seals raise it.
     pub score_percent: u32,
 }
@@ -65,6 +71,7 @@ impl Default for Tunables {
             combo_decay_secs: None,
             ricochet_only: false,
             force_conductive: false,
+            drop_and_burst: false,
             score_percent: 100,
         }
     }
@@ -251,7 +258,7 @@ impl Default for Kit {
         Self {
             id: "kinetic_standard".into(),
             color: None,
-            hooks: Box::new(Kinetic),
+            hooks: Box::new(Kinetic::default()),
         }
     }
 }
@@ -821,6 +828,13 @@ impl Game {
         for (shell, kit) in self.shells.iter().zip(&self.kits) {
             kit.hooks.marks(shell, &peers, self.player.pos, &mut marks);
         }
+        for index in (0..self.shells.len()).filter(|&i| self.is_armed(i)) {
+            marks.push(Mark::Ring {
+                center: self.shells[index].pos,
+                radius: ARMED_RING + 0.08 * (self.time * 5.0).sin(),
+                ink: Ink::Shimmer,
+            });
+        }
         for kit in &self.mods {
             for shell in &self.shells {
                 kit.hooks.marks(shell, &peers, self.player.pos, &mut marks);
@@ -1190,6 +1204,7 @@ impl Game {
             speed_scale,
             ricochet_only: self.tunables.ricochet_only,
             force_conductive: self.tunables.force_conductive,
+            drops: self.tunables.drop_and_burst && self.kits[index].hooks.bursts(),
             events,
         };
         self.shells[index].leave_muzzle(index, &mut flight);
@@ -1219,10 +1234,16 @@ impl Game {
                 speed_scale: self.tunables.speed_scale,
                 ricochet_only: self.tunables.ricochet_only,
                 force_conductive: self.tunables.force_conductive,
+                drops: self.tunables.drop_and_burst && self.kits[index].hooks.bursts(),
                 events,
             };
             self.shells[index].step(index, dt, &mut flight);
             self.dispatch(index, start, events);
+            if self.tunables.drop_and_burst
+                && matches!(before, ShellState::Launched | ShellState::Flying)
+            {
+                self.set_off(index, events);
+            }
             if self.shells[index].state == ShellState::Recalling {
                 self.hook(index, events, |h, cast| h.on_recall_tick(cast, dt));
             }
@@ -1244,6 +1265,30 @@ impl Game {
                 }
             }
             self.hook(index, events, |h, cast| h.on_tick(cast, dt));
+        }
+    }
+
+    /// Whether the shell in `index` is lying where another can set it off.
+    fn is_armed(&self, index: usize) -> bool {
+        let shell = &self.shells[index];
+        self.tunables.drop_and_burst
+            && shell.state == ShellState::Sitting
+            && !shell.spent
+            && self.kits[index].hooks.bursts()
+    }
+
+    /// Bursts every armed shell the one in `flying` passed this step.
+    fn set_off(&mut self, flying: usize, events: &mut Vec<Event>) {
+        let (from, to) = (self.shells[flying].prev_pos, self.shells[flying].pos);
+        for index in 0..self.shells.len() {
+            if index == flying
+                || !self.is_armed(index)
+                || !segment_touches_circle(from, to, self.shells[index].pos, SET_OFF_REACH)
+            {
+                continue;
+            }
+            self.shells[index].spent = true;
+            self.hook(index, events, |h, cast| h.on_struck(cast));
         }
     }
 

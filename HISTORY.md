@@ -2,6 +2,13 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Drop and burst, on trial (2026-12-22)
+
+- Owner: combos are hard, spamming is easier. Measured: two quick shots kill in about 0.5 s, while a plain shell comes to rest a median 23.5 m from what it hit, after 2.4 s, so no setup is ever in time or in place.
+- `Tunables::drop_and_burst` (menu: Video, Shell Style; demos: `--burst`): plain and Vortex shells fall where they hurt a foe, and another shell flown into one bursts it once. Three beetles in a group: 1.6 s against 2.5 s in the classic style with two plain shells.
+- The owner wants the first style kept: tag `classic-shells`, and it stays the default.
+- The Daily's leaderboard shows only today's runs, by seed.
+
 ## Daily terms and earned cloaks (2026-12-22)
 
 - The Daily now sets two challenges and three starting shells from the day's seed (`daily_seals`, `daily_shells` in `sim/modes.rs`); its door sign names them. Challenges the player has not earned can come up, or the day would not be the same for everyone.

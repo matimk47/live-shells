@@ -46,7 +46,8 @@ npx wrangler deploy
 
 - `POST /v1/scores` — Submit a signed run (validates version, bounds, nickname, and HMAC-SHA256).
 - `GET /v1/scores?mode=<mode>&limit=50` — Fetch a mode's board, challenge runs included, under
-  players' current names and with at most three lines per player.
+  players' current names and with at most three lines per player. `&seed=<seed>` keeps only runs
+  of that seed, which is how the game shows one day of the Daily.
 - `POST /v1/players` — Claim or change a nickname. Names are unique; a taken one comes back
   numbered.
 - `GET /v1/daily` — Fetch today's UTC date, deterministic seed, and entry count.

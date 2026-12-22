@@ -132,10 +132,17 @@ impl LeaderboardService {
     }
 
     /// The mode's board as last fetched. Runs with challenges are on it with the rest.
-    pub fn cached(&self, mode: &str, limit: usize) -> Vec<LeaderboardEntry> {
+    /// With a `seed`, only runs of it count.
+    pub fn cached(&self, mode: &str, seed: Option<u64>, limit: usize) -> Vec<LeaderboardEntry> {
         self.cache
             .get(mode)
-            .map(|v| v.iter().take(limit).cloned().collect())
+            .map(|v| {
+                v.iter()
+                    .filter(|e| seed.is_none_or(|seed| e.seed == seed))
+                    .take(limit)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -241,7 +248,7 @@ impl LeaderboardService {
     }
 
     /// Fetches the top scores for a mode on a background thread if not in flight.
-    pub fn request_fetch(&mut self, mode: &str) {
+    pub fn request_fetch(&mut self, mode: &str, seed: Option<u64>) {
         let Some(base_url) = self.api_url.clone() else {
             return;
         };
@@ -250,10 +257,13 @@ impl LeaderboardService {
             return;
         }
         self.status.insert(key.clone(), BoardFetchStatus::Loading);
-        let url = format!(
+        let mut url = format!(
             "{base_url}/v1/scores?mode={}&limit={MAX_FETCH_LIMIT}",
             url_encode(mode)
         );
+        if let Some(seed) = seed {
+            url.push_str(&format!("&seed={seed}"));
+        }
         let tx = self.tx.clone();
         thread::spawn(move || {
             let result = match run_curl_get(&url) {

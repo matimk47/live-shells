@@ -162,6 +162,8 @@ pub struct RunState {
     pub damage_taken: u32,
     /// Queued leaderboard/stats submission drained by `profiles::record_finished_runs`.
     pub pending_record: Option<RunRecord>,
+    /// Played at least partly in the shell style on trial, so kept off the leaderboards.
+    pub trial: bool,
     pub archways: Vec<Archway>,
     pub altar: Option<AltarState>,
     pub next_replace_slot: usize,
@@ -202,6 +204,7 @@ impl Default for RunState {
             run_time: 0.0,
             damage_taken: 0,
             pending_record: None,
+            trial: false,
             archways: Vec::new(),
             altar: None,
             next_replace_slot: 0,
@@ -509,6 +512,7 @@ impl Session {
         self.run.run_time = 0.0;
         self.run.damage_taken = 0;
         self.run.pending_record = None;
+        self.run.trial = false;
         self.run.streak = 0;
         self.run.next_replace_slot = 0;
         self.run.equipped.clear();
@@ -528,7 +532,12 @@ impl Session {
     }
 
     fn queue_run_record(&mut self, victory: bool) {
-        if self.throwaway || !self.live_run || self.hub || self.run.pending_record.is_some() {
+        if self.throwaway
+            || self.run.trial
+            || !self.live_run
+            || self.hub
+            || self.run.pending_record.is_some()
+        {
             return;
         }
         self.run.pending_record = Some(RunRecord {
@@ -681,6 +690,7 @@ impl Session {
             run_time: save.played_millis as f64 / 1000.0,
             damage_taken: save.damage_taken,
             pending_record: None,
+            trial: false,
             archways: plan.archways,
             altar: None,
             next_replace_slot: save.next_replace,
@@ -1178,8 +1188,19 @@ pub fn plugin(app: &mut App) {
     app.insert_resource(Time::<Fixed>::from_hz(STEP_HZ))
         .init_resource::<Intent>()
         .add_message::<SimEvent>()
-        .add_systems(PreUpdate, set_game_speed)
+        .add_systems(PreUpdate, (set_game_speed, set_shell_style))
         .add_systems(FixedUpdate, step);
+}
+
+/// Plays in whichever shell style the menu says, from the next step on.
+fn set_shell_style(play: Option<Res<crate::player::PlaySettings>>, mut session: ResMut<Session>) {
+    let burst = play.is_some_and(|p| p.drop_and_burst);
+    if session.game.tunables.drop_and_burst != burst {
+        session.game.tunables.drop_and_burst = burst;
+    }
+    if burst && session.live_run && !session.run.trial {
+        session.run.trial = true;
+    }
 }
 
 /// Time multiplier applied to gameplay, animations, and fixed-step accumulation during a run.

@@ -1045,7 +1045,8 @@ fn new_files_need_no_code() {
         root.join("shells/zz_pebble_shot.ron"),
         r##"(id: "pebble_shot", name: "Pebble Shot", behavior_id: "kinetic_standard",
             tags: [bouncy], speed_scale: 1.2, damage: 1.0, mass: 0.5, max_bounces: 6,
-            color: Some("#88FF88"))"##,
+            color: Some("#88FF88"),
+            params: {"burst_radius": 3.0, "burst_damage": 1.0, "burst_force": 8.0})"##,
     )
     .unwrap();
     let c = Catalog::load(&root).unwrap_or_else(|e| panic!("{e:#?}"));
@@ -1872,5 +1873,70 @@ fn challenge_hazards_hurt_but_player_shells_stay_safe() {
         game.world.shots.push(shot);
         run(&mut game, DT);
         assert_eq!(game.player.petals, if dangerous { 2 } else { 3 });
+    }
+}
+
+/// A room in the shell style on trial, with `id` in every slot.
+fn trial_room(catalog: &Catalog, id: &str) -> Game {
+    let mut game = room();
+    game.tunables.drop_and_burst = true;
+    for slot in 0..3 {
+        assert!(game.load_shell(slot, catalog, id));
+    }
+    game
+}
+
+#[test]
+fn a_shell_falls_by_the_foe_it_hits_only_in_the_trial_style() {
+    let catalog = catalog();
+    for (trial, id, falls) in [
+        (true, "kinetic_standard", true),
+        (true, "vortex_shell", true),
+        (true, "arc_shell", false),
+        (false, "kinetic_standard", false),
+    ] {
+        let mut game = trial_room(&catalog, id);
+        game.tunables.drop_and_burst = trial;
+        let foe = place(&mut game, &catalog, "stone_sentinel", 0.0, 0.0);
+        fire(&mut game, 0.0, -1.0);
+        run(&mut game, 1.5);
+        let at = body(&game, foe).map_or(Vec2::ZERO, |b| b.pos);
+        let near = game.shells[0].pos.distance(at) < 3.0;
+        assert_eq!(near, falls, "{id}, trial {trial}: {}", game.shells[0].pos);
+        assert_eq!(near, game.shells[0].state == ShellState::Sitting, "{id}");
+    }
+}
+
+#[test]
+fn flying_into_a_fallen_shell_bursts_it_once() {
+    let catalog = catalog();
+    for id in ["kinetic_standard", "vortex_shell"] {
+        let mut game = trial_room(&catalog, id);
+        game.shells[2].state = ShellState::Sitting;
+        game.shells[2].pos = Vec2::new(0.6, 0.0);
+        let foe = place(&mut game, &catalog, "stone_sentinel", 3.0, 0.0);
+        let before = body(&game, foe).unwrap().health;
+        let mut events = fire(&mut game, 0.0, -1.0);
+        events.extend(run(&mut game, 1.0));
+        fire(&mut game, 0.0, -1.0);
+        events.extend(run(&mut game, 1.0));
+        let blasts = events
+            .iter()
+            .filter(|e| matches!(e, Event::Blast { .. }))
+            .count();
+        assert_eq!(blasts, 1, "{id}");
+        assert_eq!(
+            body(&game, foe).map_or(0.0, |b| b.health),
+            before - 1.0,
+            "{id}"
+        );
+        // Firing it again arms it again.
+        recall(&mut game);
+        run(&mut game, 1.5);
+        for _ in 0..3 {
+            fire(&mut game, 0.0, -1.0);
+            run(&mut game, 0.1);
+        }
+        assert!(!game.shells[2].spent, "{id}");
     }
 }

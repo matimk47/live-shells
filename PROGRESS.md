@@ -200,6 +200,11 @@ Gotchas:
 
 ## Open items
 
+- Shell Style "Drop & Burst" is on trial, for plain and Vortex shells only; the owner is to play it
+  before the other five get bursts. Runs in it stay off the leaderboards. The classic style is the
+  default and is also kept as the tag `classic-shells`.
+- `backend/src/index.ts` takes `&seed=` for the Daily's board but is not deployed. Until then the
+  game picks today's runs out of the all-time top 50, so low scores may be missing.
 - Playtest the 2026-12-22 restyle: panels, shell seals, quieter rooms, the scholar's arms (checked frame by frame only)
   and the Shield-Crab's narrower guard (55° each side), also on a TV. Pixel and 8-Bit Mode were only
   checked in screenshots.

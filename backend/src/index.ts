@@ -199,6 +199,12 @@ export default {
       const rawLimit = Number.parseInt(url.searchParams.get("limit") ?? "50", 10);
       const limit = Math.min(Math.max(Number.isFinite(rawLimit) ? rawLimit : 50, 1), 50);
 
+      // The Daily is asked for a day at a time, by that day's seed.
+      const seed = url.searchParams.get("seed");
+      if (seed !== null && !/^[0-9]{1,20}$/.test(seed)) {
+        return json({ error: "invalid seed" }, 400);
+      }
+
       // One board per mode, challenge runs included. A player's current name is shown, and
       // only their best few runs. Old rows have no unique id, so id and name tell them apart.
       const { results } = await env.DB.prepare(
@@ -211,15 +217,15 @@ export default {
                     ORDER BY s.score DESC, s.duration_secs ASC, s.created_at ASC
                   ) AS place
            FROM scores s LEFT JOIN players p ON p.profile_id = s.profile_id
-           WHERE s.mode = ?
+           WHERE s.mode = ?1 AND (?2 IS NULL OR s.seed = ?2)
          )
          SELECT mode, challenge, profile_id, nickname, score, depth, best_combo, duration_secs, seed
          FROM ranked
-         WHERE place <= ?
+         WHERE place <= ?3
          ORDER BY score DESC, duration_secs ASC, created_at ASC
-         LIMIT ?`,
+         LIMIT ?4`,
       )
-        .bind(mode, PLAYER_PLACES, limit)
+        .bind(mode, seed, PLAYER_PLACES, limit)
         .all();
       return json({ entries: results ?? [] });
     }

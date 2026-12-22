@@ -10,22 +10,82 @@ use crate::pedestal::Stage;
 use crate::registry::Reader;
 use crate::shell::{Shell, ShellState};
 use crate::tuning::world as tune;
-use crate::world::Shard;
+use crate::world::{Impact, Shard};
+
+const IMPLODE_SECS: f32 = 0.4;
+/// How much further and harder a Vortex pulls once it is set off.
+const IMPLODE_REACH: f32 = 1.4;
+const IMPLODE_PULL: f32 = 6.0;
 
 /// Where the stand-in skater starts on most pedestals.
 const STAND: Vec2 = Vec2::new(0.0, 3.0);
 
-/// Ricochet and nothing else.
+/// The blast a shell goes off with when another is flown into it.
+#[derive(Debug, Clone, Copy)]
+struct Burst {
+    radius: f32,
+    damage: f32,
+    force: f32,
+}
+
+impl Burst {
+    fn read(params: &mut Reader) -> Self {
+        Self {
+            radius: params.positive("burst_radius"),
+            damage: params.positive("burst_damage"),
+            force: params.positive("burst_force"),
+        }
+    }
+
+    fn go(self, cast: &mut Cast) {
+        cast.world.impacts.push(Impact {
+            pos: cast.shell.pos,
+            radius: self.radius,
+            force: self.force,
+            damage: self.damage,
+            tags: Tags::default(),
+            fuse: 0.0,
+            warn: false,
+            hurts_player: false,
+        });
+    }
+}
+
+/// Ricochet and, when set off, a plain blast.
 #[derive(Debug)]
-pub struct Kinetic;
+pub struct Kinetic {
+    burst: Burst,
+}
+
+impl Default for Kinetic {
+    fn default() -> Self {
+        Self {
+            burst: Burst {
+                radius: 3.0,
+                damage: 1.0,
+                force: 8.0,
+            },
+        }
+    }
+}
 
 impl Kinetic {
-    pub fn make(_params: &mut Reader) -> Box<dyn Hooks> {
-        Box::new(Self)
+    pub fn make(params: &mut Reader) -> Box<dyn Hooks> {
+        Box::new(Self {
+            burst: Burst::read(params),
+        })
     }
 }
 
 impl Hooks for Kinetic {
+    fn bursts(&self) -> bool {
+        true
+    }
+
+    fn on_struck(&mut self, cast: &mut Cast) {
+        self.burst.go(cast);
+    }
+
     fn demo_behavior(&self, stage: &mut Stage) -> Input {
         stage.loop_every(3.4);
         if stage.at(0.0) {
@@ -258,6 +318,9 @@ pub struct Vortex {
     accel: f32,
     /// How fast it left on this flight.
     launch_speed: f32,
+    burst: Burst,
+    /// Once set off, how long it hauls everything in before it goes.
+    implode: Option<f32>,
 }
 
 impl Vortex {
@@ -266,6 +329,8 @@ impl Vortex {
             radius: params.positive("pull_radius"),
             accel: params.positive("pull_accel"),
             launch_speed: 0.0,
+            burst: Burst::read(params),
+            implode: None,
         })
     }
 }
@@ -273,6 +338,19 @@ impl Vortex {
 impl Hooks for Vortex {
     fn on_fire(&mut self, cast: &mut Cast) {
         self.launch_speed = cast.shell.vel.length();
+        self.implode = None;
+    }
+
+    fn bursts(&self) -> bool {
+        true
+    }
+
+    fn on_struck(&mut self, _cast: &mut Cast) {
+        self.implode = Some(IMPLODE_SECS);
+    }
+
+    fn on_recall_start(&mut self, _cast: &mut Cast) {
+        self.implode = None;
     }
 
     fn on_tick(&mut self, cast: &mut Cast, dt: f32) {
@@ -281,7 +359,11 @@ impl Hooks for Vortex {
             return;
         }
         let center = cast.shell.pos;
-        let reach = self.radius * strength;
+        let (reach, accel) = if self.implode.is_some() {
+            (self.radius * IMPLODE_REACH, self.accel * IMPLODE_PULL)
+        } else {
+            (self.radius * strength, self.accel * strength)
+        };
         let near: Vec<u32> = cast
             .world
             .bodies()
@@ -289,8 +371,14 @@ impl Hooks for Vortex {
             .map(|b| b.uid)
             .collect();
         for uid in near {
-            cast.world
-                .pull_toward(uid, center, self.accel * strength * dt);
+            cast.world.pull_toward(uid, center, accel * dt);
+        }
+        if let Some(left) = &mut self.implode {
+            *left -= dt;
+            if *left <= 0.0 {
+                self.implode = None;
+                self.burst.go(cast);
+            }
         }
     }
 

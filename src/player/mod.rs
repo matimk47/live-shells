@@ -33,15 +33,21 @@ const TURN_AWAY_RAD: f32 = 18.0 * std::f32::consts::PI / 180.0;
 const PREVIEW_FADE_OUT_SECS: f32 = 0.09;
 const PREVIEW_FADE_IN_SECS: f32 = 0.07;
 
-/// Player-configurable toggle for the contextual bank-shot aim guide.
+/// How aiming and shells behave, as chosen in the menu.
 #[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
-pub struct AimGuideSetting {
+pub struct PlaySettings {
+    /// Whether holding aim steady shows a one-bounce preview.
     pub bank_preview: bool,
+    /// The shell style on trial (`Tunables::drop_and_burst`) in place of the classic one.
+    pub drop_and_burst: bool,
 }
 
-impl Default for AimGuideSetting {
+impl Default for PlaySettings {
     fn default() -> Self {
-        Self { bank_preview: true }
+        Self {
+            bank_preview: true,
+            drop_and_burst: false,
+        }
     }
 }
 
@@ -142,7 +148,7 @@ pub(crate) fn tick_skater(
 
 pub fn plugin(app: &mut App) {
     app.init_resource::<Time<SkaterClock>>()
-        .init_resource::<AimGuideSetting>()
+        .init_resource::<PlaySettings>()
         .add_systems(PreUpdate, tick_skater)
         .add_systems(Startup, spawn)
         .add_systems(
@@ -814,7 +820,7 @@ fn ground_marks(
     session: Res<Session>,
     style: Res<Style>,
     stick_held: Res<AimStickHeld>,
-    aim_guide: Res<AimGuideSetting>,
+    play: Res<PlaySettings>,
     mut events: MessageReader<SimEvent>,
     mut guide_state: Local<AimGuideState>,
     mut gizmos: Gizmos,
@@ -836,7 +842,7 @@ fn ground_marks(
     // Hide the firing guide immediately while recalling or when no shell is ready.
     let preview = (!game.recall_held).then(|| game.aim_preview()).flatten();
     if let Some(preview) = preview {
-        let ext_alpha = if aim_guide.bank_preview {
+        let ext_alpha = if play.bank_preview {
             guide_state.update(
                 stick_held.0,
                 preview.dir,
