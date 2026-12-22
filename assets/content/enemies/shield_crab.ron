@@ -11,5 +11,5 @@
     look: Crab,
     min_depth: 2,
     color: Some("#E0605A"),
-    params: {"speed": 4.5, "turn_deg_per_sec": 120.0, "armor_half_deg": 75.0},
+    params: {"speed": 4.5, "turn_deg_per_sec": 120.0, "armor_half_deg": 55.0},
 )

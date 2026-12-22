@@ -2,6 +2,10 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Shield-Crab plate (2026-12-22)
+
+- Owner wanted the shield further in front and less curved. It is now a shallow plate ahead of the claws, and it blocks 55° each side instead of 75° so that it stops only what it covers.
+
 ## Machine details on enemies and Wardens (2026-12-22)
 
 - Toothed rings, hinges and lit slits added to every construct except the Heron, which was remodelled the same day. Shapes, sizes and behaviour are unchanged. The Sentinel has no ring because it looked like a Charger from above.

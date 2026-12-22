@@ -401,6 +401,19 @@ pub fn heron(shape: &Shape) -> Vec<Joint> {
 
 /// Only a guard has fixed frontal armour. The Warden's three moving plates
 /// are drawn separately from the angles exposed by the sim.
+/// How far ahead of the middle the Shield-Crab's plate stands, and how far out its edges are.
+const SHIELD_FRONT: f32 = 1.04;
+const SHIELD_REACH: f32 = 1.32;
+
+/// The radius and half angle of a shallow plate whose outer edges lie on the blocking limit,
+/// `half` either side of straight ahead.
+fn shield(half: f32) -> (f32, f32) {
+    let (across, ahead) = half.sin_cos();
+    let (wide, sag) = (SHIELD_REACH * across, SHIELD_FRONT - SHIELD_REACH * ahead);
+    let bend = (wide * wide + sag * sag) / (2.0 * sag);
+    (bend, (wide / bend).asin())
+}
+
 fn crab(p: &mut Model, s: &Style, main: &Paint, guard: Option<f32>) {
     let shell = vec3(1.0, 1.0, 0.79);
     p.add(
@@ -454,12 +467,33 @@ fn crab(p: &mut Model, s: &Style, main: &Paint, guard: Option<f32>) {
         );
     }
     if let Some(half) = guard {
+        let (bend, sweep) = shield(half);
+        let at = |y| vec3(0.0, y, bend - SHIELD_FRONT);
         for (mat, inside, outside, height, y) in [
-            (&s.ink, 0.86, 1.0, 0.63, 0.43),
-            (&s.brass, 0.84, 1.025, 0.11, 0.78),
-            (&s.gold, 0.98, 1.01, 0.07, 0.29),
+            (&s.ink, -0.13, 0.0, 0.68, 0.44),
+            (&s.brass, -0.15, 0.025, 0.11, 0.81),
+            (&s.gold, -0.02, 0.01, 0.07, 0.29),
         ] {
-            p.add(mat, arc(8, half, inside, outside, height), Vec3::Y * y);
+            let plate = arc(6, sweep, bend + inside, bend + outside, height);
+            p.add(mat, plate, at(y));
+        }
+        // A boss in the middle and a bronze stile down each edge.
+        p.strut(
+            &s.brass,
+            vec3(0.0, 0.5, 0.02 - SHIELD_FRONT),
+            vec3(0.0, 0.5, -0.07 - SHIELD_FRONT),
+            0.17,
+            0.11,
+        );
+        for side in [-1.0_f32, 1.0] {
+            let edge = radial(half * side) * (SHIELD_REACH - 0.06);
+            p.strut(
+                &s.brass,
+                edge + Vec3::Y * 0.08,
+                edge + Vec3::Y * 0.84,
+                0.09,
+                0.09,
+            );
         }
         // A winding wheel let into the back, still warm.
         let hub = vec3(0.0, 0.98, 0.07);
@@ -901,4 +935,22 @@ fn trap(p: &mut Model, s: &Style, main: &Paint, reach: f32, r: f32) {
         p.strut(&s.timber, end, loop_at, 0.041, 0.041);
     }
     p.add(&s.brass, gem(0.13, 0.33), loop_at);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_crabs_plate_ends_where_it_stops_blocking() {
+        let half = 55.0_f32.to_radians();
+        let (bend, sweep) = shield(half);
+        let edge = vec3(
+            bend * sweep.sin(),
+            0.0,
+            bend - SHIELD_FRONT - bend * sweep.cos(),
+        );
+        assert!((edge.x.atan2(-edge.z) - half).abs() < 1e-4);
+        assert!(bend > 1.8, "shallower than the body it covers");
+    }
 }
