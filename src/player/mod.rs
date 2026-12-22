@@ -299,30 +299,27 @@ fn coat(s: &Style) -> Model {
             &[(y, r - 0.02), (y + 0.03, r), (y + 0.1, r - 0.045)],
         );
     }
-    // The hood's cape lies over the shoulders, pointed down the back as a doctor's does.
-    let cape = Transform::from_xyz(0.0, 0.0, 0.035).with_scale(vec3(1.0, 1.0, 1.1));
+    // A dark gorget closes the armour at the neck and stops short of the hood.
+    let neck = Transform::from_xyz(0.0, 0.0, 0.035).with_scale(vec3(1.0, 1.0, 1.1));
+    p.put(&s.brass, profile(10, &[(1.005, 0.36), (1.03, 0.365)]), neck);
     p.put(
-        &s.brass,
-        profile(10, &[(1.005, 0.36), (1.035, 0.365)]),
-        cape,
+        &s.slate,
+        profile(10, &[(1.025, 0.35), (1.06, 0.31), (1.105, 0.21)]),
+        neck,
     );
-    p.put(
-        &s.player,
-        profile(10, &[(1.03, 0.355), (1.08, 0.33), (1.17, 0.24)]),
-        cape,
-    );
+    p.put(&s.ink, profile(8, &[(1.09, 0.16), (1.2, 0.15)]), neck);
     // A keel up the breastplate with a lit seam, and the end of a stole hung below the belt.
     p.strut(
         &s.brass,
         vec3(0.0, 0.78, -0.27),
-        vec3(0.0, 1.03, -0.365),
+        vec3(0.0, 0.985, -0.35),
         0.06,
         0.085,
     );
     p.strut(
         &s.shell_next,
         vec3(0.0, 0.84, -0.34),
-        vec3(0.0, 0.98, -0.415),
+        vec3(0.0, 0.95, -0.4),
         0.02,
         0.03,
     );
