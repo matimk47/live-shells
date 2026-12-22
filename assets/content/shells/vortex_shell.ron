@@ -9,11 +9,5 @@
     mass: 0.8,
     max_bounces: 3,
     color: Some("#9A6BFF"),
-    params: {
-        "pull_radius": 4.5,
-        "pull_accel": 16.0,
-        "burst_radius": 3.0,
-        "burst_damage": 1.0,
-        "burst_force": 6.0,
-    },
+    params: {"pull_radius": 4.5, "pull_accel": 16.0},
 )

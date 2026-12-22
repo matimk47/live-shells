@@ -142,7 +142,7 @@ fn draw(
                 trail.samples.push_back(Sample { pos, age: 0.0 });
             }
             trail.recalling = shell.state == ShellState::Recalling;
-            trail.hot = shell.supercharged || shell.overdrive || shell.heat > 0.0;
+            trail.hot = shell.is_hot();
             trail.color = if trail.hot {
                 gold
             } else if trail.recalling {

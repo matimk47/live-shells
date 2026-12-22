@@ -5,7 +5,7 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use sim::shell::ShellState;
+use sim::shell::{MAX_CHAIN, ShellState};
 use sim::tuning::shell as tune;
 
 use crate::GameContent;
@@ -257,7 +257,7 @@ fn animate(
             continue;
         };
         let is_next = next == Some(view.index);
-        let mut scale = 1.0;
+        let scale;
         let position = match shell.state {
             ShellState::Idle | ShellState::Caught => {
                 let goal = if is_next {
@@ -279,6 +279,8 @@ fn animate(
                 player + view.offset
             }
             _ => {
+                // Swells with every bounce that adds to its blow.
+                scale = 1.0 + 0.16 * shell.chain.min(MAX_CHAIN) as f32;
                 let out = shell.prev_pos.lerp(shell.pos, alpha);
                 view.offset = (out - player).clamp_length_max(ORBIT_RADIUS);
                 out
@@ -295,7 +297,7 @@ fn animate(
             Quat::from_rotation_y(elapsed * 1.65 + view.index as f32) * Quat::from_rotation_x(0.35);
         placed[view.index] = position;
 
-        let (tint, strength) = if shell.supercharged || shell.overdrive || shell.heat > 0.0 {
+        let (tint, strength) = if shell.is_hot() {
             (LinearRgba::from(Color::srgb(1.0, 0.72, 0.22)), 1.5)
         } else if matches!(shell.state, ShellState::Recalling) {
             (LinearRgba::from(Color::srgb(1.0, 0.45, 0.22)), 1.3)
@@ -308,30 +310,30 @@ fn animate(
         glows.air(transform.translation, 1.15 * reach, tint, 0.5 * strength);
         glows.floor(position, 2.0 * reach, tint, 0.14 * strength);
 
-        let (emissive, kind, intensity) =
-            if shell.supercharged || shell.overdrive || shell.heat > 0.0 {
-                (
-                    LinearRgba::new(1.8, 1.35, 0.35, 1.0),
-                    EditionKind::Polychrome.index(),
-                    1.75,
-                )
-            } else if matches!(shell.state, ShellState::Recalling) {
-                (
-                    LinearRgba::new(1.6, 0.65, 0.35, 1.0),
-                    EditionKind::Holographic.index(),
-                    1.55,
-                )
-            } else {
-                (
-                    LinearRgba::from(view.base_color) * if is_next { 0.9 } else { 0.5 },
-                    view.base_kind.index(),
-                    if is_next {
-                        view.base_intensity * 1.4
-                    } else {
-                        view.base_intensity
-                    },
-                )
-            };
+        let (emissive, kind, intensity) = if shell.is_hot() {
+            (
+                LinearRgba::new(1.8, 1.35, 0.35, 1.0)
+                    * (1.0 + 0.3 * shell.chain.min(MAX_CHAIN) as f32),
+                EditionKind::Polychrome.index(),
+                1.75,
+            )
+        } else if matches!(shell.state, ShellState::Recalling) {
+            (
+                LinearRgba::new(1.6, 0.65, 0.35, 1.0),
+                EditionKind::Holographic.index(),
+                1.55,
+            )
+        } else {
+            (
+                LinearRgba::from(view.base_color) * if is_next { 0.9 } else { 0.5 },
+                view.base_kind.index(),
+                if is_next {
+                    view.base_intensity * 1.4
+                } else {
+                    view.base_intensity
+                },
+            )
+        };
         let mat_dirty = editions.get(&view.edition).is_some_and(|m| {
             m.base.emissive != emissive
                 || m.extension.data.params.x != kind
@@ -343,8 +345,7 @@ fn animate(
             mat.extension.data.params.y = intensity;
         }
         if let Ok(mut light) = lights.get_mut(view.light) {
-            let (col, base_lm, range) = if shell.supercharged || shell.overdrive || shell.heat > 0.0
-            {
+            let (col, base_lm, range) = if shell.is_hot() {
                 (Color::srgb(1.0, 0.78, 0.28), 115_000.0, 10.5)
             } else if matches!(shell.state, ShellState::Recalling) {
                 (Color::srgb(1.0, 0.48, 0.26), 95_000.0, 9.5)

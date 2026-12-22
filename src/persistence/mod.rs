@@ -812,7 +812,7 @@ pub struct Video {
     /// Whether holding the right stick steady expands the aim guide into a one-bounce preview.
     pub bank_preview: bool,
     /// The shell style on trial, in place of the classic one.
-    pub drop_and_burst: bool,
+    pub guided_bounces: bool,
 }
 
 impl Default for Video {
@@ -823,7 +823,7 @@ impl Default for Video {
             retro: false,
             shake: 1.0,
             bank_preview: true,
-            drop_and_burst: false,
+            guided_bounces: false,
         }
     }
 }
@@ -835,13 +835,13 @@ fn settings_path() -> Option<PathBuf> {
 
 fn encode_settings(video: &Video) -> String {
     format!(
-        "frame_cap={}\npixel_mode={}\nretro={}\nscreenshake={}\nbank_preview={}\ndrop_and_burst={}\n",
+        "frame_cap={}\npixel_mode={}\nretro={}\nscreenshake={}\nbank_preview={}\nguided_bounces={}\n",
         video.frame_cap.map_or(0, NonZeroU32::get),
         video.pixel,
         video.retro,
         video.shake,
         video.bank_preview,
-        video.drop_and_burst,
+        video.guided_bounces,
     )
 }
 
@@ -854,7 +854,7 @@ fn decode_settings(text: &str) -> Video {
             "pixel_mode" => video.pixel = value == "true",
             "retro" => video.retro = value == "true",
             "bank_preview" => video.bank_preview = value != "false",
-            "drop_and_burst" => video.drop_and_burst = value == "true",
+            "guided_bounces" => video.guided_bounces = value == "true",
             "screenshake" => {
                 if let Ok(shake) = value.parse::<f32>()
                     && shake.is_finite()
@@ -932,7 +932,7 @@ mod tests {
                 retro: false,
                 shake: 0.45,
                 bank_preview: false,
-                drop_and_burst: true,
+                guided_bounces: true,
             },
             Video {
                 frame_cap: NonZeroU32::new(1),
@@ -940,7 +940,7 @@ mod tests {
                 retro: true,
                 shake: 0.0,
                 bank_preview: true,
-                drop_and_burst: false,
+                guided_bounces: false,
             },
         ] {
             assert_eq!(decode_settings(&encode_settings(&video)), video);

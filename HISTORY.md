@@ -2,6 +2,13 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Guided bounces, on trial (2026-12-22)
+
+- Owner on drop and burst: no difference in gameplay, fights end first; the fun was in bounces, which were never reliable. Drop and burst is removed (it is in `4d3b79b`).
+- `Tunables::guided_bounces` (menu: Video, Shell Style; demos: `--guided`): a bounce turns to a foe near its heading and picks its speed back up, each bounce adds one more blow's worth up to four, foes have twice the health and Wardens half as much again. A recall starts the count again.
+- Four foes, plain shells, aimed by a script: bank shots took 4.9 s against 3.8 s for straight ones in the classic style, 3.5 s against 4.2 s guided, and random fire 10.5 s. Heavy Slug barely gains (5.9 s against 5.5 s): it stops after one bounce.
+- The Daily board's server change is deployed.
+
 ## Drop and burst, on trial (2026-12-22)
 
 - Owner: combos are hard, spamming is easier. Measured: two quick shots kill in about 0.5 s, while a plain shell comes to rest a median 23.5 m from what it hit, after 2.4 s, so no setup is ever in time or in place.

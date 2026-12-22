@@ -159,7 +159,7 @@ fn draw(showcase: Res<Showcase>, style: Res<Style>, mut gizmos: Gizmos) {
             if matches!(shell.state, ShellState::Idle) {
                 continue;
             }
-            let tint = if shell.supercharged || shell.overdrive || shell.heat > 0.0 {
+            let tint = if shell.is_hot() {
                 Color::srgb(1.0, 0.82, 0.4)
             } else {
                 kit.color.map_or(style.shell_color, color)

@@ -30,8 +30,6 @@ pub trait Hooks: Debug + Send + Sync {
     fn on_fire(&mut self, _cast: &mut Cast) {}
     fn on_bounce(&mut self, _cast: &mut Cast) {}
     fn on_hit(&mut self, _cast: &mut Cast, _uid: u32) {}
-    /// Another shell has flown into this one where it lies. Only for shells that `bursts`.
-    fn on_struck(&mut self, _cast: &mut Cast) {}
     fn on_settle(&mut self, _cast: &mut Cast) {}
     fn on_recall_start(&mut self, _cast: &mut Cast) {}
     fn on_recall_tick(&mut self, _cast: &mut Cast, _dt: f32) {}
@@ -50,11 +48,6 @@ pub trait Hooks: Debug + Send + Sync {
 
     /// Whether a shell of this kind holds one end of a wire of its own.
     fn strings_wire(&self) -> bool {
-        false
-    }
-
-    /// Whether another shell can set this one off (`Tunables::drop_and_burst`).
-    fn bursts(&self) -> bool {
         false
     }
 

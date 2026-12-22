@@ -251,7 +251,7 @@ fn step(time: Res<Time>, mut stages: ResMut<Stages>) {
 }
 
 fn boosted(shell: &Shell) -> bool {
-    shell.supercharged || shell.overdrive || shell.heat > 0.0
+    shell.is_hot()
 }
 
 /// Draws every stage: solid pieces for the things on it, lines for tails and effects.

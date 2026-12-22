@@ -8,9 +8,9 @@ use crate::aim;
 use crate::arena::Arena;
 use crate::behaviors::{enemies::Dummy, shells::Kinetic};
 use crate::catch::CatchWindow;
-use crate::collision::{reflect, segment_touches_circle};
+use crate::collision::reflect;
 use crate::content::{DecorKind, ShapeDefinition, Tag, WallKind};
-use crate::entity::{Behavior, Body, Ink, Mark, Peer, Tags};
+use crate::entity::{Behavior, Body, Mark, Peer, Tags};
 use crate::hooks::{Cast, Hooks};
 use crate::modes::ChallengeSeal;
 use crate::nav::NavField;
@@ -18,8 +18,8 @@ use crate::player::Player;
 use crate::props::{self, Prop};
 use crate::registry::Catalog;
 use crate::shell::{
-    FLIGHT_FAILSAFE_SECS, Flight, GLIDE_DRAG, MIRROR_SPEED_MULT, SUPERCHARGE_SPEED, Shell,
-    ShellState, recall_speed,
+    FLIGHT_FAILSAFE_SECS, Flight, GLIDE_DRAG, GUIDED_SPEED, MIRROR_SPEED_MULT, SUPERCHARGE_SPEED,
+    Shell, ShellState, WALL_CONE, guide, recall_speed,
 };
 use crate::tuning::{input as buffer, player, shell, world as rules};
 use crate::world::World;
@@ -29,10 +29,9 @@ pub const STEP_HZ: f64 = 120.0;
 /// Default combo decay window for timed modes (Endless defaults to `None`: resets only on hit).
 pub const COMBO_WINDOW_SECS: f32 = 6.0;
 
-/// How near a shell must fly to one lying about to set it off. Generous: aiming at the foe
-/// it fell beside should do.
-const SET_OFF_REACH: f32 = 1.3;
-const ARMED_RING: f32 = 0.75;
+/// How much tougher foes are when bounces are guided and add up.
+const GUIDED_HEALTH: f32 = 2.0;
+const GUIDED_WARDEN_HEALTH: f32 = 1.5;
 /// Speed taken from the skater by each shot.
 const RECOIL_SPEED: f32 = 2.5;
 /// A skater moving at least this fast, this squarely into a returning shell, catches it
@@ -55,8 +54,8 @@ pub struct Tunables {
     pub ricochet_only: bool,
     /// Challenge Seal (`Conductive`): every shell delivers shock on impact.
     pub force_conductive: bool,
-    /// On trial: a shell falls where it hits, and another flown into it sets it off.
-    pub drop_and_burst: bool,
+    /// On trial: bounces bend towards foes and add to the blow, and foes are tougher.
+    pub guided_bounces: bool,
     /// What every point scored is multiplied by, in percent. Challenge Seals raise it.
     pub score_percent: u32,
 }
@@ -71,7 +70,7 @@ impl Default for Tunables {
             combo_decay_secs: None,
             ricochet_only: false,
             force_conductive: false,
-            drop_and_burst: false,
+            guided_bounces: false,
             score_percent: 100,
         }
     }
@@ -258,7 +257,7 @@ impl Default for Kit {
         Self {
             id: "kinetic_standard".into(),
             color: None,
-            hooks: Box::new(Kinetic::default()),
+            hooks: Box::new(Kinetic),
         }
     }
 }
@@ -482,6 +481,16 @@ impl Game {
         body.pos = self.arena.recover(pos, room);
         body.prev_pos = body.pos;
         body.facing = facing.normalize_or(Vec2::Y);
+        if self.tunables.guided_bounces && body.foe {
+            let warden = catalog.content.wardens.iter().any(|w| w.id == id);
+            let more = if warden {
+                GUIDED_WARDEN_HEALTH
+            } else {
+                GUIDED_HEALTH
+            };
+            body.health = (body.health * more).round();
+            body.max_health = body.health;
+        }
         Some(self.world.spawn(body, mind))
     }
 
@@ -593,6 +602,7 @@ impl Game {
     /// straight bank previews for curved shells.
     pub fn aim_preview(&self) -> Option<AimPreview> {
         const EXIT_PREVIEW_LEN: f32 = 3.0;
+        const GUIDED_PREVIEW_LEN: f32 = 16.0;
         const SURFACE_STEP: f32 = 0.4;
         const STILL_SPEED_SQ: f32 = 0.05;
 
@@ -694,8 +704,26 @@ impl Game {
             return Some(AimPreview { dir, bank: None });
         };
 
-        let exit_dir = reflect(dir, normal).normalize_or_zero();
         let speed_at_bounce = (speed - drag * travelled).max(0.0);
+        let off = reflect(dir, normal) * speed_at_bounce;
+        let turned = self
+            .tunables
+            .guided_bounces
+            .then(|| {
+                let least = GUIDED_SPEED * shell.stats.speed_scale * speed_scale;
+                guide(
+                    &self.arena,
+                    &self.world,
+                    bounce,
+                    off,
+                    least,
+                    WALL_CONE,
+                    skip_uid,
+                )
+            })
+            .flatten();
+        let exit_dir = turned.unwrap_or(off).normalize_or_zero();
+        let speed_at_bounce = turned.map_or(speed_at_bounce, Vec2::length);
         let (exit_speed, exit_drag) = if is_mirror {
             (speed_at_bounce * MIRROR_SPEED_MULT, drag)
         } else {
@@ -706,12 +734,18 @@ impl Game {
             };
             (speed_at_bounce, next_drag)
         };
+        // Shown all the way to a foe it will turn to.
+        let exit_len = if turned.is_some() {
+            GUIDED_PREVIEW_LEN
+        } else {
+            EXIT_PREVIEW_LEN
+        };
         let exit_range = if exit_speed <= settle || exit_dir == Vec2::ZERO {
             0.0
         } else if exit_drag > 0.0 {
-            ((exit_speed - settle) / exit_drag).min(EXIT_PREVIEW_LEN)
+            ((exit_speed - settle) / exit_drag).min(exit_len)
         } else {
-            EXIT_PREVIEW_LEN
+            exit_len
         };
 
         let mut exit_end = None;
@@ -827,13 +861,6 @@ impl Game {
         let peers = self.peers();
         for (shell, kit) in self.shells.iter().zip(&self.kits) {
             kit.hooks.marks(shell, &peers, self.player.pos, &mut marks);
-        }
-        for index in (0..self.shells.len()).filter(|&i| self.is_armed(i)) {
-            marks.push(Mark::Ring {
-                center: self.shells[index].pos,
-                radius: ARMED_RING + 0.08 * (self.time * 5.0).sin(),
-                ink: Ink::Shimmer,
-            });
         }
         for kit in &self.mods {
             for shell in &self.shells {
@@ -1204,7 +1231,7 @@ impl Game {
             speed_scale,
             ricochet_only: self.tunables.ricochet_only,
             force_conductive: self.tunables.force_conductive,
-            drops: self.tunables.drop_and_burst && self.kits[index].hooks.bursts(),
+            guided: self.tunables.guided_bounces,
             events,
         };
         self.shells[index].leave_muzzle(index, &mut flight);
@@ -1234,16 +1261,11 @@ impl Game {
                 speed_scale: self.tunables.speed_scale,
                 ricochet_only: self.tunables.ricochet_only,
                 force_conductive: self.tunables.force_conductive,
-                drops: self.tunables.drop_and_burst && self.kits[index].hooks.bursts(),
+                guided: self.tunables.guided_bounces,
                 events,
             };
             self.shells[index].step(index, dt, &mut flight);
             self.dispatch(index, start, events);
-            if self.tunables.drop_and_burst
-                && matches!(before, ShellState::Launched | ShellState::Flying)
-            {
-                self.set_off(index, events);
-            }
             if self.shells[index].state == ShellState::Recalling {
                 self.hook(index, events, |h, cast| h.on_recall_tick(cast, dt));
             }
@@ -1265,30 +1287,6 @@ impl Game {
                 }
             }
             self.hook(index, events, |h, cast| h.on_tick(cast, dt));
-        }
-    }
-
-    /// Whether the shell in `index` is lying where another can set it off.
-    fn is_armed(&self, index: usize) -> bool {
-        let shell = &self.shells[index];
-        self.tunables.drop_and_burst
-            && shell.state == ShellState::Sitting
-            && !shell.spent
-            && self.kits[index].hooks.bursts()
-    }
-
-    /// Bursts every armed shell the one in `flying` passed this step.
-    fn set_off(&mut self, flying: usize, events: &mut Vec<Event>) {
-        let (from, to) = (self.shells[flying].prev_pos, self.shells[flying].pos);
-        for index in 0..self.shells.len() {
-            if index == flying
-                || !self.is_armed(index)
-                || !segment_touches_circle(from, to, self.shells[index].pos, SET_OFF_REACH)
-            {
-                continue;
-            }
-            self.shells[index].spent = true;
-            self.hook(index, events, |h, cast| h.on_struck(cast));
         }
     }
 

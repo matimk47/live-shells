@@ -2076,8 +2076,8 @@ fn row_value(
                 "Short Dashes".into()
             }
         }
-        MenuRow::ShellStyle => if play.drop_and_burst {
-            "Drop & Burst"
+        MenuRow::ShellStyle => if play.guided_bounces {
+            "Guided Bounces"
         } else {
             "Classic"
         }
@@ -2184,7 +2184,7 @@ fn apply_adjust(
         MenuRow::PixelMode => pixel_mode.toggle_pixel(),
         MenuRow::Retro => pixel_mode.toggle_retro(),
         MenuRow::AimGuide => play.bank_preview = !play.bank_preview,
-        MenuRow::ShellStyle => play.drop_and_burst = !play.drop_and_burst,
+        MenuRow::ShellStyle => play.guided_bounces = !play.guided_bounces,
         MenuRow::Screenshake => cycle_shake(shake, dir),
         MenuRow::Resume
         | MenuRow::Video
@@ -2923,7 +2923,7 @@ fn activate_row(
         MenuRow::PixelMode => pixel_mode.toggle_pixel(),
         MenuRow::Retro => pixel_mode.toggle_retro(),
         MenuRow::AimGuide => play.bank_preview = !play.bank_preview,
-        MenuRow::ShellStyle => play.drop_and_burst = !play.drop_and_burst,
+        MenuRow::ShellStyle => play.guided_bounces = !play.guided_bounces,
         MenuRow::Video => menu.turn_to(MenuPage::Video, MenuRow::PixelMode),
         MenuRow::Profile => menu.turn_to(MenuPage::Profile, MenuRow::ActiveProfile),
         MenuRow::Stats => {
@@ -3075,7 +3075,7 @@ fn sync_overlay(
             Some(MenuRow::CloakColor) => crate::wardrobe::cloak_hints(profile),
             Some(MenuRow::ShaderFinish) => crate::wardrobe::finish_hints(profile),
             Some(MenuRow::ShellStyle) => {
-                "On trial, plain and Vortex shells only: shells fall where they hit, and\nanother shot bursts them. Runs played this way stay off the leaderboards.".into()
+                "On trial: bounces bend towards enemies and each one hits harder. Enemies are\ntougher from the next chamber on. Runs played this way stay off the leaderboards.".into()
             }
             _ if menu.preview(&session) => "Choose a look · Changes save automatically".into(),
             _ => String::new(),
