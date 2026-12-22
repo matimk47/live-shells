@@ -9,5 +9,6 @@
     look: Pebble,
     color: Some("#8E6FC1"),
     cluster: 6,
+    volley: Some((every_secs: 5.0, count: 1)),
     params: {"speed": 4.1},
 )

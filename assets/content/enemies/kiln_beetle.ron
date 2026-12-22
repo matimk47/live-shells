@@ -11,6 +11,7 @@
     min_depth: 6,
     per_room: 1,
     color: Some("#8E55B5"),
+    volley: Some((every_secs: 3.0, count: 3, spread_deg: 16.0)),
     params: {
         "speed": 2.4,
         "tip_secs": 0.8,

@@ -992,7 +992,8 @@ impl World {
                     return false;
                 }
             }
-            if (!shot.friendly || self.seals.has(ChallengeSeal::HazardDamage))
+            if !player.rolling()
+                && (!shot.friendly || self.seals.has(ChallengeSeal::HazardDamage))
                 && shot.pos.distance_squared(player.pos)
                     <= (player_tune::RADIUS + tune::SHOT_RADIUS).powi(2)
             {
@@ -1006,7 +1007,10 @@ impl World {
                     <= (player_tune::RADIUS + tune::SHOT_RADIUS + NEAR_MISS_MARGIN).powi(2)
             {
                 shot.near_missed = true;
-                player.grace = player.grace.max(tune::NEAR_MISS_GRACE_SECS);
+                // A roll is protection enough by itself.
+                if !player.rolls {
+                    player.grace = player.grace.max(tune::NEAR_MISS_GRACE_SECS);
+                }
                 events.push(Event::NearMiss { pos: player.pos });
             }
             shot.left > 0.0
@@ -1172,7 +1176,10 @@ impl World {
                 && beam_dist <= player_tune::RADIUS + 0.16 + NEAR_MISS_MARGIN
             {
                 self.near_miss_cooldown = NEAR_MISS_COOLDOWN_SECS;
-                player.grace = player.grace.max(tune::NEAR_MISS_GRACE_SECS);
+                // A roll is protection enough by itself.
+                if !player.rolls {
+                    player.grace = player.grace.max(tune::NEAR_MISS_GRACE_SECS);
+                }
                 events.push(Event::NearMiss { pos: player.pos });
             }
             for e in &self.entities {

@@ -89,7 +89,8 @@ struct Args {
     /// Start in Pixel Mode.
     pixel: bool,
     /// Demo in the shell style on trial.
-    telepathy: bool,
+    gunplay: bool,
+    fresh_shells: bool,
     up_close: bool,
     /// Start in 8-bit mode.
     retro: bool,
@@ -141,7 +142,8 @@ impl Args {
                 "--hour" => parsed.hour = Some(number(&arg, args.next())?),
                 "--title" => parsed.title = true,
                 "--cleared" => parsed.cleared = true,
-                "--telepathy" => parsed.telepathy = true,
+                "--gunplay" => parsed.gunplay = true,
+                "--fresh-shells" => parsed.fresh_shells = true,
                 "--up-close" => parsed.up_close = true,
                 "--pixel" => parsed.pixel = true,
                 "--retro" => parsed.retro = true,
@@ -326,7 +328,7 @@ fn main() -> AppExit {
             || (!args.hub && args.seals.is_some()))
     {
         // The room is filled before the first frame sets the style.
-        session.game.tunables.up_close = args.demo && (args.telepathy || args.up_close);
+        session.game.tunables.up_close = args.demo && (args.gunplay || args.up_close);
         session.jump(&catalog, args.region, args.depth, args.room.as_deref());
     }
     if args.demo && args.all_shells {
@@ -414,10 +416,11 @@ fn main() -> AppExit {
     }
 
     let mut app = App::new();
-    if args.demo && (args.telepathy || args.up_close) {
+    if args.demo && (args.gunplay || args.up_close) {
         app.insert_resource(player::PlaySettings {
-            style: if args.telepathy {
-                player::ShellStyle::Telepathy
+            fresh_shells: args.fresh_shells,
+            style: if args.gunplay {
+                player::ShellStyle::Gunplay
             } else {
                 player::ShellStyle::UpClose
             },

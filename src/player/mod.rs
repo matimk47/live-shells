@@ -40,18 +40,18 @@ pub enum ShellStyle {
     Classic,
     /// Classic rules with slower shells, nearer foes, a wider view and heavier blows.
     UpClose,
-    /// The same, with one shell sent on by firing again (`Tunables::telepathy`).
-    Telepathy,
+    /// A full clip, a roll through bullets and a timed reload (`Tunables::gunplay`).
+    Gunplay,
 }
 
 impl ShellStyle {
-    const ALL: [Self; 3] = [Self::Classic, Self::UpClose, Self::Telepathy];
+    const ALL: [Self; 3] = [Self::Classic, Self::UpClose, Self::Gunplay];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Classic => "Classic",
             Self::UpClose => "Up Close",
-            Self::Telepathy => "Telepathy",
+            Self::Gunplay => "Roll & Reload",
         }
     }
 
@@ -59,7 +59,7 @@ impl ShellStyle {
         match self {
             Self::Classic => "classic",
             Self::UpClose => "up_close",
-            Self::Telepathy => "telepathy",
+            Self::Gunplay => "gunplay",
         }
     }
 
@@ -75,8 +75,9 @@ impl ShellStyle {
 
 /// The slowest that shells can be set to fly, as a share of their classic speed.
 pub const SLOWEST_SHELLS: f32 = 0.4;
-/// How fast they fly outside the classic style until the player says otherwise.
+/// How fast they fly in the Up Close style until the player says otherwise.
 pub const DEFAULT_SHELL_SPEED: f32 = 0.9;
+const GUN_SHELL_SPEED: f32 = 1.25;
 
 /// How aiming and shells behave, as chosen in the menu.
 #[derive(Resource, Clone, Copy, PartialEq, Debug)]
@@ -84,17 +85,19 @@ pub struct PlaySettings {
     /// Whether holding aim steady shows a one-bounce preview.
     pub bank_preview: bool,
     pub style: ShellStyle,
-    /// Share of their classic speed at which shells fly in the styles on trial.
+    /// Share of their classic speed at which shells fly in the Up Close style.
     pub shell_speed: f32,
+    /// Gunplay reloads with new shells rather than calling the spent ones back.
+    pub fresh_shells: bool,
 }
 
 impl PlaySettings {
-    /// The speed in force: the classic style always plays at full speed.
+    /// The speed in force: only the Up Close style has a choice.
     pub fn speed(&self) -> f32 {
-        if self.style == ShellStyle::Classic {
-            1.0
-        } else {
-            self.shell_speed
+        match self.style {
+            ShellStyle::Classic => 1.0,
+            ShellStyle::UpClose => self.shell_speed,
+            ShellStyle::Gunplay => GUN_SHELL_SPEED,
         }
     }
 
@@ -110,6 +113,7 @@ impl Default for PlaySettings {
             bank_preview: true,
             style: ShellStyle::Classic,
             shell_speed: DEFAULT_SHELL_SPEED,
+            fresh_shells: false,
         }
     }
 }
@@ -1033,7 +1037,7 @@ fn ground_marks(
 
     // The ring refills as the dash recharges and vanishes when ready.
     if game.player.cooldown_left > 0.0 {
-        let ready = 1.0 - game.player.cooldown_left / tune::DASH_COOLDOWN_SECS;
+        let ready = 1.0 - game.player.cooldown_left / game.player.dash_cooldown();
         let segments = (ready * 32.0).ceil().max(1.0) as usize;
         gizmos.linestrip(
             (0..=segments).map(|i| {
@@ -1199,7 +1203,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_styles_on_trial_slow_the_shells() {
+    fn only_up_close_has_a_choice_of_shell_speed() {
         let mut play = PlaySettings::default();
         assert_eq!((play.style, play.speed()), (ShellStyle::Classic, 1.0));
         play.style = play.style.step(1);
@@ -1212,8 +1216,8 @@ mod tests {
             play.step_speed(1);
         }
         assert_eq!(play.speed(), 1.0);
-        assert_eq!(ShellStyle::Classic.step(-1), ShellStyle::Telepathy);
-        assert_eq!(ShellStyle::Telepathy.step(1), ShellStyle::Classic);
+        assert_eq!(ShellStyle::Classic.step(-1), ShellStyle::Gunplay);
+        assert_eq!(ShellStyle::Gunplay.step(1), ShellStyle::Classic);
     }
     use sim::arena::Arena;
     use sim::game::Game;

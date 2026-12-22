@@ -11,5 +11,6 @@
     look: Crab,
     min_depth: 2,
     color: Some("#E0605A"),
+    volley: Some((every_secs: 3.2, count: 5, spread_deg: 18.0)),
     params: {"speed": 4.5, "turn_deg_per_sec": 120.0, "armor_half_deg": 55.0},
 )

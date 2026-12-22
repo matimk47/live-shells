@@ -814,8 +814,10 @@ pub struct Video {
     /// Whether holding the right stick steady expands the aim guide into a one-bounce preview.
     pub bank_preview: bool,
     pub style: ShellStyle,
-    /// Share of their classic speed at which shells fly in the styles on trial.
+    /// Share of their classic speed at which shells fly in the Up Close style.
     pub shell_speed: f32,
+    /// Gunplay reloads with new shells rather than calling the spent ones back.
+    pub fresh_shells: bool,
 }
 
 impl Default for Video {
@@ -828,6 +830,7 @@ impl Default for Video {
             bank_preview: true,
             style: ShellStyle::Classic,
             shell_speed: DEFAULT_SHELL_SPEED,
+            fresh_shells: false,
         }
     }
 }
@@ -839,7 +842,7 @@ fn settings_path() -> Option<PathBuf> {
 
 fn encode_settings(video: &Video) -> String {
     format!(
-        "frame_cap={}\npixel_mode={}\nretro={}\nscreenshake={}\nbank_preview={}\nshell_style={}\nshell_speed={}\n",
+        "frame_cap={}\npixel_mode={}\nretro={}\nscreenshake={}\nbank_preview={}\nshell_style={}\nshell_speed={}\nfresh_shells={}\n",
         video.frame_cap.map_or(0, NonZeroU32::get),
         video.pixel,
         video.retro,
@@ -847,6 +850,7 @@ fn encode_settings(video: &Video) -> String {
         video.bank_preview,
         video.style.key(),
         video.shell_speed,
+        video.fresh_shells,
     )
 }
 
@@ -860,6 +864,7 @@ fn decode_settings(text: &str) -> Video {
             "retro" => video.retro = value == "true",
             "bank_preview" => video.bank_preview = value != "false",
             "shell_style" => video.style = ShellStyle::from_key(value).unwrap_or_default(),
+            "fresh_shells" => video.fresh_shells = value == "true",
             "shell_speed" => {
                 if let Ok(speed) = value.parse::<f32>()
                     && speed.is_finite()
@@ -944,8 +949,9 @@ mod tests {
                 retro: false,
                 shake: 0.45,
                 bank_preview: false,
-                style: ShellStyle::Telepathy,
+                style: ShellStyle::Gunplay,
                 shell_speed: 0.4,
+                fresh_shells: true,
             },
             Video {
                 frame_cap: NonZeroU32::new(1),
@@ -955,6 +961,7 @@ mod tests {
                 bank_preview: true,
                 style: ShellStyle::UpClose,
                 shell_speed: 1.0,
+                fresh_shells: false,
             },
         ] {
             assert_eq!(decode_settings(&encode_settings(&video)), video);

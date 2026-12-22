@@ -8,6 +8,9 @@ pub mod player {
     pub const DASH_SPEED: f32 = 19.0;
     pub const DASH_SECS: f32 = 0.18;
     pub const DASH_COOLDOWN_SECS: f32 = 0.85;
+    /// A roll, in the gunplay style, takes the place of the dash.
+    pub const ROLL_SECS: f32 = 0.3;
+    pub const ROLL_COOLDOWN_SECS: f32 = 0.6;
     pub const SHIELD_PETALS: u32 = 3;
     pub const HIT_SLOWMO_SECS: f32 = 0.45;
 }

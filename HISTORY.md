@@ -2,6 +2,14 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Roll & Reload, on trial (2026-12-22)
+
+- Owner: Up Close is sluggish, camera good; wants Enter the Gungeon's core of shoot, roll, reload, with the reload on recall, and is not sure recall should stay. Telepathy is removed (it is in `53c2017`).
+- `Tunables::gunplay` (menu: Video, Shell Style; demos: `--gunplay`, `--fresh-shells`): six shells at 125% speed, 0.12 s apart. The dash is a 0.3 s roll nothing can hurt. Recall, or firing on empty, reloads in 0.8 s from any distance; a second press within 0.12 s of the shells landing (0.65 s) charges the whole clip, one try. It uses Up Close's camera, spawns and hits.
+- Menu row Reload compares calling the spent shells back (they cut on the way) with loading new ones by hand.
+- `volley` on an enemy definition gives it slow bullets in this style only: crab, beetle and pebble-bot have one, so six of eight kinds shoot.
+- Disliked in Gungeon, to keep out: see `PROGRESS.md`. Wardens have no damage cap.
+
 ## Up Close, on trial (2026-12-22)
 
 - Owner on Telepathy: hard to control, shells too fast and soon off screen. Diagnosis: that hides good play in every style, Classic too. Agreed to change what can be seen, not the rules; Telepathy stays for one more try on top of it.

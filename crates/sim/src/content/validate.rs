@@ -13,6 +13,7 @@ use crate::registry::{Reader, Registry};
 pub const LARGEST: f32 = 1000.0;
 /// The most of one thing a single spawn may make.
 const LARGEST_CLUSTER: u32 = 16;
+const LARGEST_VOLLEY: u32 = 24;
 
 /// `#RRGGBB` as three bytes.
 pub fn parse_hex(text: &str) -> Option<[u8; 3]> {
@@ -484,6 +485,12 @@ fn entity(problems: &mut Problems, at: &str, def: &EntityDefinition) {
     problems.colour(at, "color", def.color.as_deref());
     if !(1..=LARGEST_CLUSTER).contains(&def.cluster) {
         problems.add(at, format!("cluster must be 1 to {LARGEST_CLUSTER}"));
+    }
+    if let Some(volley) = def.volley {
+        problems.positive(at, "volley.every_secs", volley.every_secs);
+        if !(1..=LARGEST_VOLLEY).contains(&volley.count) || !volley.spread_deg.is_finite() {
+            problems.add(at, format!("volley.count must be 1 to {LARGEST_VOLLEY}"));
+        }
     }
     let explosive = def.tags.contains(&Tag::Explosive);
     match def.body.blast {

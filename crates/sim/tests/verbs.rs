@@ -1875,88 +1875,84 @@ fn challenge_hazards_hurt_but_player_shells_stay_safe() {
     }
 }
 
-/// A room in the telepathic style, with one shell thrown up the middle.
-fn thrown() -> Game {
+/// A room in the gunplay style with `spent` of its six shells thrown up the middle.
+fn gun_room(spent: usize) -> Game {
     let mut game = room();
-    game.tunables.telepathy = true;
-    fire(&mut game, 0.0, -1.0);
+    game.tunables.gunplay = true;
+    game.set_clip_size(sim::game::GUN_CLIP);
+    for _ in 0..spent {
+        fire(&mut game, 0.0, -1.0);
+        run(&mut game, 0.13);
+    }
     game
 }
 
-#[test]
-fn an_order_sends_the_one_shell_out_to_the_spot_pointed_at() {
-    let mut game = thrown();
-    run(&mut game, 0.3);
-    let at = game.shells[0].pos;
-    // Pointing is from the skater, at a spot square to the right of the shell.
-    let spot = at + Vec2::X * 6.0 - game.player.pos;
-    let events = fire(&mut game, spot.x, spot.y);
-    assert!(
-        events
-            .iter()
-            .any(|e| matches!(e, Event::Ordered { perfect: false, .. }))
-    );
-    assert_eq!(game.shells.iter().filter(|s| s.is_out()).count(), 1);
-    let shell = &game.shells[game.commanded().unwrap()];
-    assert!(
-        shell.vel.normalize().distance(Vec2::X) < 0.05,
-        "{}",
-        shell.vel
-    );
-    assert_eq!(game.orders, 2);
-    for _ in 0..4 {
-        run(&mut game, 0.15);
-        fire(&mut game, 0.0, -1.0);
-    }
-    assert_eq!(game.orders, 0, "no more than it was thrown with");
+fn press_reload(game: &mut Game) -> Vec<Event> {
+    step(
+        game,
+        Input {
+            recall_held: true,
+            ..Input::default()
+        },
+    )
 }
 
 #[test]
-fn an_order_just_before_or_after_a_blow_is_free_and_stronger() {
-    for early in [true, false] {
-        let mut game = room();
-        game.tunables.telepathy = true;
-        // The near wall, so that it strikes at speed.
-        fire(&mut game, 0.0, 1.0);
+fn a_reload_fills_the_clip_on_time_from_anywhere() {
+    for fresh in [false, true] {
+        let mut game = gun_room(6);
+        game.tunables.fresh_shells = fresh;
+        assert!(game.next_shell().is_none());
+        run(&mut game, 0.4);
+        press_reload(&mut game);
+        run(&mut game, 0.2);
+        let shot = fire(&mut game, 1.0, 0.0);
+        let left = |e: &Event| matches!(e, Event::Fired { .. });
+        assert!(!shot.iter().any(left), "no shot leaves during a reload");
+        let events = run(&mut game, sim::game::RELOAD_SECS - 0.1);
+        assert!(events.contains(&Event::Reloaded { perfect: false }));
+        assert!(game.shells.iter().all(|s| !s.is_out() && !s.supercharged));
+    }
+}
+
+#[test]
+fn a_second_press_as_the_shells_land_charges_the_whole_clip_and_there_is_one_try() {
+    let reload = |presses: &[f32]| {
+        let mut game = gun_room(4);
+        press_reload(&mut game);
         let mut events = Vec::new();
-        while game.shells[0].bounces == 0 {
-            let near = game.shells[0].pos.y > 18.8;
-            events.extend(step(
-                &mut game,
-                Input {
-                    fire: early && near,
-                    aim: Some(Vec2::X),
-                    ..Input::default()
-                },
-            ));
-            if events.iter().any(|e| matches!(e, Event::Ordered { .. })) {
-                break;
-            }
+        let mut at = 0.0;
+        for press in presses {
+            events.extend(run(&mut game, press - at));
+            at = *press;
+            events.extend(press_reload(&mut game));
         }
-        if !early {
-            run(&mut game, 0.05);
-            events.extend(fire(&mut game, 1.0, 0.0));
-        } else {
-            events.extend(run(&mut game, 0.05));
-        }
-        let perfect = events
-            .iter()
-            .filter(|e| matches!(e, Event::Ordered { perfect: true, .. }))
-            .count();
-        assert_eq!(perfect, 1, "early {early}");
-        assert_eq!(game.orders, 3);
-        assert_eq!(game.shells[game.commanded().unwrap()].power(), 2.0);
-    }
+        events.extend(run(&mut game, 1.0 - at));
+        (events.contains(&Event::Reloaded { perfect: true }), game)
+    };
+    let (perfect, game) = reload(&[sim::game::RELOAD_LANDS_SECS]);
+    assert!(perfect && game.shells.iter().all(|s| s.supercharged));
+    assert!(!reload(&[0.3]).0, "too early");
+    assert!(!reload(&[0.3, sim::game::RELOAD_LANDS_SECS]).0, "spent");
 }
 
 #[test]
-fn dashing_through_the_shell_reloads_it_charged() {
-    let mut game = thrown();
-    run(&mut game, 0.4);
-    let index = game.commanded().unwrap();
-    game.shells[index].pos = game.player.pos + Vec2::new(1.8, 0.0);
-    game.shells[index].vel = Vec2::ZERO;
-    let mut events = step(
+fn firing_an_empty_clip_reloads() {
+    let mut game = gun_room(6);
+    fire(&mut game, 0.0, -1.0);
+    assert!(game.reload.is_some());
+}
+
+#[test]
+fn nothing_hurts_during_a_roll_and_bullets_fly_on() {
+    let mut game = room();
+    game.tunables.gunplay = true;
+    let at = game.player.pos;
+    for n in 0..5 {
+        let from = at + Vec2::X * (1.5 + n as f32);
+        game.world.shots.push(Shot::new(from, Vec2::NEG_X * 7.5));
+    }
+    step(
         &mut game,
         Input {
             dash: true,
@@ -1964,32 +1960,25 @@ fn dashing_through_the_shell_reloads_it_charged() {
             ..Input::default()
         },
     );
-    events.extend(run(&mut game, 0.3));
-    let caught = |e: &&Event| matches!(e, Event::PerfectCatch { .. });
-    assert_eq!(events.iter().filter(caught).count(), 1);
-    assert!(game.shells[index].supercharged);
-    assert!(game.next_shell().is_some());
+    assert!(game.player.rolling());
+    run(&mut game, player::ROLL_SECS - 0.02);
+    assert!(game.player.pos.x - at.x > 5.0);
+    assert_eq!((game.player.petals, game.world.shots.len()), (3, 5));
 }
 
 #[test]
-fn mashing_never_finds_the_moment() {
-    let mut game = room();
-    game.tunables.telepathy = true;
-    let mut perfect = 0;
-    for i in 0..2400 {
-        let events = step(
-            &mut game,
-            Input {
-                fire: i % 12 == 0,
-                aim: Some(Vec2::from_angle(i as f32 * 0.01)),
-                recall_released: i % 240 == 239,
-                ..Input::default()
-            },
-        );
-        perfect += events
-            .iter()
-            .filter(|e| matches!(e, Event::Ordered { perfect: true, .. }))
-            .count();
+fn foes_fire_their_volleys_only_in_the_gunplay_style() {
+    let cat = catalog();
+    for gunplay in [false, true] {
+        let mut game = room();
+        game.tunables.gunplay = gunplay;
+        let at = game.player.pos + Vec2::new(0.0, -9.0);
+        game.spawn_entity(&cat, "shield_crab", at, Vec2::Y).unwrap();
+        let mut most = 0;
+        for _ in 0..300 {
+            step(&mut game, Input::default());
+            most = most.max(game.world.shots.len());
+        }
+        assert_eq!(most, if gunplay { 5 } else { 0 });
     }
-    assert!(perfect <= 10, "{perfect} in 20 s");
 }

@@ -9,7 +9,7 @@ use sim::arena::WallSeg;
 use sim::content::Tag;
 use sim::content::WallKind;
 use sim::content::{Inlay, ShapeDefinition};
-use sim::game::{Event, Game, Input, STEP_HZ};
+use sim::game::{Event, GUN_CLIP, Game, Input, STEP_HZ};
 use sim::modes::{
     ChallengeSeal, GameMode, RunRules, STARTING_SHELL, SealSet, daily_seals, daily_seed,
     daily_shells, utc_date_from_unix_secs,
@@ -887,6 +887,11 @@ impl Session {
 
     /// Changes the clip size; a new slot gets the starting shell.
     pub fn set_clip_size(&mut self, size: usize, catalog: &Catalog) {
+        let size = if self.game.tunables.gunplay {
+            size.max(GUN_CLIP)
+        } else {
+            size
+        };
         let old = self.game.shells.len();
         self.game.set_clip_size(size);
         for slot in old..self.game.shells.len() {
@@ -1194,16 +1199,31 @@ pub fn plugin(app: &mut App) {
 }
 
 /// Plays in whichever shell style the menu says, from the next step on.
-fn set_shell_style(play: Option<Res<PlaySettings>>, mut session: ResMut<Session>) {
+fn set_shell_style(
+    play: Option<Res<PlaySettings>>,
+    content: Option<Res<GameContent>>,
+    mut session: ResMut<Session>,
+) {
     let play = play.map(|p| *p).unwrap_or_default();
     let trial = play.style != ShellStyle::Classic;
-    let now = &session.game.tunables;
-    let telepathy = play.style == ShellStyle::Telepathy;
-    if (now.telepathy, now.up_close, now.speed_scale) != (telepathy, trial, play.speed()) {
-        let tunables = &mut session.game.tunables;
-        tunables.telepathy = telepathy;
-        tunables.up_close = trial;
-        tunables.speed_scale = play.speed();
+    let gunplay = play.style == ShellStyle::Gunplay;
+    let mut wanted = session.game.tunables;
+    wanted.gunplay = gunplay;
+    wanted.fresh_shells = play.fresh_shells;
+    wanted.up_close = trial;
+    wanted.speed_scale = play.speed();
+    if session.game.tunables != wanted {
+        let was = std::mem::replace(&mut session.game.tunables, wanted);
+        if was.gunplay != gunplay {
+            session.game.reload = None;
+        }
+    }
+    // Every room starts from the run's own clip, so this looks each time.
+    if let Some(content) = content
+        && gunplay
+        && session.game.shells.len() < GUN_CLIP
+    {
+        session.set_clip_size(GUN_CLIP, &content.0);
     }
     if trial && session.live_run && !session.run.trial {
         session.run.trial = true;

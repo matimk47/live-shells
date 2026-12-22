@@ -34,6 +34,7 @@ use crate::audio::AudioMix;
 use crate::camera::PixelMode;
 use crate::frame_cap::FrameCap;
 use crate::input::InputDevice;
+use crate::player::ShellStyle;
 use crate::profiles::ProfileStore;
 use crate::sandbox::Sandbox;
 use crate::session::{
@@ -136,6 +137,7 @@ enum MenuRow {
     AimGuide,
     ShellStyle,
     ShellSpeed,
+    Reload,
     FrameCap,
     ActiveProfile,
     Nickname,
@@ -170,6 +172,7 @@ impl MenuRow {
             Self::AimGuide => "Aim Guide",
             Self::ShellStyle => "Shell Style",
             Self::ShellSpeed => "Shell Speed",
+            Self::Reload => "Reload",
             Self::FrameCap => "FPS Limit",
             Self::ActiveProfile => "Switch Profile",
             Self::Nickname => "Nickname",
@@ -219,6 +222,7 @@ impl MenuPage {
                 AimGuide,
                 ShellStyle,
                 ShellSpeed,
+                Reload,
                 FrameCap,
                 Back,
             ],
@@ -1170,7 +1174,7 @@ fn update_clip_hud(
     }
     let game = &session.game;
     let next = game.up_next();
-    let (raw_name, title_color) = if let Some(idx) = next {
+    let (raw_name, title_color) = if let Some(idx) = next.filter(|_| game.reload.is_none()) {
         let kit = &game.kits[idx];
         let shell_name = content
             .0
@@ -1183,11 +1187,11 @@ fn update_clip_hud(
         };
         (shell_name, col)
     } else {
-        let left = game.commanded().map_or(0, |_| game.orders);
-        let word = ["RECALL", "1 ORDER", "2 ORDERS", "3 ORDERS"]
-            .get(left)
-            .copied()
-            .unwrap_or("4+ ORDERS");
+        let word = match (game.tunables.gunplay, game.reload) {
+            (true, Some(_)) => "RELOADING",
+            (true, None) => "RELOAD",
+            _ => "RECALL",
+        };
         (word, Color::srgb_u8(0xFF, 0xD9, 0xC4))
     };
     if !label.0.0.eq_ignore_ascii_case(raw_name) {
@@ -2085,6 +2089,12 @@ fn row_value(
             }
         }
         MenuRow::ShellStyle => play.style.label().into(),
+        MenuRow::Reload => match (play.style, play.fresh_shells) {
+            (ShellStyle::Gunplay, true) => "New Shells",
+            (ShellStyle::Gunplay, false) => "Shells Return",
+            _ => "—",
+        }
+        .into(),
         MenuRow::ShellSpeed => format!("{:.0}%", play.speed() * 100.0),
         MenuRow::Video
         | MenuRow::Profile
@@ -2167,9 +2177,15 @@ fn step_volume(value: &mut f32, dir: i8) {
     }
 }
 
-/// The classic style has one speed.
+fn switch_reload(play: &mut crate::player::PlaySettings) {
+    if play.style == ShellStyle::Gunplay {
+        play.fresh_shells = !play.fresh_shells;
+    }
+}
+
+/// The other styles have one speed.
 fn step_shell_speed(play: &mut crate::player::PlaySettings, dir: i8) {
-    if play.style != crate::player::ShellStyle::Classic {
+    if play.style == ShellStyle::UpClose {
         play.step_speed(dir);
     }
 }
@@ -2197,6 +2213,7 @@ fn apply_adjust(
         MenuRow::AimGuide => play.bank_preview = !play.bank_preview,
         MenuRow::ShellStyle => play.style = play.style.step(dir),
         MenuRow::ShellSpeed => step_shell_speed(play, dir),
+        MenuRow::Reload => switch_reload(play),
         MenuRow::Screenshake => cycle_shake(shake, dir),
         MenuRow::Resume
         | MenuRow::Video
@@ -2936,6 +2953,7 @@ fn activate_row(
         MenuRow::Retro => pixel_mode.toggle_retro(),
         MenuRow::AimGuide => play.bank_preview = !play.bank_preview,
         MenuRow::ShellStyle => play.style = play.style.step(1),
+        MenuRow::Reload => switch_reload(play),
         MenuRow::Video => menu.turn_to(MenuPage::Video, MenuRow::PixelMode),
         MenuRow::Profile => menu.turn_to(MenuPage::Profile, MenuRow::ActiveProfile),
         MenuRow::Stats => {
@@ -3088,19 +3106,21 @@ fn sync_overlay(
             Some(MenuRow::CloakColor) => crate::wardrobe::cloak_hints(profile),
             Some(MenuRow::ShaderFinish) => crate::wardrobe::finish_hints(profile),
             Some(MenuRow::ShellStyle) => {
-                use crate::player::ShellStyle;
                 match settings.play.style {
                     ShellStyle::Classic => "The game as it was. Runs count for the leaderboards.",
                     ShellStyle::UpClose => "On trial: the same rules, with slower shells, nearer foes and heavier hits.\nTakes full effect in the next room. Stays off the leaderboards.",
-                    ShellStyle::Telepathy => "On trial: one shell. Fire again to send it where you aim, best just as it hits.\nDash through it to reload. Stays off the leaderboards.",
+                    ShellStyle::Gunplay => "On trial: six shells, a roll through bullets, and foes that shoot. Recall reloads;\npress it again as the rings meet for a charged clip. Stays off the leaderboards.",
                 }
                 .into()
             }
-            Some(MenuRow::ShellSpeed)
-                if settings.play.style == crate::player::ShellStyle::Classic =>
-            {
-                "Classic always plays at full speed. Pick another Shell Style to change this."
-                    .into()
+            Some(MenuRow::ShellSpeed) if settings.play.style != ShellStyle::UpClose => {
+                "Only Up Close lets you change this.".into()
+            }
+            Some(MenuRow::Reload) if settings.play.style != ShellStyle::Gunplay => {
+                "Only Roll & Reload has this.".into()
+            }
+            Some(MenuRow::Reload) => {
+                "Shells Return: spent shells fly back and cut through what is in the way.\nNew Shells: they stay where they fell, and new ones are loaded by hand.".into()
             }
             Some(MenuRow::ShellSpeed) => "How fast shells fly, next to Classic.".into(),
             _ if menu.preview(&session) => "Choose a look · Changes save automatically".into(),

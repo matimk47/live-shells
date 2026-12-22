@@ -26,6 +26,7 @@ pub fn remember(app: &mut App) {
             bank_preview: video.bank_preview,
             style: video.style,
             shell_speed: video.shell_speed,
+            fresh_shells: video.fresh_shells,
         })
         .add_systems(Last, keep);
 }
@@ -47,6 +48,7 @@ fn keep(
         bank_preview: play.bank_preview,
         style: play.style,
         shell_speed: play.shell_speed,
+        fresh_shells: play.fresh_shells,
     };
     if last.is_some_and(|last| last != now) {
         persistence::save_video(&now);

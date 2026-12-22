@@ -19,6 +19,8 @@ pub struct Player {
     /// Unit aim direction.
     pub aim: Vec2,
     pub dash_left: f32,
+    /// Dashes are rolls: longer, sooner ready, and nothing hurts during one.
+    pub rolls: bool,
     pub cooldown_left: f32,
     /// Seconds during which nothing can hurt.
     pub invuln: f32,
@@ -48,6 +50,7 @@ impl Player {
             vel: Vec2::ZERO,
             aim: Vec2::NEG_Y,
             dash_left: 0.0,
+            rolls: false,
             cooldown_left: 0.0,
             invuln: 0.0,
             grace: 0.0,
@@ -80,14 +83,31 @@ impl Player {
             return false;
         };
         self.dash_dir = heading;
-        self.dash_left = tune::DASH_SECS;
-        self.cooldown_left = tune::DASH_COOLDOWN_SECS;
+        self.dash_left = if self.rolls {
+            tune::ROLL_SECS
+        } else {
+            tune::DASH_SECS
+        };
+        self.cooldown_left = self.dash_cooldown();
         true
+    }
+
+    /// Seconds from one dash to the next.
+    pub fn dash_cooldown(&self) -> f32 {
+        if self.rolls {
+            tune::ROLL_COOLDOWN_SECS
+        } else {
+            tune::DASH_COOLDOWN_SECS
+        }
+    }
+
+    pub fn rolling(&self) -> bool {
+        self.rolls && self.dash_left > 0.0
     }
 
     /// Knocks the skater away from `from`, unless still recovering from the last knock.
     pub fn hurt(&mut self, from: Vec2, events: &mut Vec<Event>) {
-        if self.invuln > 0.0 || self.grace > 0.0 {
+        if self.rolling() || self.invuln > 0.0 || self.grace > 0.0 {
             return;
         }
         self.invuln = rules::HURT_INVULN_SECS;

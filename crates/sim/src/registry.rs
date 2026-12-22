@@ -181,6 +181,8 @@ impl Catalog {
         body.contact = def.body.contact;
         body.floor = def.body.floor;
         body.blast = def.body.blast;
+        body.volley = def.volley;
+        body.volley_in = def.volley.map_or(0.0, |v| v.every_secs * 0.6);
         body.look = def.look;
         body.color = def.color.as_deref().and_then(parse_hex);
         body.foe = foe;

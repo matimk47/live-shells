@@ -5,7 +5,7 @@ use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use sim::shell::{MAX_WILL, ShellState};
+use sim::shell::ShellState;
 use sim::tuning::shell as tune;
 
 use crate::GameContent;
@@ -257,12 +257,6 @@ fn animate(
             continue;
         };
         let is_next = next == Some(view.index);
-        // The telepathic style has one shell at a time; the rest are what it will turn into.
-        let held = if game.tunables.telepathy && !is_next && !shell.is_out() {
-            0.0
-        } else {
-            held
-        };
         let scale;
         let position = match shell.state {
             ShellState::Idle | ShellState::Caught => {
@@ -285,8 +279,7 @@ fn animate(
                 player + view.offset
             }
             _ => {
-                // Swells with every well-timed order.
-                scale = 1.0 + 0.16 * shell.will.min(MAX_WILL) as f32;
+                scale = 1.0;
                 let out = shell.prev_pos.lerp(shell.pos, alpha);
                 view.offset = (out - player).clamp_length_max(ORBIT_RADIUS);
                 out
@@ -318,8 +311,7 @@ fn animate(
 
         let (emissive, kind, intensity) = if shell.is_hot() {
             (
-                LinearRgba::new(1.8, 1.35, 0.35, 1.0)
-                    * (1.0 + 0.3 * shell.will.min(MAX_WILL) as f32),
+                LinearRgba::new(1.8, 1.35, 0.35, 1.0),
                 EditionKind::Polychrome.index(),
                 1.75,
             )

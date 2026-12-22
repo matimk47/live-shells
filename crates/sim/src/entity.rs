@@ -10,7 +10,7 @@ use glam::Vec2;
 
 use crate::arena::Arena;
 use crate::collision::{Hit, segments_distance, sweep_capsule, sweep_circle};
-use crate::content::{Blast, Look, Tag};
+use crate::content::{Blast, Look, Tag, Volley};
 use crate::game::Event;
 use crate::nav::NavField;
 use crate::shell::ShellState;
@@ -104,6 +104,9 @@ pub struct Body {
     /// Counts towards clearing the room.
     pub foe: bool,
     pub blast: Option<Blast>,
+    /// Bullets it fires in the gunplay style, and the seconds until it next does.
+    pub volley: Option<Volley>,
+    pub volley_in: f32,
     pub look: Look,
     pub color: Option<[u8; 3]>,
     /// Optional rotating shield plate ring `(count, angle_rad, half_plate_rad)` exposed to views.
@@ -141,6 +144,8 @@ impl Body {
             floor: false,
             foe: false,
             blast: None,
+            volley: None,
+            volley_in: 0.0,
             look: Look::Sphere,
             color: None,
             shield_plates: None,

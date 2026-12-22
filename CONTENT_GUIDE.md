@@ -253,6 +253,8 @@ All three share the `EntityDefinition` schema. The folder determines whether an 
     min_depth: 4,  // optional, enemies only: first clearing depth (0 = first room) it appears at
     per_room: 1,   // optional, enemies only: most squads of it in one clearing (0 = no limit);
                    // a limited kind first appears on its own at `min_depth`, among `Swarm` enemies
+    volley: Some((every_secs: 3.0, count: 3, spread_deg: 16.0)), // optional, enemies only: bullets
+                   // it also fires in the Roll & Reload style
     params: {},
 )
 ```

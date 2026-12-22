@@ -8,7 +8,7 @@ use crate::aim;
 use crate::arena::Arena;
 use crate::behaviors::{enemies::Dummy, shells::Kinetic};
 use crate::catch::CatchWindow;
-use crate::collision::{reflect, segment_touches_circle};
+use crate::collision::reflect;
 use crate::content::{DecorKind, ShapeDefinition, Tag, WallKind};
 use crate::entity::{Behavior, Body, Ink, Mark, Peer, Tags};
 use crate::hooks::{Cast, Hooks};
@@ -22,25 +22,29 @@ use crate::shell::{
     ShellState, recall_speed,
 };
 use crate::tuning::{input as buffer, player, shell, world as rules};
-use crate::world::{Flash, World};
+use crate::world::{Shot, World};
 
 /// Fixed simulation rate.
 pub const STEP_HZ: f64 = 120.0;
 /// Default combo decay window for timed modes (Endless defaults to `None`: resets only on hit).
 pub const COMBO_WINDOW_SECS: f32 = 6.0;
 
-/// Orders to a throw, unless the clip holds more.
-const ORDERS: usize = 2;
-/// How long after a shell strikes something an order is perfect, and how long before.
-const ORDER_LATE_SECS: f32 = 0.15;
-const ORDER_EARLY_SECS: f32 = 0.08;
-/// After a badly timed press none is perfect for this long, so mashing cannot find the moment.
-const ORDER_MISS_SECS: f32 = 0.45;
-/// A shell this newly sent on takes no more orders.
-const ORDER_LOCKOUT_SECS: f32 = 0.06;
-/// How near a dash has to pass to a shell to snatch it, and how long after it was thrown.
-const SNATCH_REACH: f32 = 1.3;
-const SNATCH_AFTER_SECS: f32 = 0.25;
+/// Shells a clip holds at least in the gunplay style.
+pub const GUN_CLIP: usize = 6;
+/// Seconds between shots in that style.
+const FIRE_GAP_SECS: f32 = 0.12;
+/// How long a reload takes, and when in it the shells reach the hand.
+pub const RELOAD_SECS: f32 = 0.8;
+pub const RELOAD_LANDS_SECS: f32 = 0.65;
+/// How far either side of that a second press still makes the reload perfect.
+const RELOAD_LEEWAY_SECS: f32 = 0.12;
+/// Radius of the ring that shows when.
+const RELOAD_RING: f32 = 1.15;
+/// Bullets from foes that only shoot in this style: how fast, from how far, and how long the
+/// warning lasts.
+const VOLLEY_SPEED: f32 = 7.5;
+const VOLLEY_REACH: f32 = 17.0;
+const VOLLEY_WARN_SECS: f32 = 0.55;
 /// Speed taken from the skater by each shot.
 const RECOIL_SPEED: f32 = 2.5;
 /// A skater moving at least this fast, this squarely into a returning shell, catches it
@@ -49,7 +53,7 @@ const SKATE_PASS_SPEED: f32 = 0.85 * player::MAX_SPEED;
 const SKATE_PASS_ALIGNMENT: f32 = 0.96;
 
 /// Values the sandbox and pedestals can change.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tunables {
     pub flight_drag: f32,
     pub recall_end_speed: f32,
@@ -63,8 +67,10 @@ pub struct Tunables {
     pub ricochet_only: bool,
     /// Challenge Seal (`Conductive`): every shell delivers shock on impact.
     pub force_conductive: bool,
-    /// On trial: one shell at a time, sent on by firing again while it is out.
-    pub telepathy: bool,
+    /// On trial: a full clip, a roll through bullets, a timed reload and foes that shoot.
+    pub gunplay: bool,
+    /// Its reload loads new shells by hand and leaves the old ones, instead of calling them back.
+    pub fresh_shells: bool,
     /// On trial: foes start nearer, and the view and the blows are built for a fight at close hand.
     pub up_close: bool,
     /// What every point scored is multiplied by, in percent. Challenge Seals raise it.
@@ -81,7 +87,8 @@ impl Default for Tunables {
             combo_decay_secs: None,
             ricochet_only: false,
             force_conductive: false,
-            telepathy: false,
+            gunplay: false,
+            fresh_shells: false,
             up_close: false,
             score_percent: 100,
         }
@@ -138,10 +145,8 @@ pub enum Event {
     Caught {
         shell: usize,
     },
-    /// A shell in flight was sent on, `perfect` if just as it struck something.
-    Ordered {
-        shell: usize,
-        pos: Vec2,
+    /// A clip was filled, `perfect` if by a well-timed second press.
+    Reloaded {
         perfect: bool,
     },
     PerfectCatch {
@@ -281,6 +286,17 @@ impl Default for Kit {
     }
 }
 
+/// Filling the clip in the gunplay style.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reload {
+    pub age: f32,
+    /// The one try at a perfect reload has been spent.
+    pub tried: bool,
+    /// Spent shells it began with, and how many of them are back in hand.
+    spent: usize,
+    loaded: usize,
+}
+
 #[derive(Debug)]
 pub struct Game {
     pub arena: Arena,
@@ -310,16 +326,12 @@ pub struct Game {
     recall_rewarded: bool,
     /// Respawning bodies (dummies, Twin Pendulums) that have already paid out once.
     scored_respawners: Vec<u32>,
-    /// Orders the shell in flight will still take.
-    pub orders: usize,
-    /// The spot being pointed at, when the device points at one and not just a way.
-    aim_point: Option<Vec2>,
-    /// When and on whom the shell in flight last struck.
-    struck: Option<(f32, Option<u32>)>,
-    /// No order is perfect until this time.
-    order_shut: f32,
-    /// An order given just before a blow, waiting for it until this time.
-    order_due: Option<f32>,
+    /// The reload under way.
+    pub reload: Option<Reload>,
+    /// The reload button was down on the last step.
+    reload_held: bool,
+    /// Seconds until the next shot can leave.
+    fire_gap: f32,
     pub score: u64,
     pub combo: u32,
     pub best_combo: u32,
@@ -353,11 +365,9 @@ impl Game {
             recall_kills: 0,
             recall_rewarded: false,
             scored_respawners: Vec::new(),
-            orders: 0,
-            aim_point: None,
-            struck: None,
-            order_shut: f32::NEG_INFINITY,
-            order_due: None,
+            reload: None,
+            reload_held: false,
+            fire_gap: 0.0,
             score: 0,
             combo: 0,
             best_combo: 0,
@@ -567,6 +577,7 @@ impl Game {
         self.fire_buffer = 0.0;
         self.dash_buffer = 0.0;
         self.catch = CatchWindow::default();
+        self.reload = None;
         self.took_hit_this_room = false;
         self.recall_kills = 0;
         self.recall_rewarded = false;
@@ -583,9 +594,6 @@ impl Game {
     pub fn next_shell(&self) -> Option<usize> {
         let len = self.shells.len();
         if len == 0 {
-            return None;
-        }
-        if self.tunables.telepathy && self.shells.iter().any(|s| s.state != ShellState::Idle) {
             return None;
         }
         let start = self.primed.min(len - 1);
@@ -861,33 +869,35 @@ impl Game {
         let mut marks = Vec::new();
         self.world.marks(&mut marks);
         let peers = self.peers();
-        if let Some(index) = self.commanded() {
-            let shell = &self.shells[index];
-            for left in 0..self.orders {
+        if let Some(reload) = self.reload {
+            let ring = |radius, ink| Mark::Ring {
+                center: self.player.pos,
+                radius,
+                ink,
+            };
+            // The closing ring meets the still one as the shells land.
+            if !reload.tried {
+                marks.push(ring(RELOAD_RING, Ink::Shimmer));
+            }
+            let left = RELOAD_LANDS_SECS - reload.age;
+            let ink = if reload.tried {
+                Ink::Puff
+            } else {
+                Ink::Shimmer
+            };
+            marks.push(ring((RELOAD_RING + left * 3.2).max(0.7), ink));
+        }
+        for body in self.world.bodies().filter(|b| self.shoots(b)) {
+            if body.volley_in < VOLLEY_WARN_SECS {
                 marks.push(Mark::Ring {
-                    center: shell.pos,
-                    radius: 0.6 + 0.2 * left as f32,
-                    ink: Ink::Shimmer,
+                    center: body.pos,
+                    radius: body.radius + 0.15 + body.volley_in.max(0.0) * 1.6,
+                    ink: Ink::Telegraph,
                 });
             }
-            let reach = self
-                .aim_point
-                .map_or(5.0, |p| p.distance(shell.pos).clamp(1.0, 9.0));
-            let dir = self.order_direction(index);
-            marks.push(Mark::Line {
-                a: shell.pos + dir * 0.9,
-                b: shell.pos + dir * reach,
-                ink: Ink::Shimmer,
-            });
         }
-        for (index, (shell, kit)) in self.shells.iter().zip(&self.kits).enumerate() {
-            // With one shell out at a time, each is on its own.
-            let peers = if self.tunables.telepathy {
-                &peers[index..=index]
-            } else {
-                &peers[..]
-            };
-            kit.hooks.marks(shell, peers, self.player.pos, &mut marks);
+        for (shell, kit) in self.shells.iter().zip(&self.kits) {
+            kit.hooks.marks(shell, &peers, self.player.pos, &mut marks);
         }
         for kit in &self.mods {
             for shell in &self.shells {
@@ -937,19 +947,15 @@ impl Game {
                 .shells
                 .iter()
                 .any(|s| matches!(s.state, ShellState::Recalling | ShellState::Caught));
-            if self.catch.tap(self.time, returning) {
+            if !self.tunables.gunplay && self.catch.tap(self.time, returning) {
                 self.upgrade_late_catches(dt, events);
             }
         }
         if let Some(aim) = input.aim.and_then(Vec2::try_normalize) {
             self.player.aim = aim;
-            // A stick is never pushed further than 1.
-            self.aim_point = input
-                .aim
-                .filter(|a| a.length() > 1.01)
-                .map(|a| self.player.pos + a);
         }
-        self.recall_held = input.recall_held;
+        self.recall_held = input.recall_held && !self.tunables.gunplay;
+        self.player.rolls = self.tunables.gunplay;
         // A recall that ends on this step still owns whatever it cut down on the way.
         let was_recalling = self.shells.iter().any(|s| s.state == ShellState::Recalling);
 
@@ -959,31 +965,29 @@ impl Game {
         }
         self.player.cleared_haste = self.world.cleared;
         self.player.step(dt, input.move_dir, &self.arena);
-        if self.tunables.telepathy && self.player.dash_left > 0.0 {
-            self.snatch(events);
-        }
         self.step_world(dt, events);
+        self.step_volleys(dt);
 
         // Recall is deliberately unbuffered: deferring it would let a double-tap swallow a
         // shot once the post-fire lockout expired.
-        if input.recall_released {
-            self.recall(events);
-        }
+        let ready = if self.tunables.gunplay {
+            self.step_reload(input, dt, events);
+            self.fire_gap = (self.fire_gap - dt).max(0.0);
+            self.reload.is_none() && self.fire_gap == 0.0
+        } else {
+            if input.recall_released {
+                self.recall(events);
+            }
+            true
+        };
         if self.fire_buffer > 0.0
+            && ready
             && let Some(index) = self.next_shell()
         {
             self.fire(index, events);
-            self.orders = self.shells.len().max(ORDERS);
-            self.struck = None;
-            self.order_due = None;
-        } else if self.tunables.telepathy {
-            self.take_order(events);
+            self.fire_gap = FIRE_GAP_SECS;
         }
-        let flight_start = events.len();
         self.step_shells(dt, events);
-        if self.tunables.telepathy {
-            self.note_blow(flight_start, events);
-        }
         self.shells_break_props(dt, events);
         self.count_recall_kills(was_recalling, step_start, events);
 
@@ -1183,11 +1187,7 @@ impl Game {
             let mut cast = Cast {
                 shell: &mut self.shells[index],
                 index,
-                peers: if self.tunables.telepathy {
-                    &buf[index..=index]
-                } else {
-                    &buf[..len]
-                },
+                peers: &buf[..len],
                 player: &mut self.player,
                 world: &mut self.world,
                 arena: &self.arena,
@@ -1294,159 +1294,114 @@ impl Game {
         }
     }
 
-    /// The one shell out in the room, in the telepathic style.
-    pub fn commanded(&self) -> Option<usize> {
-        self.shells
-            .iter()
-            .position(Shell::is_out)
-            .filter(|_| self.tunables.telepathy)
-    }
-
-    /// Which way an order would send the shell in `index`: at the spot pointed at, or the way
-    /// the stick is held, with the usual aim assist from where the shell is.
-    fn order_direction(&self, index: usize) -> Vec2 {
-        let from = self.shells[index].pos;
-        let dir = self
-            .aim_point
-            .map(|p| p - from)
-            .filter(|to| to.length() > 0.4)
-            .and_then(Vec2::try_normalize)
-            .unwrap_or(self.player.aim);
-        aim::assist(
-            dir,
-            from,
-            self.world
-                .bodies()
-                .filter(|b| !b.floor && b.tags.has(Tag::Breakable))
-                .map(|b| b.pos),
-            &self.arena,
-            self.tunables.assist_strength,
-        )
-    }
-
-    fn take_order(&mut self, events: &mut Vec<Event>) {
-        let Some(index) = self.commanded() else {
-            self.order_due = None;
-            return;
-        };
-        let landed = self
-            .struck
-            .is_some_and(|(at, _)| self.time - at <= ORDER_LATE_SECS);
-        if let Some(until) = self.order_due {
-            if landed {
-                self.give_order(index, true, events);
-            } else if self.time > until {
-                self.give_order(index, false, events);
+    /// Runs the reload: a press starts it, as does firing with nothing left, and one more
+    /// press as the shells land makes it perfect.
+    fn step_reload(&mut self, input: &Input, dt: f32, events: &mut Vec<Event>) {
+        let down = input.recall_held || input.recall_released;
+        let pressed = down && !self.reload_held;
+        self.reload_held = input.recall_held;
+        let Some(mut reload) = self.reload else {
+            let empty = input.fire && self.next_shell().is_none();
+            if pressed || empty {
+                self.start_reload(events);
             }
             return;
+        };
+        reload.age += dt;
+        let mut perfect = false;
+        if pressed && !reload.tried {
+            reload.tried = true;
+            let leeway = RELOAD_LEEWAY_SECS * self.catch.scale;
+            perfect = (reload.age - RELOAD_LANDS_SECS).abs() <= leeway;
         }
-        if self.fire_buffer <= 0.0 || self.shells[index].age < ORDER_LOCKOUT_SECS {
-            return;
-        }
-        self.fire_buffer = 0.0;
-        if self.time < self.order_shut {
-            self.give_order(index, false, events);
-            return;
-        }
-        if !landed && self.about_to_strike(index) {
-            self.order_due = Some(self.time + ORDER_EARLY_SECS);
+        let over = perfect || reload.age >= RELOAD_SECS;
+        // One by one if they are new; those called back come in by themselves.
+        let due = if over {
+            reload.spent
+        } else if self.tunables.fresh_shells {
+            (reload.age / RELOAD_LANDS_SECS * reload.spent as f32) as usize
         } else {
-            self.give_order(index, landed, events);
-        }
-    }
-
-    fn about_to_strike(&self, index: usize) -> bool {
-        let shell = &self.shells[index];
-        let ahead = shell.vel * ORDER_EARLY_SECS;
-        matches!(shell.state, ShellState::Launched | ShellState::Flying)
-            && (self
-                .arena
-                .sweep_projectile(shell.pos, ahead, shell::RADIUS)
-                .is_some()
-                || self
-                    .world
-                    .first_hit(shell.pos, ahead, shell::RADIUS, &[])
-                    .is_some())
-    }
-
-    /// Sends the shell in flight on. The next one in the clip takes over from it, so that the
-    /// order they are carried in is the order their powers come in.
-    fn give_order(&mut self, index: usize, perfect: bool, events: &mut Vec<Event>) {
-        self.order_due = None;
-        if !perfect {
-            self.order_shut = self.time + ORDER_MISS_SECS;
-            if self.orders == 0 {
-                return;
+            0
+        };
+        while reload.loaded < due.min(reload.spent) {
+            reload.loaded += 1;
+            if let Some(index) = self.shells.iter().position(Shell::is_out) {
+                self.shells[index].take();
+                self.catch_shell(index, events);
             }
-            self.orders -= 1;
         }
-        let off = self
-            .struck
-            .take()
-            .filter(|_| perfect)
-            .and_then(|(_, uid)| uid);
-        let dir = self.order_direction(index);
-        let last = &mut self.shells[index];
-        let (at, overdrive) = (last.pos, last.overdrive);
-        let will = last.will + u32::from(perfect);
-        last.dismiss();
-        let next = (index + 1) % self.shells.len();
-        let speed = self.tunables.speed_scale;
-        self.shells[next].order(at, dir, speed, overdrive, will, off);
-        self.primed = next;
-        events.push(Event::Ordered {
-            shell: next,
-            pos: at,
-            perfect,
+        self.reload = (!over).then_some(reload);
+        if over {
+            for shell in &mut self.shells {
+                shell.supercharged |= perfect;
+            }
+            self.primed = self.opener.min(self.shells.len().saturating_sub(1));
+            events.push(Event::Reloaded { perfect });
+        }
+    }
+
+    fn start_reload(&mut self, events: &mut Vec<Event>) {
+        let spent = self.shells.iter().filter(|s| s.is_out()).count();
+        if spent == 0 {
+            return;
+        }
+        self.reload = Some(Reload {
+            age: 0.0,
+            tried: false,
+            spent,
+            loaded: 0,
         });
-        self.hook(next, events, |h, cast| h.on_fire(cast));
-    }
-
-    /// Remembers the last thing the shell in flight struck, and shows that now is the time.
-    fn note_blow(&mut self, start: usize, events: &[Event]) {
-        let Some(index) = self.commanded() else {
-            return;
-        };
-        let shell = &self.shells[index];
-        if shell.state == ShellState::Recalling {
+        if self.tunables.fresh_shells {
             return;
         }
-        for event in &events[start..] {
-            let uid = match *event {
-                Event::ShellHit { shell, uid } if shell == index => Some(uid),
-                Event::Bounced { shell, .. } if shell == index => None,
-                _ => continue,
+        for index in 0..self.shells.len() {
+            if self.shells[index].is_out() {
+                self.shells[index].recall_within(RELOAD_LANDS_SECS);
+                self.hook(index, events, |h, cast| h.on_recall_start(cast));
+            }
+        }
+        events.push(Event::RecallStarted { count: spent });
+    }
+
+    /// Whether `body` fires the volleys its definition gives it.
+    fn shoots(&self, body: &Body) -> bool {
+        self.tunables.gunplay && body.volley.is_some() && body.alive() && body.stun <= 0.0
+    }
+
+    /// Foes with a volley fire it at the skater whenever they have a clear view.
+    fn step_volleys(&mut self, dt: f32) {
+        let to = self.player.pos;
+        let mut fired = Vec::new();
+        for i in 0..self.world.entities.len() {
+            let body = &self.world.entities[i].body;
+            let Some(volley) = body.volley.filter(|_| self.shoots(body)) else {
+                continue;
             };
-            self.struck = Some((self.time, uid));
-            self.world.flashes.push(Flash::new(
-                Mark::Ring {
-                    center: shell.pos,
-                    radius: 1.0,
-                    ink: Ink::Shimmer,
-                },
-                ORDER_LATE_SECS,
-            ));
+            let from = body.pos;
+            let clear = from.distance(to) < VOLLEY_REACH
+                && self.arena.sweep_projectile(from, to - from, 0.1).is_none();
+            let (uid, radius) = (body.uid, body.radius);
+            let left = &mut self.world.entities[i].body.volley_in;
+            // Held just short of the warning while there is nothing to shoot at.
+            if clear || *left < VOLLEY_WARN_SECS {
+                *left -= dt;
+            } else {
+                *left = (*left - dt).max(VOLLEY_WARN_SECS + 0.05);
+            }
+            if *left > 0.0 {
+                continue;
+            }
+            // Out of step with its neighbours, so a herd does not fire as one.
+            let own = (uid.wrapping_mul(2_654_435_769) >> 24) as f32 / 255.0;
+            *left = volley.every_secs * (0.8 + 0.4 * own);
+            let ahead = (to - from).normalize_or(Vec2::Y);
+            for n in 0..volley.count {
+                let turn = (n as f32 - (volley.count - 1) as f32 / 2.0) * volley.spread_deg;
+                let dir = Vec2::from_angle(turn.to_radians()).rotate(ahead);
+                fired.push(Shot::new(from + dir * (radius + 0.3), dir * VOLLEY_SPEED));
+            }
         }
-    }
-
-    /// A dash through the shell takes it out of the air, as good as a Perfect Catch.
-    fn snatch(&mut self, events: &mut Vec<Event>) {
-        let Some(index) = self.commanded() else {
-            return;
-        };
-        let (from, to) = (self.player.prev_pos, self.player.pos);
-        let shell = &mut self.shells[index];
-        if shell.age < SNATCH_AFTER_SECS
-            || !segment_touches_circle(from, to, shell.pos, SNATCH_REACH)
-        {
-            return;
-        }
-        shell.snatch();
-        self.primed = self.opener.min(self.shells.len() - 1);
-        self.catch.reward();
-        events.push(Event::Caught { shell: index });
-        events.push(Event::PerfectCatch { shell: index });
-        self.hook(index, events, |h, cast| h.on_catch(cast, true));
+        self.world.shots.extend(fired);
     }
 
     fn step_shells(&mut self, dt: f32, events: &mut Vec<Event>) {
@@ -1475,6 +1430,7 @@ impl Game {
             }
             let shell = &self.shells[index];
             if self.world.seals.has(ChallengeSeal::PerfectCatch)
+                && !self.tunables.gunplay
                 && before == ShellState::Caught
                 && !shell.supercharged
             {
@@ -1525,7 +1481,8 @@ impl Game {
         if tapped {
             self.catch.reward();
         }
-        let perfect = tapped || skated_into_it;
+        // A clip loaded by the clock is not caught shell by shell.
+        let perfect = !self.tunables.gunplay && (tapped || skated_into_it);
         if perfect {
             shell.supercharged = true;
             events.push(Event::PerfectCatch { shell: index });

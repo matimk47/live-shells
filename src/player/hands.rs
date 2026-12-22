@@ -267,7 +267,7 @@ impl Gesture {
                     1.0 + (mass - 1.0).clamp(0.0, 5.0) * 0.1 + extra,
                 ));
             }
-            Event::Ordered { .. } => self.begin(Motion::Fire(1.0)),
+            Event::Reloaded { perfect: true } => self.begin(Motion::Perfect),
             Event::RecallStarted { .. } => self.begin(Motion::Recall),
             Event::PerfectCatch { .. } => self.begin(Motion::Perfect),
             // Several shells can land together. Keep the flourish visible and

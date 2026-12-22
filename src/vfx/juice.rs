@@ -220,7 +220,22 @@ fn react_to_events(
                 );
             }
             Event::Fired { supercharged, .. } => {
-                shake.add(if supercharged { 0.16 } else { 0.08 });
+                let gunplay = session.game.tunables.gunplay;
+                shake.add(match (gunplay, supercharged) {
+                    (true, _) => 0.2,
+                    (false, true) => 0.16,
+                    (false, false) => 0.08,
+                });
+                if gunplay {
+                    let player = &session.game.player;
+                    spawn_burst(
+                        player.pos + player.aim * 1.1,
+                        if supercharged { 2.6 } else { 1.8 },
+                        0.14,
+                        Color::srgb(1.0, 0.94, 0.72),
+                        Color::srgb(1.0, 0.70, 0.28),
+                    );
+                }
                 if supercharged {
                     warps.push(session.game.player.pos, 0.24, 0.14, 0.016);
                 }
@@ -230,21 +245,7 @@ fn react_to_events(
                     shake.add(0.06);
                 }
             }
-            Event::Ordered {
-                pos, perfect: true, ..
-            } => {
-                shake.add(0.16);
-                hitstop.trigger(0.045);
-                warps.push(pos, 0.3, 0.2, 0.022);
-                spawn_burst(
-                    pos,
-                    3.4,
-                    0.3,
-                    Color::srgb(1.0, 0.85, 0.30),
-                    Color::srgb(0.28, 0.96, 0.92),
-                );
-            }
-            Event::PerfectCatch { .. } => {
+            Event::PerfectCatch { .. } | Event::Reloaded { perfect: true } => {
                 shake.add(0.18);
                 hitstop.trigger(if up_close { 0.05 } else { 0.032 });
                 warps.push(session.game.player.pos, 0.34, 0.22, 0.024);

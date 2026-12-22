@@ -320,7 +320,9 @@ fn forward_events(
             let slam = match event.0 {
                 Event::Struck { pos, .. } => Some((pos, false)),
                 Event::Destroyed { uid, pos, .. } => Some((pos, banked.contains(&uid))),
-                Event::PerfectCatch { .. } => Some((session.game.player.pos, true)),
+                Event::PerfectCatch { .. } | Event::Reloaded { perfect: true } => {
+                    Some((session.game.player.pos, true))
+                }
                 _ => None,
             };
             if let Some((pos, heavy)) = slam {
@@ -345,10 +347,8 @@ fn forward_events(
             _ => {}
         }
         let sound = match event.0 {
-            Event::Ordered { pos, perfect, .. } => SoundEvent::Fired {
-                pan: pan_for(pos.x, center_x),
-                supercharged: perfect,
-            },
+            Event::Reloaded { perfect: true } => SoundEvent::PerfectCatch { pan: player_pan },
+            Event::Reloaded { perfect: false } => SoundEvent::Settled { pan: player_pan },
             Event::Fired {
                 shell,
                 supercharged,

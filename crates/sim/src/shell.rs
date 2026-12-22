@@ -29,8 +29,6 @@ pub(crate) const SUPERCHARGE_SPEED: f32 = 1.35;
 pub(crate) const MIRROR_SPEED_MULT: f32 = 1.22;
 /// Wall bounces beyond a shell's own limit before one wedged in a gap is stopped dead.
 const WEDGED_BOUNCES: u32 = 8;
-/// The most well-timed orders that add to a blow.
-pub const MAX_WILL: u32 = 3;
 /// A supercharged flight hits this many times as hard.
 const OVERDRIVE_DAMAGE: f32 = 2.0;
 
@@ -80,8 +78,8 @@ pub struct Shell {
     pub ricochets: u32,
     /// The next launch is boosted (earned by a Perfect Catch).
     pub supercharged: bool,
-    /// Well-timed orders since it was last thrown (`Tunables::telepathy`); each adds to the blow.
-    pub will: u32,
+    /// Seconds in which a recall has to be over, whatever the distance.
+    due: Option<f32>,
     /// The current flight is boosted.
     pub overdrive: bool,
     pub stats: ShellStats,
@@ -105,7 +103,7 @@ impl Default for Shell {
             bounces: 0,
             ricochets: 0,
             supercharged: false,
-            will: 0,
+            due: None,
             overdrive: false,
             stats: ShellStats::default(),
             heat: 0.0,
@@ -158,45 +156,21 @@ impl Shell {
         } else {
             1.0
         };
-        self.stats.damage * (boost + self.will as f32) + self.heat
+        self.stats.damage * boost + self.heat
     }
 
     /// Whether the next blow is worth more than usual.
     pub fn is_hot(&self) -> bool {
-        self.supercharged || self.overdrive || self.heat > 0.0 || self.will > 0
+        self.supercharged || self.overdrive || self.heat > 0.0
     }
 
-    /// Lets go of this shell in flight, so that another can take its place.
-    pub(crate) fn dismiss(&mut self) {
-        *self = Self {
-            stats: self.stats,
-            ..Self::idle_at(self.pos)
-        };
-    }
-
-    /// Sent on from `at` under orders, passing through whatever it has just struck.
-    pub(crate) fn order(
-        &mut self,
-        at: Vec2,
-        dir: Vec2,
-        speed_scale: f32,
-        overdrive: bool,
-        will: u32,
-        off: Option<u32>,
-    ) {
-        self.supercharged = overdrive;
-        self.launch(0, at, dir, speed_scale, &mut Vec::new());
-        self.will = will.min(MAX_WILL);
-        self.touched.extend(off);
-    }
-
-    pub(crate) fn snatch(&mut self) {
+    /// Puts a spent shell straight back in hand.
+    pub(crate) fn take(&mut self) {
         self.enter(ShellState::Caught);
         self.vel = Vec2::ZERO;
         self.overdrive = false;
         self.heat = 0.0;
-        self.will = 0;
-        self.supercharged = true;
+        self.due = None;
     }
 
     pub fn peer(&self) -> Peer {
@@ -237,7 +211,7 @@ impl Shell {
         self.overdrive = self.supercharged;
         self.supercharged = false;
         self.heat = 0.0;
-        self.will = 0;
+        self.due = None;
         self.drift = Vec2::ZERO;
         let speed = tune::LAUNCH_SPEED
             * self.stats.speed_scale
@@ -273,6 +247,12 @@ impl Shell {
     pub fn recall(&mut self) {
         self.enter(ShellState::Recalling);
         self.touched.clear();
+    }
+
+    /// A recall that lands after `secs` from anywhere.
+    pub(crate) fn recall_within(&mut self, secs: f32) {
+        self.recall();
+        self.due = Some(secs);
     }
 
     pub fn step(&mut self, index: usize, dt: f32, flight: &mut Flight) {
@@ -343,7 +323,6 @@ impl Shell {
 
     fn settle(&mut self, index: usize, flight: &mut Flight) {
         self.enter(ShellState::Sitting);
-        self.will = 0;
         self.overdrive = false;
         self.heat = 0.0;
         flight.events.push(Event::Settled { shell: index });
@@ -489,9 +468,15 @@ impl Shell {
     /// Recall: straight at the player's current position, over walls, cutting through
     /// everything on the way.
     fn home(&mut self, index: usize, dt: f32, flight: &mut Flight) {
-        let speed = recall_speed(self.state_secs, flight.recall_end_speed) * flight.speed_scale;
         let offset = flight.player_pos - self.pos;
         let distance = offset.length();
+        let speed = match self.due {
+            Some(left) => {
+                self.due = Some(left - dt);
+                distance / left.max(dt)
+            }
+            None => recall_speed(self.state_secs, flight.recall_end_speed) * flight.speed_scale,
+        };
         let dir = offset.normalize_or_zero();
         let arrived = distance - speed * dt <= player::RADIUS + tune::RADIUS
             || self.state_secs > RECALL_FAILSAFE_SECS;
@@ -535,7 +520,7 @@ impl Shell {
         self.pos = next;
         self.vel = dir * speed;
         if arrived {
-            self.will = 0;
+            self.due = None;
             self.overdrive = false;
             self.heat = 0.0;
             self.enter(ShellState::Caught);

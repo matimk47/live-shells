@@ -555,9 +555,22 @@ pub struct EntityDefinition {
     /// is brought in on its own at `min_depth`, among swarmers.
     #[serde(default)]
     pub per_room: u32,
+    /// Enemies only: bullets it also fires in the gunplay style.
+    #[serde(default)]
+    pub volley: Option<Volley>,
     /// Read by the behaviour; unknown names are rejected.
     #[serde(default)]
     pub params: Params,
+}
+
+/// `count` bullets at the skater, `spread_deg` apart.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Volley {
+    pub every_secs: f32,
+    pub count: u32,
+    #[serde(default)]
+    pub spread_deg: f32,
 }
 
 fn one() -> f32 {
