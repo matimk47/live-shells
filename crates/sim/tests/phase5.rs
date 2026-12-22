@@ -1093,6 +1093,50 @@ fn clearings_start_gentle_and_fill_out_as_the_clip_grows() {
 }
 
 #[test]
+fn up_close_foes_start_nearer_but_still_apart_and_within_reach() {
+    let cat = catalog();
+    let (mut before, mut after) = (0.0, 0.0);
+    for region in 0..cat.content.regions.len() {
+        for seed in 0..24 {
+            let depth = [1, 3, 7, 12][seed as usize % 4];
+            let plan = worldgen::generate(&cat, seed, region, depth, false, &Loadout::default());
+            let entrance = Vec2::from(plan.room.entrance);
+            let foes = |up_close| -> Vec<Vec2> {
+                let mut game = Game::from_shape(&plan.room);
+                game.tunables.up_close = up_close;
+                worldgen::populate(&mut game, &cat, &plan);
+                let mut nav = sim::nav::NavField::default();
+                nav.update(&game.arena, entrance);
+                let foes: Vec<_> = game.world.bodies().filter(|b| b.foe).collect();
+                for (i, a) in foes.iter().enumerate() {
+                    // Hugging a wall is fine, so long as open floor beside it leads to the door.
+                    let beside = (0..8).map(|k| a.pos + Vec2::from_angle(k as f32 * 0.785) * 1.2);
+                    let out = beside.chain([a.pos]).any(|p| nav.reaches(p));
+                    assert!(!up_close || out, "{} walled in: {seed}", a.kind);
+                    for b in &foes[i + 1..] {
+                        let gap = a.pos.distance(b.pos) - a.radius - b.radius;
+                        assert!(!up_close || gap > -0.2, "{} on {}", a.kind, b.kind);
+                    }
+                }
+                foes.iter().map(|b| b.pos).collect()
+            };
+            let (classic, close) = (foes(false), foes(true));
+            assert_eq!(classic.len(), close.len());
+            for (was, is) in classic.iter().zip(&close) {
+                let (was, is) = (was.distance(entrance), is.distance(entrance));
+                assert!(
+                    is >= (ENTRANCE_CLEARANCE - 1.0).min(was) - 0.01 && is <= was + 1.5,
+                    "{was} to {is}"
+                );
+                before += was;
+                after += is;
+            }
+        }
+    }
+    assert!(after < before * 0.75, "{before} to {after}");
+}
+
+#[test]
 fn warden_bag_never_repeats_until_exhausted_or_across_reshuffle() {
     let cat = catalog();
     let pool_len = cat.content.regions[0].pools.wardens.len();

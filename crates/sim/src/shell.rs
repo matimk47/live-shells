@@ -390,7 +390,7 @@ impl Shell {
                         flight.events.push(Event::Bounced {
                             shell: index,
                             pos: self.pos,
-                            speed: self.vel.length(),
+                            speed: self.vel.length() / flight.speed_scale,
                         });
                     }
                 }
@@ -425,7 +425,7 @@ impl Shell {
                 flight.events.push(Event::Bounced {
                     shell: index,
                     pos: self.pos,
-                    speed: self.vel.length(),
+                    speed: self.vel.length() / flight.speed_scale,
                 });
                 if self.bounces >= self.bounce_limit(flight.world) + WEDGED_BOUNCES {
                     self.vel = Vec2::ZERO;

@@ -33,20 +33,83 @@ const TURN_AWAY_RAD: f32 = 18.0 * std::f32::consts::PI / 180.0;
 const PREVIEW_FADE_OUT_SECS: f32 = 0.09;
 const PREVIEW_FADE_IN_SECS: f32 = 0.07;
 
+/// Which way of fighting is played. All but the classic one are on trial.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum ShellStyle {
+    #[default]
+    Classic,
+    /// Classic rules with slower shells, nearer foes, a wider view and heavier blows.
+    UpClose,
+    /// The same, with one shell sent on by firing again (`Tunables::telepathy`).
+    Telepathy,
+}
+
+impl ShellStyle {
+    const ALL: [Self; 3] = [Self::Classic, Self::UpClose, Self::Telepathy];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::UpClose => "Up Close",
+            Self::Telepathy => "Telepathy",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Classic => "classic",
+            Self::UpClose => "up_close",
+            Self::Telepathy => "telepathy",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.key() == key)
+    }
+
+    pub fn step(self, dir: i8) -> Self {
+        let at = Self::ALL.iter().position(|&s| s == self).unwrap_or(0) as i32;
+        Self::ALL[(at + i32::from(dir)).rem_euclid(Self::ALL.len() as i32) as usize]
+    }
+}
+
+/// The slowest that shells can be set to fly, as a share of their classic speed.
+pub const SLOWEST_SHELLS: f32 = 0.4;
+/// How fast they fly outside the classic style until the player says otherwise.
+pub const DEFAULT_SHELL_SPEED: f32 = 0.6;
+
 /// How aiming and shells behave, as chosen in the menu.
-#[derive(Resource, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Resource, Clone, Copy, PartialEq, Debug)]
 pub struct PlaySettings {
     /// Whether holding aim steady shows a one-bounce preview.
     pub bank_preview: bool,
-    /// The shell style on trial (`Tunables::telepathy`) in place of the classic one.
-    pub telepathy: bool,
+    pub style: ShellStyle,
+    /// Share of their classic speed at which shells fly in the styles on trial.
+    pub shell_speed: f32,
+}
+
+impl PlaySettings {
+    /// The speed in force: the classic style always plays at full speed.
+    pub fn speed(&self) -> f32 {
+        if self.style == ShellStyle::Classic {
+            1.0
+        } else {
+            self.shell_speed
+        }
+    }
+
+    pub fn step_speed(&mut self, dir: i8) {
+        let tenths = (self.shell_speed * 10.0).round() + f32::from(dir);
+        self.shell_speed = (tenths / 10.0).clamp(SLOWEST_SHELLS, 1.0);
+    }
 }
 
 impl Default for PlaySettings {
     fn default() -> Self {
         Self {
             bank_preview: true,
-            telepathy: false,
+            style: ShellStyle::Classic,
+            shell_speed: DEFAULT_SHELL_SPEED,
         }
     }
 }
@@ -1134,6 +1197,24 @@ fn petals(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_styles_on_trial_slow_the_shells() {
+        let mut play = PlaySettings::default();
+        assert_eq!((play.style, play.speed()), (ShellStyle::Classic, 1.0));
+        play.style = play.style.step(1);
+        assert_eq!(play.speed(), DEFAULT_SHELL_SPEED);
+        for _ in 0..9 {
+            play.step_speed(-1);
+        }
+        assert_eq!(play.speed(), SLOWEST_SHELLS);
+        for _ in 0..9 {
+            play.step_speed(1);
+        }
+        assert_eq!(play.speed(), 1.0);
+        assert_eq!(ShellStyle::Classic.step(-1), ShellStyle::Telepathy);
+        assert_eq!(ShellStyle::Telepathy.step(1), ShellStyle::Classic);
+    }
     use sim::arena::Arena;
     use sim::game::Game;
     use sim::world::{LaserSeg, Shot, ShotKind};

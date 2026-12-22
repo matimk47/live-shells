@@ -312,7 +312,24 @@ fn forward_events(
 
     // A blast can level a whole stall's worth of clutter at once; a few cracks say it all.
     let mut cracks = 0;
-    for event in events.read() {
+    let up_close = session.game.tunables.up_close;
+    let events: Vec<SimEvent> = events.read().copied().collect();
+    let banked = crate::vfx::banked(&session.game, &events);
+    for event in &events {
+        if up_close {
+            let slam = match event.0 {
+                Event::Struck { pos, .. } => Some((pos, false)),
+                Event::Destroyed { uid, pos, .. } => Some((pos, banked.contains(&uid))),
+                Event::PerfectCatch { .. } => Some((session.game.player.pos, true)),
+                _ => None,
+            };
+            if let Some((pos, heavy)) = slam {
+                bus.push(SoundEvent::Slam {
+                    pan: pan_for(pos.x, center_x),
+                    heavy,
+                });
+            }
+        }
         match event.0 {
             Event::Fired { .. } => tension.pulse = (tension.pulse + 0.08).min(0.45),
             Event::Struck { .. } | Event::PerfectCatch { .. } => {

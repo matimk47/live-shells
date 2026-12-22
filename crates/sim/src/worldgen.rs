@@ -833,7 +833,51 @@ fn single_exit_pos(room: &ShapeDefinition) -> Vec2 {
 /// Applies a generated plan onto a `Game` freshly made from `plan.room`.
 pub fn populate(game: &mut Game, catalog: &Catalog, plan: &ClearingPlan) {
     game.world.tempo = Tempo(progression::tempo(plan.depth));
+    let foe = |id: &str| {
+        catalog
+            .entity_def(id)
+            .filter(|(_, foe)| *foe)
+            .map(|(def, _)| def.radius)
+    };
+    let draw_in = game.tunables.up_close && !plan.is_warden;
+    // Whatever stays put: foes drawn in must not land on it.
+    let mut taken: Vec<Vec2> = plan
+        .spawns
+        .iter()
+        .filter(|(id, ..)| draw_in && foe(id).is_none())
+        .map(|(_, pos, _)| *pos)
+        .collect();
     for (id, pos, facing) in &plan.spawns {
-        game.spawn_entity(catalog, id, *pos, *facing);
+        let mut at = *pos;
+        if draw_in && let Some(radius) = foe(id) {
+            at = nearer(&game.arena, plan.room.entrance.into(), at, radius, &taken);
+            taken.push(at);
+        }
+        game.spawn_entity(catalog, id, at, *facing);
     }
+}
+
+/// Foes this close to the way in stay where they are when the rest are drawn in.
+const NEAR_ENOUGH: f32 = 11.0;
+/// The share of the distance beyond that which foes drawn in keep, so they still come in turn.
+const DISTANCE_KEPT: f32 = 0.4;
+
+/// A free spot much nearer `entrance` than `pos` and in about the same direction, or `pos`.
+fn nearer(arena: &Arena, entrance: Vec2, pos: Vec2, radius: f32, taken: &[Vec2]) -> Vec2 {
+    let away = pos - entrance;
+    let far = away.length();
+    if far <= NEAR_ENOUGH {
+        return pos;
+    }
+    let wanted = NEAR_ENOUGH + (far - NEAR_ENOUGH) * DISTANCE_KEPT;
+    (0..8)
+        .map(|ring| wanted + ring as f32 * 1.5)
+        .take_while(|&out| out < far)
+        .flat_map(|out| [0.0, 0.2, -0.2, 0.4, -0.4, 0.7, -0.7].map(|turn| (out, turn)))
+        .map(|(out, turn)| entrance + Vec2::from_angle(turn).rotate(away / far) * out)
+        .find(|&p| {
+            arena.is_free(p, radius + 0.5)
+                && taken.iter().all(|t| t.distance(p) >= radius * 2.0 + 0.6)
+        })
+        .unwrap_or(pos)
 }

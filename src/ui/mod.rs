@@ -135,6 +135,7 @@ enum MenuRow {
     Screenshake,
     AimGuide,
     ShellStyle,
+    ShellSpeed,
     FrameCap,
     ActiveProfile,
     Nickname,
@@ -168,6 +169,7 @@ impl MenuRow {
             Self::Screenshake => "Screen Shake",
             Self::AimGuide => "Aim Guide",
             Self::ShellStyle => "Shell Style",
+            Self::ShellSpeed => "Shell Speed",
             Self::FrameCap => "FPS Limit",
             Self::ActiveProfile => "Switch Profile",
             Self::Nickname => "Nickname",
@@ -216,6 +218,7 @@ impl MenuPage {
                 Screenshake,
                 AimGuide,
                 ShellStyle,
+                ShellSpeed,
                 FrameCap,
                 Back,
             ],
@@ -2081,12 +2084,8 @@ fn row_value(
                 "Short Dashes".into()
             }
         }
-        MenuRow::ShellStyle => if play.telepathy {
-            "Telepathy"
-        } else {
-            "Classic"
-        }
-        .into(),
+        MenuRow::ShellStyle => play.style.label().into(),
+        MenuRow::ShellSpeed => format!("{:.0}%", play.speed() * 100.0),
         MenuRow::Video
         | MenuRow::Profile
         | MenuRow::Achievements
@@ -2168,6 +2167,13 @@ fn step_volume(value: &mut f32, dir: i8) {
     }
 }
 
+/// The classic style has one speed.
+fn step_shell_speed(play: &mut crate::player::PlaySettings, dir: i8) {
+    if play.style != crate::player::ShellStyle::Classic {
+        play.step_speed(dir);
+    }
+}
+
 fn cycle_shake(shake: &mut Shake, dir: i8) {
     let cur = shake_index(shake.scale) as i32;
     let next = (cur + i32::from(dir)).rem_euclid(SHAKE_LEVELS.len() as i32) as usize;
@@ -2189,7 +2195,8 @@ fn apply_adjust(
         MenuRow::PixelMode => pixel_mode.toggle_pixel(),
         MenuRow::Retro => pixel_mode.toggle_retro(),
         MenuRow::AimGuide => play.bank_preview = !play.bank_preview,
-        MenuRow::ShellStyle => play.telepathy = !play.telepathy,
+        MenuRow::ShellStyle => play.style = play.style.step(dir),
+        MenuRow::ShellSpeed => step_shell_speed(play, dir),
         MenuRow::Screenshake => cycle_shake(shake, dir),
         MenuRow::Resume
         | MenuRow::Video
@@ -2928,7 +2935,7 @@ fn activate_row(
         MenuRow::PixelMode => pixel_mode.toggle_pixel(),
         MenuRow::Retro => pixel_mode.toggle_retro(),
         MenuRow::AimGuide => play.bank_preview = !play.bank_preview,
-        MenuRow::ShellStyle => play.telepathy = !play.telepathy,
+        MenuRow::ShellStyle => play.style = play.style.step(1),
         MenuRow::Video => menu.turn_to(MenuPage::Video, MenuRow::PixelMode),
         MenuRow::Profile => menu.turn_to(MenuPage::Profile, MenuRow::ActiveProfile),
         MenuRow::Stats => {
@@ -2987,6 +2994,7 @@ fn activate_row(
         MenuRow::Master
         | MenuRow::Ambient
         | MenuRow::Sfx
+        | MenuRow::ShellSpeed
         | MenuRow::Achievements
         | MenuRow::Leaderboard => {}
     }
@@ -3080,8 +3088,21 @@ fn sync_overlay(
             Some(MenuRow::CloakColor) => crate::wardrobe::cloak_hints(profile),
             Some(MenuRow::ShaderFinish) => crate::wardrobe::finish_hints(profile),
             Some(MenuRow::ShellStyle) => {
-                "On trial: one shell. Fire again to send it where you aim, best just as it hits.\nDash through it to reload. Runs played this way stay off the leaderboards.".into()
+                use crate::player::ShellStyle;
+                match settings.play.style {
+                    ShellStyle::Classic => "The game as it was. Runs count for the leaderboards.",
+                    ShellStyle::UpClose => "On trial: the same rules, with slower shells, nearer foes and heavier hits.\nTakes full effect in the next room. Stays off the leaderboards.",
+                    ShellStyle::Telepathy => "On trial: one shell. Fire again to send it where you aim, best just as it hits.\nDash through it to reload. Stays off the leaderboards.",
+                }
+                .into()
             }
+            Some(MenuRow::ShellSpeed)
+                if settings.play.style == crate::player::ShellStyle::Classic =>
+            {
+                "Classic always plays at full speed. Pick another Shell Style to change this."
+                    .into()
+            }
+            Some(MenuRow::ShellSpeed) => "How fast shells fly, next to Classic.".into(),
             _ if menu.preview(&session) => "Choose a look · Changes save automatically".into(),
             _ => String::new(),
         };

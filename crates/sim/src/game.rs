@@ -65,6 +65,8 @@ pub struct Tunables {
     pub force_conductive: bool,
     /// On trial: one shell at a time, sent on by firing again while it is out.
     pub telepathy: bool,
+    /// On trial: foes start nearer, and the view and the blows are built for a fight at close hand.
+    pub up_close: bool,
     /// What every point scored is multiplied by, in percent. Challenge Seals raise it.
     pub score_percent: u32,
 }
@@ -80,6 +82,7 @@ impl Default for Tunables {
             ricochet_only: false,
             force_conductive: false,
             telepathy: false,
+            up_close: false,
             score_percent: 100,
         }
     }
@@ -120,6 +123,7 @@ pub enum Event {
     Bounced {
         shell: usize,
         pos: Vec2,
+        /// As if shells flew at their full speed, so a slowed one still lands as hard.
         speed: f32,
     },
     Settled {

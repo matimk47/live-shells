@@ -13,7 +13,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::ui::IsDefaultUiCamera;
 use bevy::window::PrimaryWindow;
-use sim::framing::{interest, lean_towards};
+use sim::framing::{interest, lean_towards, required_distance};
 use sim::tuning::camera::{FOV_Y_DEG, MAX_ZOOM_OUT, PITCH_DEG};
 
 use crate::session::{
@@ -43,6 +43,14 @@ const HUB_PULL_BACK: f32 = 0.2;
 const GATE_PUSH_IN: f32 = 0.22;
 /// Shells beyond this distance from the player gently nudge zoom out during recall.
 const RECALL_ZOOM_OUT: f32 = 1.16;
+
+/// Outside the classic style the camera stands off between these multiples of its usual
+/// distance: as near as keeps the shells and the closest foes in view.
+const UP_CLOSE_ZOOM: (f32, f32) = (1.1, 1.42);
+/// Spare room round what that view has to hold.
+const UP_CLOSE_MARGIN: f32 = 1.1;
+/// Foes within this of the skater are part of the fight it frames.
+const UP_CLOSE_REACH: f32 = 17.0;
 
 /// Resolution of the optional low-res Pixel Mode render target.
 pub const PIXEL_WIDTH: u32 = 640;
@@ -343,11 +351,42 @@ fn follow(
         .fold(0.0_f32, f32::max);
     let spread_t = ((farthest - 10.0) / 16.0).clamp(0.0, 1.0);
     let recall_bias = if game.recall_held { 0.06 } else { 0.0 };
-    let zoom_goal = (1.0 + (RECALL_ZOOM_OUT - 1.0) * spread_t + recall_bias).min(MAX_ZOOM_OUT);
+    let up_close =
+        game.tunables.up_close && !session.in_hub() && session.run.phase == RunPhase::Playing;
+    let flying: Vec<Vec2> = game
+        .shells
+        .iter()
+        .filter(|s| up_close && s.is_out())
+        .map(|s| s.pos)
+        .collect();
+    let zoom_goal = if up_close {
+        let foes = game
+            .world
+            .bodies()
+            .filter(|b| b.foe && b.alive() && b.pos.distance(player_pos) < UP_CLOSE_REACH)
+            .map(|b| b.pos);
+        let points = flying.iter().copied().chain(foes).chain([player_pos]);
+        let needed = required_distance(
+            points.map(|p| Vec3::new(p.x, 0.0, p.y)),
+            Vec3::new(rig.focus.x, 0.0, rig.focus.y),
+            pitch,
+            fov,
+            aspect,
+        );
+        (needed * UP_CLOSE_MARGIN / FOLLOW_DISTANCE).clamp(UP_CLOSE_ZOOM.0, UP_CLOSE_ZOOM.1)
+    } else {
+        (1.0 + (RECALL_ZOOM_OUT - 1.0) * spread_t + recall_bias).min(MAX_ZOOM_OUT)
+    };
 
     // Capped so a long hitch cannot make the spring explode.
     let dt = time.delta_secs().min(0.05);
-    rig.zoom += (zoom_goal - rig.zoom) * (1.0 - (-2.8 * dt).exp());
+    // Quick to make room for a shell, slow to close in again.
+    let zoom_ease = match (up_close, zoom_goal > rig.zoom) {
+        (true, true) => 5.0,
+        (true, false) => 1.4,
+        _ => 2.8,
+    };
+    rig.zoom += (zoom_goal - rig.zoom) * (1.0 - (-zoom_ease * dt).exp());
 
     let distance = match session.run.phase {
         RunPhase::Title { .. } => TITLE_DISTANCE,
@@ -415,7 +454,14 @@ fn follow(
         door
     } else if session.run.phase == RunPhase::Playing {
         let exits: Vec<Vec2> = session.run.archways.iter().map(|a| a.pos).collect();
-        interest(&game.world, player_pos, session.run.is_warden, &exits)
+        let foes = interest(&game.world, player_pos, session.run.is_warden, &exits);
+        // The shells matter as much as the foes they are thrown at.
+        let shells = (!flying.is_empty() && !game.world.cleared)
+            .then(|| flying.iter().sum::<Vec2>() / flying.len() as f32);
+        match (foes, shells) {
+            (Some(foes), Some(shells)) => Some((foes + shells) * 0.5),
+            (foes, shells) => foes.or(shells),
+        }
     } else {
         None
     };

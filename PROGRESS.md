@@ -200,7 +200,7 @@ Gotchas:
 
 ## Open items
 
-- Shell Style "Telepathy" (one shell, sent on by firing again) is on trial; the owner is to play it.
+- Shell Styles "Up Close" (Classic rules, slower shells, nearer foes, wider view, heavier hits) and "Telepathy" (the same with one shell, sent on by firing again) are on trial; the owner is to play them.
   Runs in it stay off the leaderboards. The classic style is the default and is also kept as the tag
   `classic-shells`. The owner wants shooting, trick shots, dodging and timed inputs, not assists.
 - Playtest the 2026-12-22 restyle: panels, shell seals, quieter rooms, the scholar's arms (checked frame by frame only)

@@ -24,7 +24,8 @@ pub fn remember(app: &mut App) {
         .insert_resource(Shake::scaled(video.shake))
         .insert_resource(PlaySettings {
             bank_preview: video.bank_preview,
-            telepathy: video.telepathy,
+            style: video.style,
+            shell_speed: video.shell_speed,
         })
         .add_systems(Last, keep);
 }
@@ -44,7 +45,8 @@ fn keep(
         retro: pixel.retro,
         shake: shake.scale,
         bank_preview: play.bank_preview,
-        telepathy: play.telepathy,
+        style: play.style,
+        shell_speed: play.shell_speed,
     };
     if last.is_some_and(|last| last != now) {
         persistence::save_video(&now);

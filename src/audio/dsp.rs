@@ -125,6 +125,11 @@ pub enum SoundEvent {
     Destroyed {
         pan: f32,
     },
+    /// A low thump under another hit; `heavy` for the best of them.
+    Slam {
+        pan: f32,
+        heavy: bool,
+    },
     Deflected {
         pan: f32,
     },
@@ -922,6 +927,32 @@ impl SynthEngine {
                     spawn_order: 0,
                 });
             }
+            SoundEvent::Slam { pan, heavy } => {
+                let body_start = if heavy { 118.0 } else { 104.0 } * self.rng.humanize(0.04);
+                let (pan_l, pan_r) = equal_power_pan(pan * 0.6);
+                self.spawn(Voice {
+                    kind: VoiceKind::Impact {
+                        body_phase: 0.0,
+                        body_start,
+                        body_end: if heavy { 32.0 } else { 40.0 },
+                        body_gain: 0.95,
+                        noise_gain: 0.4,
+                        lp: OnePoleLp::new(if heavy { 900.0 } else { 700.0 }),
+                        shimmer_phase: 0.0,
+                        shimmer_hz: 0.0,
+                        shimmer_gain: 0.0,
+                    },
+                    age: 0.0,
+                    duration: if heavy { 0.55 } else { 0.32 },
+                    attack: 0.002,
+                    release_exp: if heavy { 5.5 } else { 7.5 },
+                    gain: if heavy { 0.46 } else { 0.32 },
+                    pan_l,
+                    pan_r,
+                    delay_send: if heavy { 0.3 } else { 0.12 },
+                    spawn_order: 0,
+                });
+            }
             SoundEvent::Deflected { pan } => {
                 let freq = self.scale.freq(4, 1) * self.rng.humanize(0.045);
                 let (pan_l, pan_r) = equal_power_pan(pan * 0.85);
@@ -1295,6 +1326,10 @@ mod tests {
             SoundEvent::PerfectCatch { pan: 0.2 },
             SoundEvent::Struck { pan: -0.6 },
             SoundEvent::Destroyed { pan: 0.7 },
+            SoundEvent::Slam {
+                pan: 0.7,
+                heavy: true,
+            },
             SoundEvent::Deflected { pan: -0.3 },
             SoundEvent::Smash { pan: 0.5 },
             SoundEvent::Blast {

@@ -5,6 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
+use crate::player::{DEFAULT_SHELL_SPEED, SLOWEST_SHELLS, ShellStyle};
+
 /// Persistent run state saved on every clearing transition.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSave {
@@ -811,8 +813,9 @@ pub struct Video {
     pub shake: f32,
     /// Whether holding the right stick steady expands the aim guide into a one-bounce preview.
     pub bank_preview: bool,
-    /// The shell style on trial, in place of the classic one.
-    pub telepathy: bool,
+    pub style: ShellStyle,
+    /// Share of their classic speed at which shells fly in the styles on trial.
+    pub shell_speed: f32,
 }
 
 impl Default for Video {
@@ -823,7 +826,8 @@ impl Default for Video {
             retro: false,
             shake: 1.0,
             bank_preview: true,
-            telepathy: false,
+            style: ShellStyle::Classic,
+            shell_speed: DEFAULT_SHELL_SPEED,
         }
     }
 }
@@ -835,13 +839,14 @@ fn settings_path() -> Option<PathBuf> {
 
 fn encode_settings(video: &Video) -> String {
     format!(
-        "frame_cap={}\npixel_mode={}\nretro={}\nscreenshake={}\nbank_preview={}\ntelepathy={}\n",
+        "frame_cap={}\npixel_mode={}\nretro={}\nscreenshake={}\nbank_preview={}\nshell_style={}\nshell_speed={}\n",
         video.frame_cap.map_or(0, NonZeroU32::get),
         video.pixel,
         video.retro,
         video.shake,
         video.bank_preview,
-        video.telepathy,
+        video.style.key(),
+        video.shell_speed,
     )
 }
 
@@ -854,7 +859,14 @@ fn decode_settings(text: &str) -> Video {
             "pixel_mode" => video.pixel = value == "true",
             "retro" => video.retro = value == "true",
             "bank_preview" => video.bank_preview = value != "false",
-            "telepathy" => video.telepathy = value == "true",
+            "shell_style" => video.style = ShellStyle::from_key(value).unwrap_or_default(),
+            "shell_speed" => {
+                if let Ok(speed) = value.parse::<f32>()
+                    && speed.is_finite()
+                {
+                    video.shell_speed = speed.clamp(SLOWEST_SHELLS, 1.0);
+                }
+            }
             "screenshake" => {
                 if let Ok(shake) = value.parse::<f32>()
                     && shake.is_finite()
@@ -932,7 +944,8 @@ mod tests {
                 retro: false,
                 shake: 0.45,
                 bank_preview: false,
-                telepathy: true,
+                style: ShellStyle::Telepathy,
+                shell_speed: 0.4,
             },
             Video {
                 frame_cap: NonZeroU32::new(1),
@@ -940,14 +953,17 @@ mod tests {
                 retro: true,
                 shake: 0.0,
                 bank_preview: true,
-                telepathy: false,
+                style: ShellStyle::UpClose,
+                shell_speed: 1.0,
             },
         ] {
             assert_eq!(decode_settings(&encode_settings(&video)), video);
         }
         assert_eq!(decode_settings(""), Video::default());
         assert_eq!(
-            decode_settings("frame_cap=fast\nscreenshake=NaN\nnonsense\n"),
+            decode_settings(
+                "frame_cap=fast\nscreenshake=NaN\nshell_style=odd\nshell_speed=NaN\nnonsense\n"
+            ),
             Video::default()
         );
         // A file from before there was more than the cap.

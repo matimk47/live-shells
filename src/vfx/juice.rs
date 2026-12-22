@@ -153,6 +153,21 @@ pub fn plugin(app: &mut App) {
         );
 }
 
+/// The bodies among `events` struck by a shell that had already come off a wall.
+pub(crate) fn banked(game: &sim::game::Game, events: &[SimEvent]) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|event| match event.0 {
+            Event::ShellHit { shell, uid } => game
+                .shells
+                .get(shell)
+                .is_some_and(|s| s.ricochets > 0)
+                .then_some(uid),
+            _ => None,
+        })
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn react_to_events(
     mut commands: Commands,
@@ -188,8 +203,22 @@ fn react_to_events(
         ));
     };
 
-    for event in events.read() {
+    let up_close = session.game.tunables.up_close;
+    let events: Vec<SimEvent> = events.read().copied().collect();
+    let banked = banked(&session.game, &events);
+    for event in &events {
         match event.0 {
+            Event::Struck { pos, .. } if up_close => {
+                shake.add(0.2);
+                hitstop.trigger(0.035);
+                spawn_burst(
+                    pos,
+                    2.8,
+                    0.22,
+                    Color::srgb(1.0, 0.90, 0.62),
+                    Color::srgb(1.0, 0.62, 0.24),
+                );
+            }
             Event::Fired { supercharged, .. } => {
                 shake.add(if supercharged { 0.16 } else { 0.08 });
                 if supercharged {
@@ -217,7 +246,7 @@ fn react_to_events(
             }
             Event::PerfectCatch { .. } => {
                 shake.add(0.18);
-                hitstop.trigger(0.032);
+                hitstop.trigger(if up_close { 0.07 } else { 0.032 });
                 warps.push(session.game.player.pos, 0.34, 0.22, 0.024);
                 spawn_burst(
                     session.game.player.pos,
@@ -274,10 +303,19 @@ fn react_to_events(
                     Color::srgb(1.0, 0.78, 0.22),
                 );
             }
-            Event::Destroyed { pos, .. } => {
+            Event::Destroyed { uid, pos, .. } => {
                 hitstop.recent_kills += 1;
                 hitstop.kill_window = MULTI_KILL_WINDOW;
-                if hitstop.recent_kills >= 2 {
+                let bank = up_close && banked.contains(&uid);
+                if bank {
+                    shake.add(0.55);
+                    hitstop.trigger(0.12);
+                    warps.push(pos, 0.42, 0.32, 0.04);
+                } else if up_close {
+                    shake.add(0.36);
+                    hitstop.trigger(0.075);
+                    warps.push(pos, 0.32, 0.2, 0.024);
+                } else if hitstop.recent_kills >= 2 {
                     shake.add(0.35);
                     hitstop.trigger(0.045);
                     warps.push(pos, 0.34, 0.22, 0.026);
@@ -286,8 +324,8 @@ fn react_to_events(
                 }
                 spawn_burst(
                     pos,
-                    4.2,
-                    0.30,
+                    if bank { 7.4 } else { 4.2 },
+                    if bank { 0.42 } else { 0.30 },
                     Color::srgb(1.0, 0.25, 0.38),
                     Color::srgb(1.0, 0.82, 0.36),
                 );

@@ -20,6 +20,7 @@ use sim::{practice, progression, script};
 
 use crate::GameContent;
 use crate::persistence::{self, RunSave};
+use crate::player::{PlaySettings, ShellStyle};
 
 pub const DEFAULT_SHAPE: &str = "wide_basin";
 pub const HUB_SHAPE: &str = "hub";
@@ -1193,12 +1194,18 @@ pub fn plugin(app: &mut App) {
 }
 
 /// Plays in whichever shell style the menu says, from the next step on.
-fn set_shell_style(play: Option<Res<crate::player::PlaySettings>>, mut session: ResMut<Session>) {
-    let telepathy = play.is_some_and(|p| p.telepathy);
-    if session.game.tunables.telepathy != telepathy {
-        session.game.tunables.telepathy = telepathy;
+fn set_shell_style(play: Option<Res<PlaySettings>>, mut session: ResMut<Session>) {
+    let play = play.map(|p| *p).unwrap_or_default();
+    let trial = play.style != ShellStyle::Classic;
+    let now = &session.game.tunables;
+    let telepathy = play.style == ShellStyle::Telepathy;
+    if (now.telepathy, now.up_close, now.speed_scale) != (telepathy, trial, play.speed()) {
+        let tunables = &mut session.game.tunables;
+        tunables.telepathy = telepathy;
+        tunables.up_close = trial;
+        tunables.speed_scale = play.speed();
     }
-    if telepathy && session.live_run && !session.run.trial {
+    if trial && session.live_run && !session.run.trial {
         session.run.trial = true;
     }
 }

@@ -90,6 +90,7 @@ struct Args {
     pixel: bool,
     /// Demo in the shell style on trial.
     telepathy: bool,
+    up_close: bool,
     /// Start in 8-bit mode.
     retro: bool,
     /// Open the pause menu at this page.
@@ -141,6 +142,7 @@ impl Args {
                 "--title" => parsed.title = true,
                 "--cleared" => parsed.cleared = true,
                 "--telepathy" => parsed.telepathy = true,
+                "--up-close" => parsed.up_close = true,
                 "--pixel" => parsed.pixel = true,
                 "--retro" => parsed.retro = true,
                 "--menu" => {
@@ -323,6 +325,8 @@ fn main() -> AppExit {
             || args.room.is_some()
             || (!args.hub && args.seals.is_some()))
     {
+        // The room is filled before the first frame sets the style.
+        session.game.tunables.up_close = args.demo && (args.telepathy || args.up_close);
         session.jump(&catalog, args.region, args.depth, args.room.as_deref());
     }
     if args.demo && args.all_shells {
@@ -410,9 +414,13 @@ fn main() -> AppExit {
     }
 
     let mut app = App::new();
-    if args.demo && args.telepathy {
+    if args.demo && (args.telepathy || args.up_close) {
         app.insert_resource(player::PlaySettings {
-            telepathy: true,
+            style: if args.telepathy {
+                player::ShellStyle::Telepathy
+            } else {
+                player::ShellStyle::UpClose
+            },
             ..default()
         });
     }
