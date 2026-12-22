@@ -230,7 +230,7 @@ const FLOURISH_HOLD: f32 = 0.3;
 #[derive(Default)]
 pub(super) struct Gesture {
     started: bool,
-    /// How far a shell is up on the palm, and how far below its usual place a big one needs it.
+    /// How far the hand is round a shell, and how much further back a big one keeps it.
     ready: f32,
     spread: f32,
     motion: Motion,
@@ -294,21 +294,21 @@ impl Gesture {
             fan: 0.05,
         };
         let empty = Hand {
-            wrist: vec3(0.6, 0.55 + 0.015 * breath, -0.2),
+            wrist: vec3(0.42, 0.5 + 0.015 * breath, -0.22),
             angles: vec3(-0.5, 0.2, 0.1),
             curl: 0.42,
             fan: 0.12,
         };
-        // Palm up under the shell, rising and sinking with it.
+        // The palm behind the shell, ready to push, rising and sinking with it.
         let carry = Hand {
             wrist: vec3(
-                0.62,
-                0.6 + crate::shells::suspension(time) - self.spread,
-                -0.42,
+                0.2,
+                0.52 + crate::shells::suspension(time),
+                -0.5 + self.spread,
             ),
-            angles: vec3(0.15, 0.5, -1.1),
-            curl: 0.24,
-            fan: 0.4,
+            angles: vec3(0.95, 0.15, 1.0),
+            curl: 0.12,
+            fan: 0.6,
         };
         let mut pose = Pose::default();
         pose.hands[REST] = behind;
@@ -330,7 +330,7 @@ impl Gesture {
             // Turn the palm over and push the shell away.
             Motion::Fire(strength) if self.age < CAST_HOLD => {
                 *hand = Hand {
-                    wrist: vec3(0.4, 0.92, -0.72),
+                    wrist: vec3(0.18, 0.9, -0.76),
                     angles: vec3(0.7, 0.25, 1.2),
                     curl: 0.0,
                     fan: 0.65,
@@ -341,7 +341,7 @@ impl Gesture {
             // Close the hand and draw it in, and hold on until the shell lands.
             Motion::Recall => {
                 *hand = Hand {
-                    wrist: vec3(0.56, 0.9, -0.24),
+                    wrist: vec3(0.38, 0.86, -0.28),
                     angles: vec3(0.35, 0.35, -1.2),
                     curl: 0.95,
                     fan: 0.0,
@@ -369,7 +369,7 @@ impl Gesture {
             // Held out with the palm up: come here.
             _ if self.preview => {
                 *hand = Hand {
-                    wrist: vec3(0.52, 0.88 + 0.015 * (time * 5.4).sin(), -0.66),
+                    wrist: vec3(0.3, 0.86 + 0.015 * (time * 5.4).sin(), -0.66),
                     angles: vec3(0.2, 0.2, -1.25),
                     curl: 0.14 + 0.1 * (time * 5.4).sin(),
                     fan: 0.8,

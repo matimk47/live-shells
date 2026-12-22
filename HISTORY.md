@@ -5,6 +5,7 @@ What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md
 ## Arm animation (2026-12-22)
 
 - Owner: "still bad", no reference to give. Filmed frame by frame, both hands were held up by the head and snapped between keyframes. `src/player/hands.rs` now gives each moment a goal pose and lets springs carry the hands there; only the right hand casts and recalls, and a Perfect Catch brings out both.
+- The held shell then moved in from 1.05 to 0.92 and the palm went behind it: the owner found a hand out to the side too far off. The hood hides it when aiming up the screen; that is accepted.
 
 ## 8-Bit Mode colours (2026-12-22)
 

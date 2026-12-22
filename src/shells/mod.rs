@@ -20,7 +20,7 @@ const VISUAL_RADIUS: f32 = tune::RADIUS;
 const HOVER: f32 = 0.6;
 const ORBIT_RADIUS: f32 = 1.15;
 const ORBIT_RATE: f32 = 1.8;
-const MUZZLE_DISTANCE: f32 = 1.05;
+const MUZZLE_DISTANCE: f32 = 0.92;
 /// How quickly an orbiting shell eases to its slot.
 const ORBIT_EASE: f32 = 18.0;
 
