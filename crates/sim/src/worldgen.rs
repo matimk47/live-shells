@@ -90,10 +90,10 @@ pub struct ClearingPlan {
 }
 
 /// Tiny deterministic xorshift64 PRNG (zero external crate).
-struct Rng(u64);
+pub(crate) struct Rng(u64);
 
 impl Rng {
-    fn new(seed: u64) -> Self {
+    pub(crate) fn new(seed: u64) -> Self {
         // SplitMix64 first: xorshift alone barely tells neighbouring seeds apart.
         let mut z = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -120,7 +120,7 @@ impl Rng {
     }
 
     /// An index under `count`, which must not be zero.
-    fn below(&mut self, count: usize) -> usize {
+    pub(crate) fn below(&mut self, count: usize) -> usize {
         (self.next_u64() % count as u64) as usize
     }
 

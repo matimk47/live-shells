@@ -122,13 +122,17 @@ fn spawn_plates(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art) {
         let detail = commands
             .spawn((
                 PlateDetail(i),
-                Node::default(),
+                Node {
+                    margin: UiRect::bottom(px(3)),
+                    ..default()
+                },
                 Text::new(""),
                 TextFont {
                     font: fonts.ui.clone().into(),
                     font_size: FontSize::Px(10.0),
                     ..default()
                 },
+                TextLayout::justify(Justify::Center),
                 TextColor(TEXT_BRASS),
             ))
             .id();

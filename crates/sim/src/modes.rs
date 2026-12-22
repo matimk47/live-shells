@@ -3,9 +3,13 @@
 
 use crate::game::COMBO_WINDOW_SECS;
 use crate::progression::{ENDLESS_CLIP_DEPTHS, ENDLESS_MAX_CLIP, ENDLESS_START_CLIP};
+use crate::registry::Catalog;
 use crate::tuning::player::SHIELD_PETALS;
 use crate::tuning::shell::MAX_CLIP;
-use crate::worldgen::WARDEN_INTERVAL;
+use crate::worldgen::{Rng, WARDEN_INTERVAL};
+
+/// The plain shell every run but the Daily starts with.
+pub const STARTING_SHELL: &str = "kinetic_standard";
 
 /// Clip progression thresholds for 20-Chamber Ascent (`3 -> 4 -> 5 -> 6`).
 pub const ASCENT_CLIP_DEPTHS: [u32; 3] = [4, 9, 14];
@@ -537,6 +541,60 @@ pub fn daily_seed(year: u32, month: u32, day: u32) -> u64 {
     (z ^ (z >> 31)).max(1)
 }
 
+/// How many challenges a day sets, and the most burden they may add up to.
+const DAILY_SEALS: usize = 2;
+const DAILY_MAX_BURDEN: u32 = 5;
+
+/// The challenges everyone plays under on the day `seed` belongs to, earned or not.
+pub fn daily_seals(seed: u64) -> SealSet {
+    // The day also picks the shells, so what takes them away stays out.
+    let mut pool: Vec<ChallengeSeal> = ChallengeSeal::ALL
+        .into_iter()
+        .filter(|seal| {
+            !matches!(
+                seal,
+                ChallengeSeal::PureKinetic | ChallengeSeal::OneShell | ChallengeSeal::LockedLoadout
+            )
+        })
+        .collect();
+    shuffle(&mut pool, seed ^ 0x5EA1);
+    let mut set = SealSet::NONE;
+    for seal in pool {
+        let mut with = set;
+        with.toggle(seal);
+        if with.burden() <= DAILY_MAX_BURDEN {
+            set = with;
+        }
+        if set.count() as usize == DAILY_SEALS {
+            break;
+        }
+    }
+    set
+}
+
+/// The shells everyone starts with on the day `seed` belongs to, in firing order: all
+/// different, and none of them the plain one.
+pub fn daily_shells(seed: u64, catalog: &Catalog) -> Vec<String> {
+    let mut ids: Vec<String> = catalog
+        .content
+        .shells
+        .iter()
+        .filter(|s| s.id != STARTING_SHELL)
+        .map(|s| s.id.clone())
+        .collect();
+    ids.sort();
+    shuffle(&mut ids, seed ^ 0x10AD);
+    ids.truncate(RunRules::for_mode(GameMode::Daily, SealSet::NONE).start_clip);
+    ids
+}
+
+fn shuffle<T>(items: &mut [T], seed: u64) {
+    let mut rng = Rng::new(seed);
+    for i in (1..items.len()).rev() {
+        items.swap(i, rng.below(i + 1));
+    }
+}
+
 /// Converts Unix epoch seconds to UTC `(year, month, day)` using Howard Hinnant's civil-from-days
 /// algorithm (no external time crate needed).
 pub fn utc_date_from_unix_secs(secs: u64) -> (u32, u32, u32) {
@@ -656,6 +714,34 @@ mod tests {
         assert_eq!(rules.max_petals, 1);
         assert!(rules.ricochet_only);
         assert!(!rules.saves_progress);
+    }
+
+    #[test]
+    fn every_day_sets_two_challenges_and_three_special_shells() {
+        let catalog = Catalog::load(std::path::Path::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/content"
+        )))
+        .expect("shipped content loads");
+        let mut seals_seen = std::collections::BTreeSet::new();
+        let mut shells_seen = std::collections::BTreeSet::new();
+        for day in 0..365 {
+            let (y, m, d) = utc_date_from_unix_secs(1_798_000_000 + day * 86_400);
+            let seed = daily_seed(y, m, d);
+            let seals = daily_seals(seed);
+            assert_eq!(seals, daily_seals(seed));
+            assert_eq!(seals.count(), 2, "{y}-{m}-{d}");
+            assert!(seals.burden() <= DAILY_MAX_BURDEN);
+            seals_seen.insert(seals.key());
+            let shells = daily_shells(seed, &catalog);
+            assert_eq!(shells.len(), 3);
+            assert!(shells.iter().all(|id| id != STARTING_SHELL));
+            let unique: std::collections::BTreeSet<_> = shells.iter().collect();
+            assert_eq!(unique.len(), 3);
+            shells_seen.insert(shells);
+        }
+        assert!(seals_seen.len() > 30, "{}", seals_seen.len());
+        assert!(shells_seen.len() > 60, "{}", shells_seen.len());
     }
 
     #[test]

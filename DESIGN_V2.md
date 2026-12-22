@@ -102,7 +102,8 @@ leaderboards.
   (`superheated_bounce`, `wide_catch`, `catch_shockwave`, plus future mods), and Risk/Repair forks.
 - **Warden Gauntlet (Boss Rush):** Back-to-back Wardens scored by clear time and damage taken.
 - **Blitz (10-Chamber Sprint):** Timed sprint with combat combo decay for high-tempo rivalry.
-- **Daily Courtyard:** Deterministic UTC date-seeded run shared by all players.
+- **Daily Courtyard:** Deterministic UTC date-seeded run shared by all players. The day also sets
+  two challenges and the three starting shells; the courtyard's own challenges do not apply.
 - **Practice / Sandbox:** Existing F1 sandbox yard (never submits scores or achievements).
 - **Challenge Seals:** Combinable Hub braziers + named presets (*Pure Kinetic*, *One Shell*,
   *Glass Petal*, *All Risk*, *Ricochet Only*, *Locked Loadout*, *Bowling Alley*, *Conductive*).

@@ -6,7 +6,8 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
-use sim::modes::{ChallengeSeal, GameMode, SealSet};
+use sim::modes::{ChallengeSeal, GameMode, SealSet, daily_seals, daily_shells};
+use sim::registry::Catalog;
 
 use crate::GameContent;
 use crate::achievements::{self, ACHIEVEMENTS, Reward};
@@ -16,6 +17,7 @@ use crate::persistence::{self, RunSave};
 use crate::profiles::ProfileStore;
 use crate::session::{
     Destination, GATE_IN_SECS, GATE_SLIDE_SECS, GateEntry, RunPhase, Session, TransitionPhase,
+    today,
 };
 use crate::shading::{
     EditionKind, EditionMat, FxMat, FxMode, Surface, make_edition_mat, make_fx_mat,
@@ -269,8 +271,25 @@ fn is_open(door: &Door, profiles: &ProfileStore, state: &HubState) -> bool {
     }
 }
 
+/// What the Daily sets today: its challenges, then its shells in firing order.
+fn todays_terms(catalog: &Catalog) -> String {
+    let seed = today();
+    let seals = daily_seals(seed);
+    let challenges: Vec<&str> = ChallengeSeal::ALL
+        .into_iter()
+        .filter(|&s| seals.has(s))
+        .map(ChallengeSeal::label)
+        .collect();
+    let shells: Vec<&str> = daily_shells(seed, catalog)
+        .iter()
+        .filter_map(|id| catalog.content.shells.iter().find(|s| s.id == *id))
+        .map(|s| s.name.as_str())
+        .collect();
+    format!("{}\n{}", challenges.join(" · "), shells.join(" · "))
+}
+
 /// The names hung over the doors and stations, as the active profile stands.
-fn plates(profiles: &ProfileStore, state: &HubState) -> Vec<HubPlate> {
+fn plates(profiles: &ProfileStore, state: &HubState, catalog: &Catalog) -> Vec<HubPlate> {
     let profile = profiles.active();
     let mut out = Vec::new();
     for door in &DOORS {
@@ -286,6 +305,7 @@ fn plates(profiles: &ProfileStore, state: &HubState) -> Vec<HubPlate> {
             Way::Resume => {
                 saved.map_or_else(String::new, |save| format!("Chamber {}", save.depth + 1))
             }
+            Way::Mode(GameMode::Daily) => format!("{}\n{}", door.blurb, todays_terms(catalog)),
             Way::Mode(_) => door.blurb.to_owned(),
         };
         out.push(HubPlate {
@@ -435,7 +455,7 @@ fn sync_hub_visuals(
     if layout_changed {
         state.grace = 0.5;
     }
-    names.0 = plates(&profiles, &state);
+    names.0 = plates(&profiles, &state, &content.0);
 
     for entity in &existing {
         commands.entity(entity).despawn();

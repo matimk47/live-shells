@@ -10,7 +10,10 @@ use sim::content::Tag;
 use sim::content::WallKind;
 use sim::content::{Inlay, ShapeDefinition};
 use sim::game::{Event, Game, Input, STEP_HZ};
-use sim::modes::{ChallengeSeal, GameMode, RunRules, SealSet, daily_seed, utc_date_from_unix_secs};
+use sim::modes::{
+    ChallengeSeal, GameMode, RunRules, STARTING_SHELL, SealSet, daily_seals, daily_seed,
+    daily_shells, utc_date_from_unix_secs,
+};
 use sim::registry::Catalog;
 use sim::worldgen::{self, Archway, ClearingPlan, Loadout};
 use sim::{practice, progression, script};
@@ -23,8 +26,6 @@ pub const HUB_SHAPE: &str = "hub";
 pub const SANDBOX_SHAPE: &str = "sandbox_room";
 /// The seed of demo runs, so their rooms never change.
 pub const FIXED_SEED: u64 = 0x11FE_54E1_1500_0001;
-/// What every slot holds at the start.
-const STARTING_SHELL: &str = "kinetic_standard";
 /// Distance from an open exit archway that triggers seamless transition.
 const ARCH_TRIGGER_RADIUS: f32 = 2.6;
 /// Seconds for the soft fade when all shield petals shatter.
@@ -459,6 +460,7 @@ impl Session {
     }
 
     /// Starts a fresh run in the requested `GameMode` using the Hub's active `selected_seals`.
+    /// The Daily sets its own challenges and shells instead.
     pub fn start_mode_run(&mut self, mode: GameMode, catalog: &Catalog) {
         let Some(shape) = catalog
             .content
@@ -468,8 +470,21 @@ impl Session {
         else {
             return;
         };
-        let rules = RunRules::for_mode(mode, self.run.selected_seals);
-        let picked: Vec<String> = self.game.kits.iter().map(|k| k.id.to_string()).collect();
+        let daily = mode == GameMode::Daily;
+        let seed = if daily { today() } else { random_seed() };
+        let seals = if daily {
+            daily_seals(seed)
+        } else {
+            self.run.selected_seals
+        };
+        let rules = RunRules::for_mode(mode, seals);
+        let picked: Vec<String> = if daily {
+            daily_shells(seed, catalog)
+        } else if rules.locked_loadout && !rules.pure_kinetic {
+            self.game.kits.iter().map(|k| k.id.to_string()).collect()
+        } else {
+            Vec::new()
+        };
         let mut game = Game::from_shape(shape);
         game.tunables = self.game.tunables;
         game.tunables.combo_decay_secs = rules.combo_decay_secs;
@@ -482,26 +497,14 @@ impl Session {
         game.player.petals = rules.max_petals;
         game.set_clip_size(rules.clip_size(0));
         for slot in 0..game.shells.len() {
-            let id = if rules.locked_loadout && !rules.pure_kinetic {
-                picked.get(slot).map_or(STARTING_SHELL, String::as_str)
-            } else {
-                STARTING_SHELL
-            };
+            let id = picked.get(slot).map_or(STARTING_SHELL, String::as_str);
             if !game.load_shell(slot, catalog, id) {
                 game.load_shell(slot, catalog, STARTING_SHELL);
             }
         }
         self.game = game;
         self.run.rules = rules;
-        self.run.seed = if mode == GameMode::Daily {
-            let secs = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs());
-            let (y, m, d) = utc_date_from_unix_secs(secs);
-            daily_seed(y, m, d)
-        } else {
-            random_seed()
-        };
+        self.run.seed = seed;
         self.run.save_enabled = rules.saves_progress;
         self.run.run_time = 0.0;
         self.run.damage_taken = 0;
@@ -1075,6 +1078,15 @@ impl Session {
             self.layout += 1;
         }
     }
+}
+
+/// The seed everyone shares until midnight UTC.
+pub fn today() -> u64 {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let (y, m, d) = utc_date_from_unix_secs(secs);
+    daily_seed(y, m, d)
 }
 
 /// A new seed on every call, from the randomness the standard library keys its hashers with.
@@ -1913,6 +1925,27 @@ mod tests {
         let first_seed = session.run.seed;
         session.start_mode_run(GameMode::Daily, &catalog);
         assert_eq!(session.run.seed, first_seed);
+    }
+
+    #[test]
+    fn the_daily_sets_its_own_challenges_and_shells() {
+        let catalog = catalog();
+        let mut session = fresh(&catalog);
+        session.run.selected_seals = SealSet::single(ChallengeSeal::OneShell);
+        session.start_mode_run(GameMode::Daily, &catalog);
+        let held =
+            |s: &Session| -> Vec<String> { s.game.kits.iter().map(|k| k.id.to_string()).collect() };
+        let (seals, shells) = (session.run.rules.seals, held(&session));
+        assert_eq!(seals, daily_seals(session.run.seed));
+        assert_eq!(session.game.world.seals, seals);
+        assert_eq!(shells, daily_shells(session.run.seed, &catalog));
+        // Starting over gives the day's shells back, whatever the doors gave since.
+        session.equip_reward(STARTING_SHELL, false, 1, &catalog);
+        session.reset_run(&catalog);
+        assert_eq!(held(&session), shells);
+        // The courtyard's own choice is left as it was, and other modes still use it.
+        session.start_mode_run(GameMode::Endless, &catalog);
+        assert!(session.run.rules.seals.has(ChallengeSeal::OneShell));
     }
 
     #[test]
