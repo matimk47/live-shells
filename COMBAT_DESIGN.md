@@ -41,7 +41,7 @@ A crooked stone bird perches beside a wall. It folds its long beak sideways to s
 
 - Pick a clear route off one flat, non-mirror wall to the skater. Show both legs and mark the exact strike point with a double chevron. Spend 0.6 s adjusting, then hold the angle for 0.4 s. Fire one round at 11 m/s. Only this marked shot can bank there. Ordinary surfaces absorb it after the bank. Mirrors always turn it friendly.
 - Skate inside the elbow of the path, or leave a shell beyond the second leg and recall across the incoming round. The bird stays put for 1.6 s after firing, long enough to line up a return hit.
-- Skip corner grazes and routes with a very short leg (under 2 m). If the route disappears, fold the beak and move to another perch. Never substitute an unannounced direct shot.
+- Skip corner grazes and routes with a very short leg (under 2 m). If the route disappears, fold the beak and move to another perch. Never substitute an unannounced direct shot. After 2.5 s with no bank anywhere it prowls and takes a straight shot with the full warning (added after playtesting).
 
 #### Kiln Beetle · Guard · from depth 6 · 2 HP
 

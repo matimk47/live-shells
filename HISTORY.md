@@ -2,6 +2,13 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Heron rework (2026-12-22)
+
+- Owner playtest: everything in combat Plans 1 and 2 was fine except the Heron, which stood still near the skater when no wall offered a bank, looked wrong and had no animation.
+- With no perch in reach it now prowls round the skater at 7.5 m, and after 2.5 s without a bank fires one straight shot with the usual brackets, lane and 0.4 s hold.
+- Remodelled from heron photographs to read from above (long body, pale neck ahead of the breast, black eye stripe, no round eyes), in a greyer blue.
+- `src/entities/heron.rs` poses ten joints from the body's state: steps, neck bob, glances, wings and neck coiled to aim, a stab on firing, a slump when stunned. It lies along its path when walking and side on when aiming.
+
 ## Leaderboard deploy, Burden, slower Chargers, and Game Speed fix (2026-12-21)
 
 - Redeployed the leaderboard Worker so 44-character challenge keys are accepted and queued runs drain.

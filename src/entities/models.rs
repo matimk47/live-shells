@@ -6,6 +6,7 @@ use bevy::mesh::VertexAttributeValues;
 use bevy::prelude::*;
 use sim::content::Look;
 
+use super::heron;
 use crate::mesh::{Model, Welds, arc, profile, scatter};
 use crate::shading::Surface;
 use crate::style::Style;
@@ -76,7 +77,8 @@ pub fn build(shape: &Shape) -> Welds<Surface> {
         Look::Weaver => weaver(p, s, main),
         Look::Turret => turret(p, s, main, r),
         Look::Lancer => lancer(p, s, main, r),
-        Look::Heron => heron(p, s, main),
+        // Drawn by its joints.
+        Look::Heron => {}
         Look::Beetle => beetle(p, s, main),
         Look::Pot => pot(p, s, main, Vec3::ZERO),
         Look::Pebble => pebble(p, s, main),
@@ -136,7 +138,6 @@ fn scaled(model: Model, unit: f32) -> Welds<Surface> {
 pub fn limb(shape: &Shape) -> Option<(Vec3, Welds<Surface>)> {
     let mut model = Model::default();
     let pivot = match shape.look {
-        Look::Heron => heron_head(&mut model, shape.style, &shape.main),
         Look::Beetle => {
             let pivot = vec3(0.0, 0.82, 0.12);
             pot(
@@ -229,92 +230,134 @@ fn beetle(p: &mut Model, s: &Style, main: &Paint) {
     }
 }
 
-/// A crooked stone wader. It stands side on to where it faces, so that its head can turn to
-/// sight down a shot.
-fn heron(p: &mut Model, s: &Style, main: &Paint) {
-    // Teardrop body lying across, blunt at the breast (+X) and drawn out to a tail.
-    p.put(
-        main,
-        profile(
-            6,
-            &[
-                (-0.95, 0.0),
-                (-0.3, 0.3),
-                (0.3, 0.47),
-                (0.62, 0.3),
-                (0.74, 0.0),
-            ],
-        ),
-        Transform::from_xyz(0.0, 1.05, 0.0).with_rotation(Quat::from_rotation_z(-FRAC_PI_2)),
-    );
-    for side in [-1.0_f32, 1.0] {
-        let v = |x: f32, y, z: f32| vec3(x, y, z * side);
-        // Broad shoulders overlap the darker flight feathers.
-        for (paint, y, z, tip, width) in [
-            (&s.slate, 1.04, 0.39, -1.17, 0.29),
-            (main, 1.24, 0.38, -0.93, 0.27),
-            (main, 1.37, 0.21, -0.69, 0.21),
-        ] {
-            let shoulder = v(0.06, y, z);
-            p.strut(paint, v(0.47, 1.16, 0.22), shoulder, 0.13, width);
-            p.strut(paint, shoulder, v(tip, y - 0.19, z * 0.55), width, 0.0);
-        }
-        // Stilt legs, knees cocked backwards, three splayed toes.
-        let x = 0.12 * side;
-        let knee = v(x - 0.3, 0.55, 0.24);
-        p.strut(&s.brass, v(x, 0.82, 0.2), knee, 0.085, 0.07);
-        let foot = v(x + 0.06, 0.05, 0.27);
-        p.strut(&s.brass, knee, foot, 0.07, 0.055);
-        for (dx, dz) in [(0.34, 0.0), (0.22, 0.24), (0.2, -0.2)] {
-            p.strut(
-                &s.brass,
-                foot,
-                foot + vec3(dx, -0.02, dz * side),
-                0.055,
-                0.0,
-            );
-        }
-    }
-    // The lower neck: out of the breast, then doubling back over the body.
-    let bend = vec3(0.65, 1.44, 0.0);
-    p.strut(&s.bone, vec3(0.37, 1.01, 0.0), bend, 0.33, 0.24);
-    p.strut(&s.bone, bend, vec3(0.14, 1.74, 0.0), 0.24, 0.16);
-    p.strut(&s.bone, vec3(0.14, 1.74, 0.0), HERON_PIVOT, 0.16, 0.18);
+/// A part that turns about `pivot`, a point on the body, and the joint that carries it.
+pub struct Joint {
+    pub parent: Option<usize>,
+    pub pivot: Vec3,
+    pub welds: Welds<Surface>,
 }
 
-const HERON_PIVOT: Vec3 = vec3(0.47, 2.03, 0.0);
-
-/// The entire mask turns with the bill as the bird sights its bank.
-fn heron_head(p: &mut Model, s: &Style, main: &Paint) -> Vec3 {
-    p.strut(
-        &s.bone,
-        vec3(0.0, 0.06, 0.2),
-        vec3(0.0, 0.04, -0.38),
-        0.26,
-        0.18,
-    );
-    p.strut(
-        main,
-        vec3(0.0, 0.24, 0.17),
-        vec3(0.0, 0.19, -0.36),
-        0.14,
-        0.08,
-    );
-    p.strut(
-        &s.gold,
-        vec3(0.0, 0.06, -0.31),
-        vec3(0.0, 0.01, -1.54),
-        0.16,
-        0.0,
-    );
+/// A tall stone wader, drawn long so that it reads from above. Its breast is +X, so that it
+/// stands side on to where it faces and turns its head to sight down a shot.
+pub fn heron(shape: &Shape) -> Vec<Joint> {
+    let (s, main) = (shape.style, &shape.main);
+    let mut joints = Vec::with_capacity(heron::JOINTS);
+    let mut joint = |parent: Option<usize>, pivot: Vec3, draw: &dyn Fn(&mut Model)| {
+        let mut model = Model::default();
+        draw(&mut model);
+        joints.push(Joint {
+            parent,
+            pivot: pivot * shape.radius,
+            welds: model
+                .0
+                .into_iter()
+                .map(|(paint, mesh)| {
+                    let mesh = mesh.translated_by(-pivot);
+                    (paint, mesh.scaled_by(Vec3::splat(shape.radius)))
+                })
+                .collect(),
+        });
+    };
+    // Lying along the body from a tail to a blunt breast, flattened by `flat`.
+    let lying = |p: &mut Model, paint: &Paint, rings: &[(f32, f32)], at: Vec3, yaw, flat: Vec2| {
+        p.put(
+            paint,
+            profile(6, rings),
+            Transform::from_translation(at)
+                .with_rotation(
+                    Quat::from_rotation_y(yaw) * Quat::from_rotation_z(-FRAC_PI_2 - 0.16),
+                )
+                .with_scale(vec3(flat.x, 1.0, flat.y)),
+        );
+    };
+    joint(None, Vec3::ZERO, &|_| {});
+    joint(Some(heron::ROOT), vec3(0.0, 1.1, 0.0), &|p| {
+        lying(
+            p,
+            &s.bone,
+            &[(-0.7, 0.0), (-0.1, 0.4), (0.4, 0.42), (0.72, 0.0)],
+            vec3(0.05, 1.2, 0.0),
+            0.0,
+            vec2(0.9, 0.8),
+        );
+        lying(
+            p,
+            &s.slate,
+            &[(-1.5, 0.12), (-0.9, 0.2), (-0.2, 0.2)],
+            vec3(0.0, 1.2, 0.0),
+            0.0,
+            vec2(0.4, 1.0),
+        );
+    });
+    // The neck reaches out ahead of the breast in one shallow S.
+    let breast = vec3(0.4, 1.12, 0.0);
+    let crown = vec3(1.02, 1.98, 0.0);
+    joint(Some(heron::TORSO), breast, &|p| {
+        let low = vec3(0.78, 1.34, 0.0);
+        let high = vec3(0.8, 1.74, 0.0);
+        p.strut(&s.bone, breast, low, 0.27, 0.18);
+        p.strut(&s.bone, low, high, 0.18, 0.135);
+        p.strut(&s.bone, high, crown, 0.135, 0.13);
+    });
+    // The head, looking along -Z.
+    joint(Some(heron::NECK), crown, &|p| {
+        let at = |x: f32, y: f32, z: f32| crown + vec3(x, y, z);
+        p.strut(&s.bone, at(0.0, 0.0, 0.2), at(0.0, 0.0, -0.3), 0.2, 0.15);
+        // One long straight bill, dark along its ridge.
+        p.strut(
+            &s.brass,
+            at(0.0, -0.02, -0.24),
+            at(0.0, -0.06, -1.5),
+            0.125,
+            0.0,
+        );
+        p.strut(&s.ink, at(0.0, 0.08, -0.2), at(0.0, 0.0, -1.05), 0.06, 0.0);
+        for side in [-1.0_f32, 1.0] {
+            // The black stripe over the eye runs back into a plume.
+            let nape = at(0.12 * side, 0.13, 0.2);
+            p.strut(&s.ink, at(0.08 * side, 0.08, -0.34), nape, 0.05, 0.1);
+            p.strut(&s.ink, nape, at(0.05 * side, 0.02, 0.85), 0.1, 0.0);
+        }
+    });
     for side in [-1.0_f32, 1.0] {
-        let v = |x: f32, y, z| vec3(x * side, y, z);
-        let brow = v(0.19, 0.18, 0.12);
-        p.strut(&s.ink, v(0.14, 0.13, -0.36), brow, 0.065, 0.12);
-        p.strut(&s.ink, brow, v(0.02, 0.25, 0.71 + side * 0.12), 0.12, 0.0);
-        p.add(&s.gold, gem(0.09, 0.18), v(0.23, 0.16, -0.15));
+        // Folded wings: a dark edge of flight feathers under one broad plane.
+        joint(Some(heron::TORSO), vec3(0.32, 1.3, 0.22 * side), &|p| {
+            lying(
+                p,
+                &s.ink,
+                &[(-1.32, 0.0), (-0.5, 0.29), (0.2, 0.2)],
+                vec3(0.0, 1.2, 0.3 * side),
+                0.13 * side,
+                vec2(0.4, 1.0),
+            );
+            lying(
+                p,
+                main,
+                &[(-1.05, 0.0), (-0.25, 0.32), (0.25, 0.3), (0.5, 0.0)],
+                vec3(0.02, 1.34, 0.25 * side),
+                0.13 * side,
+                vec2(0.5, 1.0),
+            );
+        });
     }
-    HERON_PIVOT
+    // Stilt legs, their joints cocked backwards.
+    let hip = |side: f32| vec3(0.02, 1.05, 0.18 * side);
+    let hock = |side: f32| vec3(-0.16, 0.58, 0.27 * side);
+    for side in [-1.0_f32, 1.0] {
+        joint(Some(heron::ROOT), hip(side), &|p| {
+            p.strut(&s.slate, hip(side), hock(side), 0.1, 0.06);
+        });
+    }
+    for (i, side) in [-1.0_f32, 1.0].into_iter().enumerate() {
+        joint(Some(heron::THIGHS + i), hock(side), &|p| {
+            let foot = vec3(0.1, 0.04, 0.32 * side);
+            p.strut(&s.slate, hock(side), foot, 0.065, 0.05);
+            for (dx, dz) in [(0.36, 0.02), (0.22, 0.24), (0.2, -0.2), (-0.2, 0.0)] {
+                p.strut(&s.slate, foot, foot + vec3(dx, -0.01, dz * side), 0.05, 0.0);
+            }
+        });
+    }
+    joints
 }
 
 /// Only a guard has fixed frontal armour. The Warden's three moving plates

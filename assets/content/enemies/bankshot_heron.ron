@@ -10,6 +10,6 @@
     look: Heron,
     min_depth: 3,
     per_room: 1,
-    color: Some("#6C8FB8"),
+    color: Some("#71869C"),
     params: {"telegraph_secs": 1.0, "shot_speed": 11.0, "cooldown_secs": 1.6, "walk_speed": 3.2},
 )

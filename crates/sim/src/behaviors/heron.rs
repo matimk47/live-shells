@@ -1,5 +1,6 @@
 //! The Bankshot Heron: it sights one bank off a flat wall, shows both legs, and fires down
-//! them. With no route it moves to another perch, and it never takes a direct shot.
+//! them. With no route it moves to another perch, or prowls round the skater if there is none.
+//! Kept from a bank for long enough, it sights straight at them with the same warning.
 
 use std::f32::consts::TAU;
 
@@ -24,17 +25,17 @@ const SKATER_RINGS: [f32; 3] = [5.0, 8.0, 11.0];
 const PERCH_SPOKES: u32 = 12;
 /// How far it likes to be from the skater.
 const PERCH_RANGE: f32 = 11.0;
-/// Pause before looking again when nowhere will do.
-const RETRY_SECS: f32 = 0.5;
-/// It gives up on a walk to a perch after this, and on closing in sooner, to look again.
+/// It gives up on a walk to a perch after this, and on prowling sooner, to look again.
 const WALK_SECS: f32 = 3.0;
-const APPROACH_SECS: f32 = 1.0;
-/// Closing in stops here.
-const CLOSE_ENOUGH: f32 = 6.0;
+const PROWL_SECS: f32 = 0.7;
+/// How far from the skater it prowls.
+const PROWL_RANGE: f32 = 7.5;
+/// After this long without a bank it settles for a straight shot.
+const PATIENCE_SECS: f32 = 2.5;
 
 #[derive(Debug, Clone, Copy)]
 enum Stalk {
-    /// Standing: the opening after a shot, or a pause before looking again.
+    /// Standing: the opening after a shot.
     Wait {
         left: f32,
     },
@@ -42,9 +43,18 @@ enum Stalk {
         left: f32,
         route: Route,
     },
+    /// Sighting straight at the skater, for want of a bank.
+    Level {
+        left: f32,
+        dir: Vec2,
+    },
     /// Off to another perch.
     Walk {
         to: Vec2,
+        left: f32,
+    },
+    /// Circling the skater, or closing in on them, until something opens up.
+    Prowl {
         left: f32,
     },
 }
@@ -58,6 +68,8 @@ pub struct Heron {
     stalk: Stalk,
     /// Where each leg shown ends. The second is missing while something is in the first.
     legs: (Vec2, Option<Vec2>),
+    /// How long it has gone without a shot to line up.
+    idle: f32,
 }
 
 impl Heron {
@@ -79,6 +91,7 @@ impl Heron {
             speed: params.positive("walk_speed"),
             stalk: Stalk::Wait { left: 1.2 },
             legs: (Vec2::ZERO, None),
+            idle: 0.0,
         })
     }
 
@@ -97,8 +110,20 @@ impl Heron {
             .filter(|r| r.in_view(target))
     }
 
+    /// The way to the skater, if a straight shot would reach them and they can see the bird.
+    fn level(senses: &Senses, blockers: &[Blocker], body: &Body) -> Option<Vec2> {
+        let target = senses.player_pos;
+        let dir = (target - body.pos).try_normalize()?;
+        let muzzle = body.pos + dir * (body.radius + MUZZLE_GAP);
+        let ahead = target - muzzle;
+        (bank::seen(target, body.pos)
+            && ahead.dot(dir) > 0.5
+            && trace::meet(senses.arena, blockers.iter().copied(), muzzle, ahead, false).is_none())
+        .then_some(dir)
+    }
+
     /// Somewhere it can bank from, near by and behind cover by preference. Failing that it
-    /// closes in on the skater.
+    /// prowls.
     fn move_on(&self, body: &Body, senses: &Senses) -> Stalk {
         let others: Vec<Blocker> = senses
             .others
@@ -143,11 +168,7 @@ impl Heron {
                 to,
                 left: WALK_SECS,
             },
-            None if body.pos.distance(senses.player_pos) > CLOSE_ENOUGH => Stalk::Walk {
-                to: senses.player_pos,
-                left: APPROACH_SECS,
-            },
-            None => Stalk::Wait { left: RETRY_SECS },
+            None => Stalk::Prowl { left: PROWL_SECS },
         }
     }
 
@@ -171,6 +192,7 @@ impl Behavior for Heron {
     fn step(&mut self, body: &mut Body, senses: &Senses, fx: &mut Effects) {
         let blockers: Vec<Blocker> = senses.others.iter().map(Blocker::from).collect();
         let towards = (senses.player_pos - body.pos).normalize_or(body.facing);
+        self.idle += senses.attack_dt;
         self.stalk = match self.stalk {
             Stalk::Wait { left } => {
                 steer(body, Vec2::ZERO, 8.0, senses.dt);
@@ -186,6 +208,13 @@ impl Behavior for Heron {
                     Stalk::Aim {
                         left: self.telegraph,
                         route,
+                    }
+                } else if self.idle > PATIENCE_SECS
+                    && let Some(dir) = Self::level(senses, &blockers, body)
+                {
+                    Stalk::Level {
+                        left: self.telegraph,
+                        dir,
                     }
                 } else {
                     self.move_on(body, senses)
@@ -235,6 +264,7 @@ impl Behavior for Heron {
                                 pos: muzzle,
                                 attack: Attack::Bank,
                             });
+                            self.idle = -self.cooldown;
                             Stalk::Wait {
                                 left: self.cooldown,
                             }
@@ -244,13 +274,54 @@ impl Behavior for Heron {
                     }
                 }
             }
+            Stalk::Level { left: was, dir } => {
+                steer(body, Vec2::ZERO, 8.0, senses.dt);
+                let left = was - senses.attack_dt;
+                let found = if left > HOLD_SECS {
+                    Self::level(senses, &blockers, body)
+                } else {
+                    Some(dir)
+                };
+                match found {
+                    None => self.move_on(body, senses),
+                    Some(dir) => {
+                        body.facing = dir;
+                        let muzzle = body.pos + dir * (body.radius + MUZZLE_GAP);
+                        let end =
+                            trace::lane_end(senses.arena, blockers.iter().copied(), muzzle, dir);
+                        self.legs = (end, None);
+                        if was > HOLD_SECS && left <= HOLD_SECS {
+                            fx.events.push(Event::Committed {
+                                uid: body.uid,
+                                pos: muzzle,
+                            });
+                        }
+                        if left <= 0.0 {
+                            fx.shots.push(Shot::with_kind(
+                                muzzle,
+                                dir * self.shot_speed,
+                                ShotKind::Dart,
+                            ));
+                            fx.events.push(Event::Attacked {
+                                uid: body.uid,
+                                pos: muzzle,
+                                attack: Attack::Bank,
+                            });
+                            self.idle = -self.cooldown;
+                            Stalk::Wait {
+                                left: self.cooldown,
+                            }
+                        } else {
+                            Stalk::Level { left, dir }
+                        }
+                    }
+                }
+            }
             Stalk::Walk { to, left } => {
                 let left = left - senses.dt;
                 let gap = to - body.pos;
                 if left <= 0.0 || gap.length() < 0.4 {
                     Stalk::Wait { left: 0.0 }
-                } else if to == senses.player_pos && gap.length() < CLOSE_ENOUGH {
-                    Stalk::Wait { left: RETRY_SECS }
                 } else {
                     let wish = navigate(body, senses, gap.normalize_or(towards), self.speed);
                     let wish = if senses.arena.sweep(body.pos, gap, body.radius).is_none() {
@@ -263,6 +334,31 @@ impl Behavior for Heron {
                     Stalk::Walk { to, left }
                 }
             }
+            Stalk::Prowl { left } => {
+                let range = body.pos.distance(senses.player_pos);
+                let clear = senses.arena.line_clear(body.pos, senses.player_pos);
+                let way = if clear {
+                    // Round the skater, always the same way for one bird, holding its distance.
+                    let round = if body.uid.is_multiple_of(2) {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                    let inward = ((range - PROWL_RANGE) / 3.0).clamp(-1.0, 1.0);
+                    towards * inward + towards.perp() * round * (1.0 - inward.abs() * 0.7)
+                } else {
+                    towards
+                };
+                let wish = navigate(body, senses, way.normalize_or(towards), self.speed);
+                steer(body, wish, 8.0, senses.dt);
+                body.facing = towards;
+                let left = left - senses.dt;
+                if left <= 0.0 {
+                    Stalk::Wait { left: 0.0 }
+                } else {
+                    Stalk::Prowl { left }
+                }
+            }
         };
     }
 
@@ -273,17 +369,20 @@ impl Behavior for Heron {
     }
 
     fn marks(&self, body: &Body, out: &mut Vec<Mark>) {
-        let Stalk::Aim { left, route } = self.stalk else {
-            return;
+        let (left, dir, bank) = match self.stalk {
+            Stalk::Aim { left, route } => (left, route.dir, Some(route)),
+            Stalk::Level { left, dir } => (left, dir, None),
+            _ => return,
         };
+        let muzzle = body.pos + dir * (body.radius + MUZZLE_GAP);
         let locked = left <= HOLD_SECS;
         let (first, second) = self.legs;
         out.push(Mark::Lane {
-            a: route.muzzle,
+            a: bank.map_or(muzzle, |r| r.muzzle),
             b: first,
             locked,
         });
-        if let Some(end) = second {
+        if let (Some(end), Some(route)) = (second, bank) {
             out.push(Mark::Lane {
                 a: first,
                 b: end,
@@ -299,15 +398,15 @@ impl Behavior for Heron {
         }
         let shut = (self.telegraph - left) / (self.telegraph - HOLD_SECS);
         out.push(Mark::Brackets {
-            at: body.pos + route.dir * (body.radius + MUZZLE_GAP),
-            dir: route.dir,
+            at: muzzle,
+            dir,
             gap: closing(shut, 0.9, 0.22),
         });
     }
 
     fn poise(&self) -> Poise {
         Poise {
-            drawn: if matches!(self.stalk, Stalk::Aim { .. }) {
+            drawn: if matches!(self.stalk, Stalk::Aim { .. } | Stalk::Level { .. }) {
                 1.0
             } else {
                 0.0

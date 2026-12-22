@@ -194,12 +194,10 @@ Gotchas:
 
 ## Open items
 
-- [Combat roadmap](COMBAT_DESIGN.md) Plans 1 and 2 are implemented and pass the gate, but
-  nobody has played them. Owner playtests: right stick (aim assist `0.0` vs `0.5` in F1) and
-  guide clutter; Crab, Twins and Weaver timings; Heron and Beetle in crowds; couch distance,
-  Pixel and 8-bit readability; the new sounds (screenshots were run muted).
-- A Heron only takes a bank whose strike point is on screen. Rooms with few walls offer one
-  from about half of all positions; otherwise it closes in or waits.
+- [Combat roadmap](COMBAT_DESIGN.md) Plans 1 and 2 are implemented, and the owner has playtested
+  them and is happy apart from the Heron (reworked 2026-12-22, to be played again).
+- A Heron with no bank on offer prowls round the skater, then takes a straight shot with the same
+  warning.
 - Not built: the roadmap's crowd rule (stagger a third attack), only wanted if warnings overlap.
 - `release.yml` now fails Windows builds if `game.log` reports shader/pipeline/DX12 errors or
   panics even when the slow WARP screenshot step times out. Because `release.yml` runs only on

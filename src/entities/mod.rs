@@ -2,6 +2,7 @@
 //! the markings they put on the floor.
 
 mod death;
+mod heron;
 mod models;
 
 pub use models::rock;
@@ -54,8 +55,9 @@ struct BodyView {
     pips: Vec<Entity>,
     /// What a fallen Twin leaves: a hollow base and a tick for each second until it is back.
     base: Option<(Entity, [Entity; 4])>,
-    /// A part posed on its own: a heron's head or a beetle's pot.
+    /// A part posed on its own: a beetle's pot.
     limb: Option<Entity>,
+    heron: Option<heron::Rig>,
     foe_radius: Option<f32>,
     ring: Option<Entity>,
     /// Where it was drawn last, for rolling and hopping.
@@ -276,6 +278,21 @@ fn sync(
             }
             limb
         });
+        let heron = (body.look == Look::Heron).then(|| {
+            let joints = models::heron(&shape);
+            let rig = heron::Rig::new(&mut commands, model, body, &joints);
+            for (i, joint) in joints.into_iter().enumerate() {
+                for (paint, mesh) in joint.welds {
+                    let part = commands.spawn((
+                        ChildOf(rig.node(i)),
+                        Mesh3d(meshes.add(mesh)),
+                        MeshMaterial3d(paint.clone()),
+                    ));
+                    parts.push((part.id(), paint));
+                }
+            }
+            rig
+        });
         let twin = body.look == Look::Pendulum;
         let pips = if twin {
             health_arc(&mut commands, &mut meshes, &style, body)
@@ -307,6 +324,7 @@ fn sync(
                     flashing: false,
                     shields: None,
                     limb,
+                    heron,
                     pips: pips.clone(),
                     base,
                     ring,
@@ -522,6 +540,11 @@ fn update_vents(
     }
 }
 
+/// From one to nothing over the kick back of an attack.
+fn kick(spent: f32) -> f32 {
+    ((spent - (SPENT_SECS - KICK_SECS)) / KICK_SECS).max(0.0)
+}
+
 /// The height and tilt of a body's model above its floor point.
 /// `grounded` is for a flyer brought down to the floor.
 fn pose(
@@ -568,9 +591,9 @@ fn pose(
             _ => 0.0,
         };
         // Kicked back as it fires, then nose down until it has recovered. A beam is still
-        // coming out of a Lancer, so its optics stay level.
-        let kick = ((spent - (SPENT_SECS - KICK_SECS)) / KICK_SECS).max(0.0);
-        let droop = if body.look == Look::Lancer || body.stun > 0.0 {
+        // coming out of a Lancer, so its optics stay level. A Heron has its own joints.
+        let kick = kick(spent);
+        let droop = if matches!(body.look, Look::Lancer | Look::Heron) || body.stun > 0.0 {
             0.0
         } else {
             (spent / (SPENT_SECS - KICK_SECS)).min(1.0) * (1.0 - kick) * 0.24
@@ -653,8 +676,6 @@ fn fallen_base(
 /// How a moving part hangs when its weapon is `drawn` that far.
 fn hinge(look: Look, drawn: f32) -> Quat {
     match look {
-        // Beak folded along its back until it takes aim.
-        Look::Heron => Quat::from_rotation_y(std::f32::consts::FRAC_PI_2 * (drawn - 1.0)),
         // The pot tipped forward, over its head.
         Look::Beetle => Quat::from_rotation_x(-1.75 * drawn),
         _ => Quat::IDENTITY,
@@ -770,6 +791,13 @@ fn animate(
                     .rotation
                     .slerp(target, (time.delta_secs() * 12.0).min(1.0));
             }
+        }
+        let kick = kick(view.spent);
+        if let Some(rig) = &mut view.heron
+            && let Some(e) = session.game.world.get(body.uid)
+        {
+            let clock = (time.elapsed_secs(), time.delta_secs());
+            rig.animate(body, e.mind.poise().drawn, kick, clock, &mut models);
         }
         let pos = body.prev_pos.lerp(body.pos, alpha);
         let travelled = pos - view.last;

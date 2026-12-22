@@ -37,8 +37,13 @@ pub struct Route {
 impl Route {
     /// Whether a skater at `target` can see where this comes off the wall.
     pub fn in_view(&self, target: Vec2) -> bool {
-        (self.strike - target).abs().cmple(SEEN).all()
+        seen(target, self.strike)
     }
+}
+
+/// Whether `point` is on screen for a skater at `target`.
+pub fn seen(target: Vec2, point: Vec2) -> bool {
+    (point - target).abs().cmple(SEEN).all()
 }
 
 /// The flat surfaces a shot can come off: the outline's edges, then free-standing walls that

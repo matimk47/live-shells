@@ -1311,6 +1311,36 @@ fn a_bank_needs_two_real_legs_off_the_middle_of_a_wall() {
 }
 
 #[test]
+fn a_heron_with_no_wall_to_bank_off_keeps_moving_and_shoots_straight() {
+    let c = catalog();
+    let mut game = room();
+    // Every wall is too far from the skater to be on screen.
+    for corner in &mut game.arena.boundary {
+        *corner *= 3.0;
+    }
+    game.player.pos = Vec2::ZERO;
+    let bird = place(&mut game, &c, "bankshot_heron", 0.0, -5.0);
+    let start = game.world.get(bird).unwrap().body.pos;
+    run(&mut game, 2.0);
+    let moved = game.world.get(bird).unwrap().body.pos.distance(start);
+    assert!(moved > 1.0, "moved {moved}");
+
+    let (shown, _) = watch_attack(&mut game);
+    let [(from, to)] = shown.try_into().expect("one straight lane");
+    let shot = game.world.shots[0];
+    assert!(shot.bank.is_none());
+    assert!((to - from).angle_to(shot.vel).abs() < 0.01);
+    let mut hit = false;
+    for _ in 0..(2.0 * STEP_HZ) as u32 {
+        game.player.invuln = 0.0;
+        hit |= step(&mut game, Input::default())
+            .iter()
+            .any(|e| matches!(e, Event::PlayerHit { .. }));
+    }
+    assert!(hit, "a skater who stands still is caught");
+}
+
+#[test]
 fn a_heron_with_no_route_holds_its_fire() {
     let c = catalog();
     let mut game = room();
