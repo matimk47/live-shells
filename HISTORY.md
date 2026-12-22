@@ -2,6 +2,10 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## 8-Bit Mode colours (2026-12-22)
+
+- The quieter stone fell between two steps of the old palette and came out as pink and khaki noise. `palette_8bit` now rounds brightness (dithered) and tint (not dithered) apart, instead of red, green and blue.
+
 ## Shield-Crab plate (2026-12-22)
 
 - Owner wanted the shield further in front and less curved. It is now a shallow plate ahead of the claws, and it blocks 55° each side instead of 75° so that it stops only what it covers.

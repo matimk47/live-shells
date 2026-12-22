@@ -199,8 +199,9 @@ Gotchas:
 
 ## Open items
 
-- Playtest the 2026-12-22 restyle: panels, shell seals and quieter rooms, also on a TV and in Pixel
-  and 8-Bit Mode. Other text (death, chamber and challenge lines) has not had the joke pass yet.
+- Playtest the 2026-12-22 restyle: panels, shell seals, quieter rooms, the scholar's arms in motion
+  and the Shield-Crab's narrower guard (55° each side), also on a TV. Pixel and 8-Bit Mode were only
+  checked in screenshots.
 - [Combat roadmap](COMBAT_DESIGN.md) Plans 1 and 2 are implemented, and the owner has playtested
   them and is happy apart from the Heron (reworked 2026-12-22, to be played again).
 - A Heron with no bank on offer prowls round the skater, then takes a straight shot with the same
@@ -212,8 +213,9 @@ Gotchas:
   `winetricks d3dcompiler_47 vkd3d dxvk` in a spare `WINEPREFIX`,
   `WGPU_BACKEND=dx12 WGPU_DX12_COMPILER=fxc`, one run at a time, frame taken after 35 s.
 - The Windows and macOS paths in `src/wake.rs` were added without compiling on those targets.
-- Check the new Trinket Altar (raised in cleared Warden chambers) and bottom-left Trinket HUD
-  slot by eye, and playtest swapping trinkets in a run.
+- The Trinket Altar looks right in a screenshot; playtest swapping trinkets in a run.
+- `slab.wesl` and `post.wesl` changed on 2026-12-22 and have not been through the Windows shader
+  check above.
 
 ## Playtest notes
 
