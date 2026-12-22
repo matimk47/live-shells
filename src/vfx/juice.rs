@@ -153,7 +153,8 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// The bodies among `events` struck by a shell that had already come off a wall.
+/// The bodies among `events` struck by a thrown shell that had already come off a wall.
+/// One on its way back does not count: that takes no aim.
 pub(crate) fn banked(game: &sim::game::Game, events: &[SimEvent]) -> Vec<u32> {
     events
         .iter()
@@ -161,7 +162,7 @@ pub(crate) fn banked(game: &sim::game::Game, events: &[SimEvent]) -> Vec<u32> {
             Event::ShellHit { shell, uid } => game
                 .shells
                 .get(shell)
-                .is_some_and(|s| s.ricochets > 0)
+                .is_some_and(|s| s.ricochets > 0 && s.state != ShellState::Recalling)
                 .then_some(uid),
             _ => None,
         })
@@ -210,7 +211,6 @@ fn react_to_events(
         match event.0 {
             Event::Struck { pos, .. } if up_close => {
                 shake.add(0.2);
-                hitstop.trigger(0.035);
                 spawn_burst(
                     pos,
                     2.8,
@@ -246,7 +246,7 @@ fn react_to_events(
             }
             Event::PerfectCatch { .. } => {
                 shake.add(0.18);
-                hitstop.trigger(if up_close { 0.07 } else { 0.032 });
+                hitstop.trigger(if up_close { 0.05 } else { 0.032 });
                 warps.push(session.game.player.pos, 0.34, 0.22, 0.024);
                 spawn_burst(
                     session.game.player.pos,
@@ -309,16 +309,14 @@ fn react_to_events(
                 let bank = up_close && banked.contains(&uid);
                 if bank {
                     shake.add(0.55);
-                    hitstop.trigger(0.12);
+                    hitstop.trigger(0.09);
                     warps.push(pos, 0.42, 0.32, 0.04);
-                } else if up_close {
-                    shake.add(0.36);
-                    hitstop.trigger(0.075);
-                    warps.push(pos, 0.32, 0.2, 0.024);
                 } else if hitstop.recent_kills >= 2 {
                     shake.add(0.35);
                     hitstop.trigger(0.045);
                     warps.push(pos, 0.34, 0.22, 0.026);
+                } else if up_close {
+                    shake.add(0.3);
                 } else {
                     shake.add(0.18);
                 }

@@ -6,9 +6,10 @@ What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md
 
 - Owner on Telepathy: hard to control, shells too fast and soon off screen. Diagnosis: that hides good play in every style, Classic too. Agreed to change what can be seen, not the rules; Telepathy stays for one more try on top of it.
 - `ShellStyle::UpClose` (menu: Video, Shell Style; demos: `--up-close`) keeps Classic's rules. `Tunables::up_close` places foes nearer the way in (`worldgen::nearer`, not Wardens), has the camera pull back and lean to hold shells and near foes, and gives hits a longer freeze, a bigger burst and a thump, most of all a kill after a bounce. Telepathy uses all of it.
-- Menu row Shell Speed, 40-100% and 60% at first, sets `speed_scale` in both; range shrinks with it.
+- Menu row Shell Speed, 40-100%, sets `speed_scale` in both; range shrinks with it.
 - Demo player, first seconds of wide_basin, barracks and cistern: moving shells in view 100/84/100% of the time against 62/40/84% in Classic, foes 49/90/50% against 22/44/36%.
-- Not played by a person yet. A save resumed in this style has its first room filled the classic way.
+- Owner played it: camera good, sluggish, too many freezes. Shell Speed now starts at 90%, and only bounce kills (not on the way back), multi-kills, perfect catches and what already froze in Classic do so. The owner is weighing an Enter the Gungeon style core (shoot, roll, reload).
+- A save resumed in this style has its first room filled the classic way.
 
 ## Telepathy, on trial (2026-12-22)
 

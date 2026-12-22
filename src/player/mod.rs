@@ -76,7 +76,7 @@ impl ShellStyle {
 /// The slowest that shells can be set to fly, as a share of their classic speed.
 pub const SLOWEST_SHELLS: f32 = 0.4;
 /// How fast they fly outside the classic style until the player says otherwise.
-pub const DEFAULT_SHELL_SPEED: f32 = 0.6;
+pub const DEFAULT_SHELL_SPEED: f32 = 0.9;
 
 /// How aiming and shells behave, as chosen in the menu.
 #[derive(Resource, Clone, Copy, PartialEq, Debug)]
