@@ -3051,12 +3051,13 @@ fn sync_overlay(
         };
     }
     for mut line in &mut footer {
-        let mut next = if let Some(MenuRow::Apparel(slot)) = menu.page.rows().get(menu.focus) {
-            slot.hints(settings.profiles.active())
-        } else if menu.preview(&session) {
-            "Choose a look · Changes save automatically".into()
-        } else {
-            String::new()
+        let profile = settings.profiles.active();
+        let mut next = match menu.page.rows().get(menu.focus) {
+            Some(MenuRow::Apparel(slot)) => slot.hints(profile),
+            Some(MenuRow::CloakColor) => crate::wardrobe::cloak_hints(profile),
+            Some(MenuRow::ShaderFinish) => crate::wardrobe::finish_hints(profile),
+            _ if menu.preview(&session) => "Choose a look · Changes save automatically".into(),
+            _ => String::new(),
         };
         // Why a name is not the one asked for matters more than the standing line.
         if menu.page == MenuPage::Profile

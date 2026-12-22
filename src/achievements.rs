@@ -3,7 +3,7 @@
 
 use sim::modes::{ChallengeSeal, GameMode, SealSet};
 
-use crate::persistence::ProfileData;
+use crate::persistence::{ProfileData, ProfileFinish};
 use crate::wardrobe::Piece;
 
 /// A number kept for each profile across sessions.
@@ -205,6 +205,9 @@ impl Category {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reward {
     Apparel(Piece),
+    /// A cloak colour, by its name in `CLOAK_PRESETS`.
+    Cloak(&'static str),
+    Finish(ProfileFinish),
     PracticeHall,
     Gate(GameMode),
     Seal(ChallengeSeal),
@@ -214,6 +217,10 @@ impl Reward {
     pub fn label(self) -> String {
         match self {
             Self::Apparel(piece) => format!("UNLOCKED · {}", piece.name().to_uppercase()),
+            Self::Cloak(name) => format!("UNLOCKED · {} CLOAK", name.to_uppercase()),
+            Self::Finish(finish) => {
+                format!("UNLOCKED · {} FINISH", finish.label().to_uppercase())
+            }
             Self::PracticeHall => "PRACTICE HALL OPENED".into(),
             Self::Gate(mode) => format!("{} DOOR OPENED", mode.short_label()),
             Self::Seal(seal) => format!("NEW CHALLENGE · {}", seal.label().to_uppercase()),
@@ -369,7 +376,8 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         "Reach chamber 15",
         Stat::Reach,
         15,
-    ),
+    )
+    .unseals(Reward::Cloak("Indigo")),
     entry(
         Journey,
         "deep_explorer",
@@ -466,7 +474,8 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         "Lose 10 runs",
         Stat::RunsLost,
         10,
-    ),
+    )
+    .unseals(Reward::Cloak("Rose")),
     entry(
         Journey,
         "lost_50",
@@ -541,7 +550,8 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         "Defeat 30 bosses",
         Stat::Wardens,
         30,
-    ),
+    )
+    .unseals(Reward::Finish(ProfileFinish::Negative)),
     entry(
         Wardens,
         "wardens_100",
@@ -688,7 +698,8 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         "Make 100 Perfect Catches",
         Stat::Perfects,
         100,
-    ),
+    )
+    .unseals(Reward::Finish(ProfileFinish::Holographic)),
     entry(
         Shellcraft,
         "perfect_500",
@@ -909,7 +920,8 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         "Smash 100 pieces of clutter",
         Stat::Props,
         100,
-    ),
+    )
+    .unseals(Reward::Cloak("Salt")),
     entry(
         Arena,
         "props_1000",
@@ -998,7 +1010,8 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         "Reach a ×50 combo",
         Stat::Combo,
         50,
-    ),
+    )
+    .unseals(Reward::Finish(ProfileFinish::Polychrome)),
     entry(
         Mastery,
         "combo_100",
@@ -1089,7 +1102,8 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         "Defeat 100 enemies",
         Stat::Kills,
         100,
-    ),
+    )
+    .unseals(Reward::Cloak("Ochre")),
     entry(
         Mastery,
         "enemy_hunter",
@@ -1153,7 +1167,8 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         "Finish a Daily run",
         Stat::Win(GameMode::Daily),
         1,
-    ),
+    )
+    .unseals(Reward::Finish(ProfileFinish::Silver)),
     entry(
         Challenges,
         "win_daily_5",
@@ -1225,7 +1240,8 @@ pub const ACHIEVEMENTS: &[Achievement] = &[
         "Finish the 20-Chamber Ascent",
         Stat::Win(GameMode::Ascent),
         1,
-    ),
+    )
+    .unseals(Reward::Finish(ProfileFinish::Gold)),
     entry(
         Challenges,
         "win_ascent_5",
@@ -1669,8 +1685,13 @@ pub fn requirement(reward: Reward) -> &'static Achievement {
     holder(reward).unwrap_or(&ACHIEVEMENTS[0])
 }
 
+/// The achievement still standing between `profile` and `reward`, if any.
+pub(crate) fn missing(profile: &ProfileData, reward: Reward) -> Option<&'static Achievement> {
+    holder(reward).filter(|a| !profile.achievements.contains(a.id))
+}
+
 fn has(profile: &ProfileData, reward: Reward) -> bool {
-    holder(reward).is_none_or(|a| profile.achievements.contains(a.id))
+    missing(profile, reward).is_none()
 }
 
 pub fn practice_open(profile: &ProfileData) -> bool {

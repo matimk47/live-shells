@@ -2,6 +2,12 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Daily terms and earned cloaks (2026-12-22)
+
+- The Daily now sets two challenges and three starting shells from the day's seed (`daily_seals`, `daily_shells` in `sim/modes.rs`); its door sign names them. Challenges the player has not earned can come up, or the day would not be the same for everyone.
+- Four cloak colours and all five finishes are achievement rewards. Whatever a profile was already wearing stays on until changed.
+- The owner wanted a faster arm: spring rates in `src/player/hands.rs` went up by about half.
+
 ## Arm animation (2026-12-22)
 
 - Owner: "still bad", no reference to give. Filmed frame by frame, both hands were held up by the head and snapped between keyframes. `src/player/hands.rs` now gives each moment a goal pose and lets springs carry the hands there; only the right hand casts and recalls, and a Perfect Catch brings out both.

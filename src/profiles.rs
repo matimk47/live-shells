@@ -260,8 +260,8 @@ impl ProfileStore {
         };
         let wanted = nickname.map_or_else(random_callsign, sanitize_nickname);
         let name = free_name(&wanted, self.profiles.iter().map(|p| p.nickname.as_str()));
-        let color_idx = self.profiles.len() % CLOAK_PRESETS.len();
-        let mut profile = ProfileData::new(&id, &name, color_idx);
+        let mut profile = ProfileData::new(&id, &name, 0);
+        profile.cloak_color = crate::wardrobe::starting_cloak(self.profiles.len());
         profile.key = random_key();
         save_profile(&profile);
         self.renamed.insert(id.clone());
@@ -319,12 +319,7 @@ impl ProfileStore {
 
     pub fn cycle_cloak_color(&mut self, delta: isize) {
         let p = self.active_mut();
-        let cur = CLOAK_PRESETS
-            .iter()
-            .position(|&(_, rgb)| rgb == p.cloak_color)
-            .unwrap_or(0) as isize;
-        let next = (cur + delta).rem_euclid(CLOAK_PRESETS.len() as isize) as usize;
-        p.cloak_color = CLOAK_PRESETS[next].1;
+        p.cloak_color = crate::wardrobe::next_cloak(p, delta);
         save_profile(p);
     }
 
@@ -336,7 +331,7 @@ impl ProfileStore {
 
     pub fn cycle_finish(&mut self, delta: isize) {
         let p = self.active_mut();
-        p.finish = p.finish.step(delta);
+        p.finish = crate::wardrobe::next_finish(p, delta);
         save_profile(p);
     }
 

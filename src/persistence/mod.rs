@@ -311,12 +311,6 @@ impl ProfileFinish {
             _ => Self::Matte,
         }
     }
-
-    pub fn step(self, delta: isize) -> Self {
-        let idx = Self::ALL.iter().position(|&f| f == self).unwrap_or(0) as isize;
-        let next = (idx + delta).rem_euclid(Self::ALL.len() as isize) as usize;
-        Self::ALL[next]
-    }
 }
 
 /// Curated matte cloak palette presets (name, sRGB `[r, g, b]`).

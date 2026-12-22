@@ -120,6 +120,8 @@ fn bar(commands: &mut Commands, kit: &Kit, share: f32, height: f32, color: Color
 fn unlocks(reward: Reward) -> String {
     match reward {
         Reward::Apparel(piece) => format!("Unlocks {}", piece.name()),
+        Reward::Cloak(name) => format!("Unlocks the {name} cloak"),
+        Reward::Finish(finish) => format!("Unlocks the {} finish", finish.label()),
         Reward::PracticeHall => "Opens the Practice Hall".into(),
         Reward::Gate(mode) => format!("Opens the {} door", mode.short_label()),
         Reward::Seal(seal) => format!("Unlocks the {} challenge", seal.label()),
