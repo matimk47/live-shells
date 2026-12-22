@@ -1,9 +1,9 @@
 //! Accessories follow the same pivots as the coat and runners.
-use super::{PlayerView, hands};
+use super::{Armillary, PlayerView, hands, headrest};
 use crate::mesh::{Model, profile};
 use crate::profiles::ProfileStore;
 use crate::style::Style;
-use crate::wardrobe::{Outfit, Piece};
+use crate::wardrobe::{Outfit, Piece, StagedOutfit};
 use bevy::prelude::*;
 
 #[derive(Component)]
@@ -17,9 +17,11 @@ pub(super) fn dress(
     torso: Single<Entity, With<hands::Rig>>,
     feet: Single<Entity, With<PlayerView>>,
     worn: Query<Entity, With<Apparel>>,
+    mut ring: Single<&mut Visibility, With<Armillary>>,
+    staged: Option<Res<StagedOutfit>>,
     mut last: Local<Outfit>,
 ) {
-    let outfit = profiles.active().outfit;
+    let outfit = staged.map_or_else(|| profiles.active().outfit, |s| s.0);
     if outfit == *last {
         return;
     }
@@ -28,12 +30,29 @@ pub(super) fn dress(
         commands.entity(entity).despawn();
     }
     let [hat, mantle, runners] = outfit.0;
+    ring.set_if_neq(if hat == Piece::Plain {
+        Visibility::Inherited
+    } else {
+        Visibility::Hidden
+    });
     let mut upper = Model::default();
     let mut lower = Model::default();
-    head(&mut upper, &style, hat);
+    let mut worn_on_head = Model::default();
+    head(&mut worn_on_head, &style, hat);
+    upper.merge(worn_on_head, headrest());
     for side in [-1.0_f32, 1.] {
-        shoulders(&mut upper, &style, mantle, side);
-        skates(&mut lower, &style, runners, side);
+        // The pieces were cut for a broader figure, so bring each in to its limb.
+        let (mut guard, mut skate) = (Model::default(), Model::default());
+        shoulders(&mut guard, &style, mantle, side);
+        skates(&mut skate, &style, runners, side);
+        upper.merge(
+            guard,
+            Transform::from_xyz(side * 0.03, 0.16, 0.0).with_scale(vec3(0.76, 0.84, 0.84)),
+        );
+        lower.merge(
+            skate,
+            Transform::from_xyz(side * 0.015, 0.0, 0.0).with_scale(vec3(0.68, 0.95, 0.98)),
+        );
     }
     for (parent, model) in [(*torso, upper), (*feet, lower)] {
         for (paint, mesh) in model.0 {

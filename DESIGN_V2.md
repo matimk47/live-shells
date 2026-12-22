@@ -13,6 +13,9 @@ leaderboards.
 - **Who you are:** an immortal ancient, clearing out your own ruins. You cannot die, only wake up in
   the courtyard again. The courtyard is home and is being put back in order. Wardens and constructs
   are your old staff and no longer know you. The shells are yours and always come back.
+- **What you look like:** an armoured scholar, and plainly not human. Long robe with dark plates over
+  it, a tome and scrolls on the belt, an armillary ring behind the hood, and an astrolabe dial with
+  one lit slit where a face would be. (A jackal construct was tried and turned down.)
 - **Ancient plus sci-fi:** the ruins were advanced machinery all along. Carved stone and bronze
   first, with thin lines of light in cut channels where something still runs. No chrome, screens,
   holograms or modern gear.

@@ -9,6 +9,8 @@ use crate::session::{Session, SimEvent};
 use crate::style::Style;
 
 const LENGTH: f32 = 0.39;
+/// How far the arms were drawn in when the body was slimmed.
+const NARROW: f32 = 0.07;
 const KNUCKLE: f32 = 0.083;
 const RECOVER: f32 = 0.55;
 const SIDES: [f32; 2] = [-1.0, 1.0];
@@ -65,22 +67,23 @@ pub(super) fn spawn(commands: &mut Commands, root: Entity, s: &Style, meshes: &m
         upper.stack(
             &s.player,
             8,
-            &[
-                (-0.085, 0.087),
-                (0.01, 0.159),
-                (0.115, 0.151),
-                (LENGTH, 0.108),
-            ],
+            &[(-0.06, 0.06), (0.01, 0.085), (0.115, 0.108), (LENGTH, 0.08)],
         );
+        // Three lames over the shoulder, which lift with the arm.
+        for (y, r) in [(0.1, 0.125), (0.02, 0.143), (-0.06, 0.14)] {
+            upper.stack(&s.slate, 8, &[(y, r - 0.045), (y + 0.02, r), (y + 0.1, r)]);
+            upper.stack(&s.brass, 8, &[(y + 0.09, r + 0.004), (y + 0.115, r)]);
+        }
+        upper.stack(&s.slate, 8, &[(-0.1, 0.06), (-0.055, 0.138)]);
         let mut lower = Model::default();
         lower.stack(
             &s.player,
             8,
-            &[(-0.077, 0.071), (0.0, 0.122), (0.235, 0.144)],
+            &[(-0.055, 0.05), (0.0, 0.088), (0.235, 0.118)],
         );
-        lower.stack(&s.brass, 8, &[(0.224, 0.152), (0.282, 0.143)]);
-        lower.stack(&s.ink, 8, &[(0.282, 0.116), (LENGTH, 0.083)]);
-        lower.stack(&s.trim, 8, &[(0.32, 0.112), (0.345, 0.11)]);
+        lower.stack(&s.brass, 8, &[(0.224, 0.126), (0.275, 0.12)]);
+        lower.stack(&s.ink, 8, &[(0.27, 0.09), (LENGTH, 0.068)]);
+        lower.stack(&s.trim, 8, &[(0.32, 0.088), (0.342, 0.086)]);
         let joints = [upper, lower, glove(s, side)].map(|piece| {
             let joint = commands
                 .spawn((ChildOf(root), Transform::default(), Visibility::default()))
@@ -139,11 +142,14 @@ impl Hand {
 
     fn joints(self, side: f32) -> [Transform; 3] {
         let v = |x: f32, y, z| vec3(side * x, y, z);
-        let shoulder = v(0.358, 0.958, -0.055);
-        let wrist = self.wrist * v(1.0, 1.0, 1.0);
-        let span = wrist - shoulder;
+        let shoulder = v(0.358 - NARROW, 0.958, -0.03);
+        let wrist = (self.wrist - Vec3::X * NARROW) * v(1.0, 1.0, 1.0);
+        // An arm never locks straight: a hand asked too far stops short.
+        let span = (wrist - shoulder).clamp_length_max(LENGTH * 1.96);
+        let wrist = shoulder + span;
         let axis = span.normalize();
-        let pole = v(0.64, -1.0, 0.28);
+        // Elbows hang down and back, close to the ribs.
+        let pole = v(0.22, -1.0, 0.5);
         let bend = (pole - axis * axis.dot(pole)).normalize();
         let elbow = shoulder
             + span * 0.5
@@ -161,7 +167,9 @@ impl Hand {
         [
             bone(shoulder, elbow),
             bone(elbow, wrist),
-            Transform::from_translation(wrist).with_rotation(palm),
+            Transform::from_translation(wrist)
+                .with_rotation(palm)
+                .with_scale(Vec3::splat(0.86)),
         ]
     }
 
@@ -313,14 +321,14 @@ impl Gesture {
             // Even empty, keep one palm raised to call the shell back.
             let guard = if i == self.lead {
                 Hand {
-                    wrist: vec3(0.49, 0.865 + 0.034 * sway, -0.637),
+                    wrist: vec3(0.42, 0.84 + 0.034 * sway, -0.56),
                     angles: vec3(0.29, 0.17, -0.92 + 0.12 * sway),
                     curl: 0.34,
                     fan: 0.52,
                 }
             } else {
                 Hand {
-                    wrist: vec3(0.56, 0.57 + 0.028 * sway, -0.32),
+                    wrist: vec3(0.44, 0.58 + 0.028 * sway, -0.4),
                     angles: vec3(-0.13, 0.38, -0.28),
                     curl: 0.71,
                     fan: 0.12,
@@ -328,7 +336,7 @@ impl Gesture {
             };
             let hold = Hand {
                 wrist: vec3(
-                    0.535 + self.spread + 0.025 * sway,
+                    0.535 + NARROW + self.spread + 0.025 * sway,
                     0.57 + crate::shells::suspension(time),
                     -0.635 + 0.025 * sway,
                 ),
@@ -380,7 +388,7 @@ impl Gesture {
         let t = self.age;
         let cradle = Pose {
             hands: [Hand {
-                wrist: vec3(0.735 + self.spread, 0.795, -0.53),
+                wrist: vec3(0.735 + NARROW * 0.5 + self.spread, 0.795, -0.53),
                 angles: vec3(0.17, 0.25, -0.83),
                 curl: 0.55,
                 fan: 0.31,

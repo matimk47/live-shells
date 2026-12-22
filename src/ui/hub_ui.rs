@@ -39,6 +39,10 @@ struct ActiveSealsText;
 #[derive(Component)]
 struct SealsOverlay;
 
+/// What the narrator thinks of the challenge under the focus.
+#[derive(Component)]
+struct SealQuip;
+
 #[derive(Component)]
 struct SealSummary;
 
@@ -443,6 +447,15 @@ fn sync_seals_overlay(
     mut checks: Query<(&SealRowCheck, &mut Text, &mut TextColor)>,
     mut hints: Query<(Entity, &mut Legend), With<SealsHint>>,
     mut summary: Query<&mut Text, (With<SealSummary>, Without<SealLine>, Without<SealRowCheck>)>,
+    mut quip: Query<
+        &mut Text,
+        (
+            With<SealQuip>,
+            Without<SealSummary>,
+            Without<SealLine>,
+            Without<SealRowCheck>,
+        ),
+    >,
 ) {
     if *panel != Panel::Seals {
         for entity in &existing {
@@ -541,6 +554,16 @@ fn sync_seals_overlay(
             commands.entity(frame).add_child(row);
         }
 
+        let quip = kit::text(&mut commands, &fonts.ui, "", 13.0, TEXT_MUTED);
+        commands.entity(quip).insert((
+            SealQuip,
+            Node {
+                align_self: AlignSelf::Center,
+                ..default()
+            },
+        ));
+        commands.entity(frame).add_child(quip);
+
         let pager = commands
             .spawn(Node {
                 align_items: AlignItems::Center,
@@ -603,6 +626,12 @@ fn sync_seals_overlay(
         );
         if summary.0 != wanted {
             summary.0 = wanted;
+        }
+    }
+    if let Ok(mut quip) = quip.single_mut() {
+        let wanted = crate::quips::seal(ChallengeSeal::ALL[ui.focus]);
+        if quip.0 != wanted {
+            quip.0 = wanted.into();
         }
     }
     for (row, mut node, mut slab) in &mut rows {

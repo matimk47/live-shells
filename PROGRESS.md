@@ -63,8 +63,9 @@ packaging/build-local.sh                # release builds for Linux and Windows, 
 To stage a screenshot, add to `--demo`: `--at SECS` (when to take it, at least 2 s), `--region N`,
 `--depth N`, `--room ID`, `--overview` (the whole room from above), `--title`, `--cleared` (doors
 open), `--near exit|foe|x,y` (stand still there), `--pixel`, `--retro` (8-Bit Mode) and
-`--menu main|video` (pause there), `--all-shells` (carry one of each), `--charged` (every
-other one perfect-caught) and `--loadout`. `--hour 0..1` freezes the day cycle there, and `--size WxH`
+`--menu main|video|mirror` (pause there), `--all-shells` (carry one of each), `--charged` (every
+other one perfect-caught) `--loadout`,
+`--fallen` (the defeat screen) and `--outfit HEAD,SHOULDERS,SKATES` (names from the mirror; `,,` for the original look). `--hour 0..1` freezes the day cycle there, and `--size WxH`
 sets the window. A demo ignores saved video settings, but a connected controller still reaches it.
 
 `--bench SECS` times every frame after a 4 s warm-up (or `--at`), prints the percentiles, the

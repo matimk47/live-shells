@@ -1,4 +1,4 @@
-//! Cloaked skater, spring scarf, shield petals, aim pointer and dash ring.
+//! Armoured scholar on skates, spring scarf, shield petals, aim pointer and dash ring.
 
 mod apparel;
 mod hands;
@@ -14,7 +14,7 @@ use sim::game::Event;
 use sim::tuning::player as tune;
 
 use crate::input::AimStickHeld;
-use crate::mesh::{Brush, Faces, Model, profile};
+use crate::mesh::{Brush, Faces, Model, arc, profile};
 use crate::session::{Session, SimEvent, gate_sink};
 use crate::shading::Surface;
 use crate::style::{Style, Tints};
@@ -99,6 +99,9 @@ const SCARF_STEP: f32 = 0.25;
 #[derive(Component)]
 struct PlayerView;
 
+#[derive(Component)]
+struct Armillary;
+
 /// A small brushed-brass/opal bead on the cloak for each fitted mod.
 #[derive(Component)]
 struct ModStud;
@@ -156,55 +159,250 @@ pub fn plugin(app: &mut App) {
         );
 }
 
-/// An ivory travelling coat on twin runners.
+/// Where the hood and anything worn on it sit on the neck.
+fn headrest() -> Transform {
+    Transform::from_xyz(0.0, 0.3, 0.0).with_scale(vec3(0.74, 0.77, 0.74))
+}
+
+/// Armoured boots on thin blades that curl up at the toe.
 fn runners(s: &Style) -> Model {
     let mut p = Model::default();
     for side in [-1.0_f32, 1.0] {
-        let v = |x: f32, y, z| vec3(x * side, y, z);
-        let runner = Transform::from_translation(v(0.245, 0.085, 0.015))
-            .with_rotation(Quat::from_rotation_y(-side * 0.14))
-            .with_scale(vec3(0.18, 1.0, 0.61));
+        let foot = Transform::from_xyz(side * 0.17, 0.0, 0.03)
+            .with_rotation(Quat::from_rotation_y(-side * 0.1));
+        // The outline is (back, up) and must be convex.
+        let mut fin = |paint: &Handle<Surface>, half: f32, outline: [Vec2; 4]| {
+            let [near, far] = [half, -half].map(|x| outline.map(|v| vec3(x, v.y, v.x)));
+            slab_between(&mut p, paint, near, far, foot);
+        };
+        let v = Vec2::new;
+        fin(
+            &s.trim,
+            0.034,
+            [v(-0.5, 0.0), v(0.44, 0.0), v(0.48, 0.045), v(-0.53, 0.045)],
+        );
+        fin(
+            &s.brass,
+            0.026,
+            [v(-0.53, 0.045), v(0.48, 0.045), v(0.54, 0.12), v(-0.5, 0.1)],
+        );
+        fin(
+            &s.brass,
+            0.026,
+            [v(-0.5, 0.0), v(-0.5, 0.1), v(-0.71, 0.25), v(-0.77, 0.235)],
+        );
+        for (z, top) in [(-0.17, -0.13), (0.2, 0.16)] {
+            p.strut(
+                &s.brass,
+                foot * vec3(0.0, 0.07, z),
+                foot * vec3(0.0, 0.17, top),
+                0.028,
+                0.045,
+            );
+        }
+        // The boot narrows to a point at the toe.
+        let boot = foot * Transform::from_xyz(0.0, 0.15, -0.03);
         p.put(
             &s.ink,
-            profile(6, &[(0.0, 0.79), (0.07, 1.0), (0.19, 0.81)]),
-            runner,
+            profile(6, &[(0.0, 0.92), (0.05, 1.0), (0.1, 0.88)]),
+            boot.with_scale(vec3(0.12, 1.15, 0.33)),
         );
-        p.put(&s.trim, profile(6, &[(0.04, 0.99), (0.09, 1.02)]), runner);
-        p.strut(
+        p.put(
             &s.slate,
-            v(0.24, 0.22, 0.0),
-            v(0.18, 0.57, 0.06),
-            0.14,
-            0.17,
+            profile(6, &[(0.09, 0.88), (0.19, 0.45)]),
+            boot.with_scale(vec3(0.12, 1.15, 0.33)),
+        );
+        let (ankle, knee) = (foot * vec3(0.0, 0.25, 0.04), vec3(side * 0.12, 0.62, 0.05));
+        p.strut(&s.slate, ankle, knee, 0.075, 0.115);
+        p.strut(
+            &s.brass,
+            ankle.lerp(knee, 0.06),
+            ankle.lerp(knee, 0.2),
+            0.09,
+            0.097,
         );
     }
     p
 }
 
+/// A solid between two matching four-cornered faces, given in either winding.
+fn slab_between(
+    p: &mut Model,
+    paint: &Handle<Surface>,
+    mut near: [Vec3; 4],
+    mut far: [Vec3; 4],
+    at: Transform,
+) {
+    let [a, b, c, _] = near;
+    if (b - a).cross(c - a).dot(a - far[0]) < 0.0 {
+        near.reverse();
+        far.reverse();
+    }
+    let mut faces = Faces::default();
+    faces.face(&near);
+    faces.face(&[far[3], far[2], far[1], far[0]]);
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        faces.face(&[near[j], near[i], far[i], far[j]]);
+    }
+    p.put(paint, faces.mesh(), at);
+}
+
+/// A cut plate of some thickness, with its outer face given corner by corner.
+fn slab(p: &mut Model, paint: &Handle<Surface>, corners: [Vec3; 4], out: Vec3) {
+    let back = corners.map(|v| v - out * 0.035);
+    slab_between(p, paint, corners, back, Transform::IDENTITY);
+}
+
+/// A scholar's long robe with lamellar over it, and the reading for the journey on the belt.
 fn coat(s: &Style) -> Model {
     let mut p = Model::default();
-    // A flared, swept-back hem and a broad shoulder mantle.
-    let coat = Transform::from_xyz(0.0, 0.26, 0.14)
-        .with_rotation(Quat::from_rotation_x(-0.24))
-        .with_scale(vec3(0.91, 1.0, 1.05));
-    p.put(&s.ink, profile(10, &[(0.0, 0.56), (0.07, 0.55)]), coat);
+    let robe = Transform::from_xyz(0.0, 0.38, 0.09)
+        .with_rotation(Quat::from_rotation_x(-0.17))
+        .with_scale(vec3(0.86, 1.0, 1.0));
+    p.put(&s.ink, profile(12, &[(0.0, 0.51), (0.05, 0.5)]), robe);
+    p.put(&s.brass, profile(12, &[(0.04, 0.525), (0.1, 0.51)]), robe);
+    p.put(
+        &s.player,
+        profile(12, &[(0.1, 0.51), (0.24, 0.36), (0.42, 0.25)]),
+        robe,
+    );
+    // Two rows of plates hung from the belt, open at the front where the robe shows.
+    for (row, count) in [(1, 8), (0, 7)] {
+        for i in 0..count {
+            let turn = (i as f32 - (count - 1) as f32 * 0.5) * 0.7;
+            let t = row as f32;
+            let at = |turn: f32, r: f32, y: f32| vec3(turn.sin() * r, y, turn.cos() * r + 0.03);
+            let edge = |k: f32, half: f32| {
+                [-half, half].map(|h| {
+                    at(
+                        turn + h,
+                        0.275 + 0.1 * t + 0.13 * k,
+                        0.77 - 0.14 * t - 0.17 * k,
+                    )
+                })
+            };
+            let out = at(turn, 1.0, 0.45).normalize();
+            let [a, b] = edge(0.0, 0.3);
+            let [c, d] = edge(0.8, 0.3);
+            let [e, f] = edge(1.0, 0.24);
+            slab(&mut p, &s.slate, [a, b, d, c], out);
+            slab(&mut p, &s.brass, [c, d, f, e], out);
+        }
+    }
+    p.stack(&s.brass, 10, &[(0.73, 0.27), (0.765, 0.29), (0.8, 0.27)]);
+    // The breastplate steps out in three lames.
+    for (y, r) in [(0.79, 0.285), (0.87, 0.335), (0.95, 0.38)] {
+        p.stack(
+            &s.slate,
+            10,
+            &[(y, r - 0.02), (y + 0.03, r), (y + 0.1, r - 0.045)],
+        );
+    }
+    // The hood's cape lies over the shoulders, pointed down the back as a doctor's does.
+    let cape = Transform::from_xyz(0.0, 0.0, 0.035).with_scale(vec3(1.0, 1.0, 1.1));
     p.put(
         &s.brass,
-        profile(10, &[(0.055, 0.575), (0.115, 0.56)]),
-        coat,
+        profile(10, &[(1.005, 0.36), (1.035, 0.365)]),
+        cape,
     );
     p.put(
         &s.player,
-        profile(10, &[(0.115, 0.56), (0.42, 0.4), (0.68, 0.27)]),
-        coat,
+        profile(10, &[(1.03, 0.355), (1.08, 0.33), (1.17, 0.24)]),
+        cape,
     );
-    p.stack(&s.slate, 8, &[(0.79, 0.367), (0.94, 0.398), (1.095, 0.26)]);
-    p.stack(&s.recall, 8, &[(0.99, 0.32), (1.09, 0.365), (1.16, 0.295)]);
-    hood(&mut p, s);
+    // A keel up the breastplate with a lit seam, and the end of a stole hung below the belt.
+    p.strut(
+        &s.brass,
+        vec3(0.0, 0.78, -0.27),
+        vec3(0.0, 1.03, -0.365),
+        0.06,
+        0.085,
+    );
+    p.strut(
+        &s.shell_next,
+        vec3(0.0, 0.84, -0.34),
+        vec3(0.0, 0.98, -0.415),
+        0.02,
+        0.03,
+    );
+    let front = |x: f32, y: f32, lift: f32| vec3(x, y, -0.31 - (0.76 - y) * 0.55 - lift);
+    let out = vec3(0.0, 0.5, -1.0).normalize();
+    for (paint, wide, low, lift) in [(&s.brass, 0.14, 0.4, 0.0), (&s.cloth, 0.11, 0.43, 0.015)] {
+        slab(
+            &mut p,
+            paint,
+            [
+                front(-wide * 0.75, 0.76, lift),
+                front(wide * 0.75, 0.76, lift),
+                front(wide, low, lift),
+                front(-wide, low, lift),
+            ],
+            out,
+        );
+    }
+    for y in [0.49, 0.55] {
+        slab(
+            &mut p,
+            &s.brass,
+            [
+                front(-0.08, y, 0.025),
+                front(0.08, y, 0.025),
+                front(0.08, y + 0.025, 0.025),
+                front(-0.08, y + 0.025, 0.025),
+            ],
+            out,
+        );
+    }
+    let mut whole = Model::default();
+    whole.merge(p, Transform::from_scale(vec3(0.76, 1.0, 0.8)));
+    let mut p = whole;
+    tome(&mut p, s);
+    // Scrolls slung across the other hip.
+    for (i, (x, y)) in [(0.29, 0.75), (0.37, 0.69), (0.31, 0.63)]
+        .into_iter()
+        .enumerate()
+    {
+        let from = vec3(x, y, -0.02 - 0.04 * i as f32);
+        let to = from + vec3(-0.12, 0.05, 0.42);
+        p.strut(&s.linen, from, to, 0.05, 0.05);
+        for end in [from.lerp(to, -0.05), from.lerp(to, 0.95)] {
+            p.strut(&s.brass, end, end + (to - from) * 0.1, 0.06, 0.06);
+        }
+    }
+    let mut head = Model::default();
+    hood(&mut head, s);
+    p.merge(head, headrest());
     p
 }
 
-/// The cowl is folded over a ridge, with a projecting brow and a recessed mask.
+/// A thick book with bronze corners, hung by its spine from the belt.
+fn tome(p: &mut Model, s: &Style) {
+    let at = Transform::from_xyz(-0.38, 0.57, 0.1)
+        .with_rotation(Quat::from_rotation_y(0.12) * Quat::from_rotation_z(-0.25))
+        .with_scale(vec3(0.8, 0.9, 0.9));
+    let mut part = |paint: &Handle<Surface>, size: Vec3, offset: Vec3| {
+        p.put(
+            paint,
+            Cuboid::from_size(size).mesh().build(),
+            at * Transform::from_translation(offset),
+        );
+    };
+    part(&s.linen, vec3(0.1, 0.35, 0.27), Vec3::ZERO);
+    for x in [-0.065, 0.065] {
+        part(&s.cloth, vec3(0.03, 0.4, 0.31), vec3(x, 0.0, 0.0));
+    }
+    part(&s.cloth, vec3(0.15, 0.04, 0.31), vec3(0.0, 0.19, 0.0));
+    part(&s.brass, vec3(0.17, 0.06, 0.05), vec3(0.0, -0.06, -0.145));
+    part(&s.brass, vec3(0.012, 0.14, 0.14), vec3(-0.084, 0.0, 0.0));
+    part(
+        &s.shell_next,
+        vec3(0.012, 0.06, 0.06),
+        vec3(-0.092, 0.0, 0.0),
+    );
+}
+
+/// A deep cowl with no face in it, only an astrolabe's dial and one lit slit.
 /// Each section runs from the peak down the right cheek and back along the left.
 fn hood(p: &mut Model, s: &Style) {
     let section = |peak: Vec3, temple: Vec3, jaw: Vec3| {
@@ -212,29 +410,29 @@ fn hood(p: &mut Model, s: &Style) {
         [peak, temple, jaw, mirror(jaw), mirror(temple)]
     };
     let brow = section(
-        vec3(0.0, 1.61, -0.49),
-        vec3(0.32, 1.44, -0.32),
-        vec3(0.235, 1.12, -0.205),
+        vec3(0.0, 1.68, -0.4),
+        vec3(0.32, 1.49, -0.3),
+        vec3(0.24, 1.09, -0.27),
     );
     let crown = section(
-        vec3(0.0, 1.86, 0.13),
-        vec3(0.346, 1.47, 0.085),
-        vec3(0.286, 1.12, 0.15),
+        vec3(0.0, 1.83, 0.08),
+        vec3(0.345, 1.5, 0.085),
+        vec3(0.29, 1.1, 0.15),
     );
     let back = section(
-        vec3(0.0, 1.47, 0.444),
-        vec3(0.196, 1.32, 0.37),
-        vec3(0.164, 1.12, 0.296),
+        vec3(0.0, 1.5, 0.43),
+        vec3(0.2, 1.33, 0.37),
+        vec3(0.17, 1.1, 0.3),
     );
     let opening = section(
-        vec3(0.0, 1.54, -0.473),
-        vec3(0.262, 1.415, -0.324),
-        vec3(0.175, 1.135, -0.231),
+        vec3(0.0, 1.62, -0.395),
+        vec3(0.27, 1.46, -0.305),
+        vec3(0.19, 1.1, -0.28),
     );
-    let mask = section(
-        vec3(0.0, 1.5, -0.35),
-        vec3(0.244, 1.395, -0.268),
-        vec3(0.165, 1.13, -0.19),
+    let inside = section(
+        vec3(0.0, 1.57, -0.2),
+        vec3(0.25, 1.43, -0.18),
+        vec3(0.18, 1.1, -0.16),
     );
     let mut cloth = Faces::default();
     let mut edge = Faces::default();
@@ -246,25 +444,78 @@ fn hood(p: &mut Model, s: &Style) {
             cloth.face(&[a[i], b[j], a[j]]);
         }
         edge.face(&[brow[i], brow[j], opening[j], opening[i]]);
-        lining.face(&[opening[i], opening[j], mask[j], mask[i]]);
+        lining.face(&[opening[i], opening[j], inside[j], inside[i]]);
     }
     let mut end = back;
     end.reverse();
     cloth.face(&end);
-    lining.face(&mask);
+    lining.face(&inside);
     p.add(&s.player, cloth.mesh(), Vec3::ZERO);
     p.add(&s.brass, edge.mesh(), Vec3::ZERO);
     p.add(&s.ink, lining.mesh(), Vec3::ZERO);
-    for side in [-1.0_f32, 1.0] {
+
+    // The dial, tipped up a little to meet the camera. Its own up is out of the face.
+    let dial = Transform::from_xyz(0.0, 1.315, -0.235)
+        .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2 + 0.22));
+    let ring = |inner, outer, h| arc(16, std::f32::consts::PI, inner, outer, h);
+    p.put(&s.brass, ring(0.15, 0.195, 0.07), dial);
+    p.put(&s.slate, profile(16, &[(-0.02, 0.16), (0.0, 0.16)]), dial);
+    p.put(&s.brass, ring(0.085, 0.105, 0.05), dial);
+    p.put(
+        &s.shell_next,
+        profile(4, &[(0.0, 0.078), (0.035, 0.06), (0.05, 0.0)]),
+        dial.with_scale(vec3(0.42, 1.0, 1.0)),
+    );
+    // The rule across it, set at a slant.
+    for turn in [0.7_f32, 0.7 + std::f32::consts::PI] {
+        let ray = vec3(turn.sin(), 0.0, turn.cos());
         p.strut(
-            &s.shell_next,
-            vec3(0.0, 1.32, -0.335),
-            vec3(side * 0.148, 1.364, -0.312),
-            0.03,
-            0.024,
+            &s.brass,
+            dial * (ray * 0.1 + Vec3::Y * 0.025),
+            dial * (ray * 0.17 + Vec3::Y * 0.025),
+            0.02,
+            0.014,
         );
     }
-    p.strut(&s.brass, brow[0], crown[0], 0.032, 0.017);
+}
+
+/// An armillary ring carried behind the hood, which comes off to make room for headwear.
+fn armillary(s: &Style) -> Model {
+    let mut p = Model::default();
+    let at = Transform::from_xyz(0.0, 1.56, 0.4)
+        .with_rotation(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2 - 0.45));
+    let ring = |inner, outer, h| arc(24, std::f32::consts::PI, inner, outer, h);
+    p.put(&s.brass, ring(0.49, 0.545, 0.05), at);
+    p.put(
+        &s.slate,
+        ring(0.43, 0.465, 0.035),
+        at * Transform::from_rotation(Quat::from_rotation_z(0.5)),
+    );
+    // Hour marks round the outside, and three lit bodies where they were last seen.
+    for i in 0..12 {
+        let a = i as f32 * std::f32::consts::TAU / 12.0;
+        let ray = vec3(a.sin(), 0.0, a.cos());
+        let long = if i % 3 == 0 { 0.67 } else { 0.6 };
+        p.strut(&s.brass, at * (ray * 0.53), at * (ray * long), 0.03, 0.012);
+    }
+    for (a, size) in [(2.2_f32, 0.06), (3.9, 0.045), (5.0, 0.05)] {
+        let ray = vec3(a.sin(), 0.0, a.cos());
+        p.add(
+            &s.shell_next,
+            profile(6, &[(-size, 0.0), (0.0, size), (size, 0.0)]),
+            at * (ray * 0.517),
+        );
+    }
+    p.strut(
+        &s.slate,
+        vec3(0.0, 1.04, 0.36),
+        at * (Vec3::Z * 0.5),
+        0.06,
+        0.045,
+    );
+    let mut whole = Model::default();
+    whole.merge(p, headrest());
+    whole
 }
 
 fn spawn(mut commands: Commands, style: Res<Style>, mut meshes: ResMut<Assets<Mesh>>) {
@@ -298,11 +549,23 @@ fn spawn(mut commands: Commands, style: Res<Style>, mut meshes: ResMut<Assets<Me
         NotShadowCaster,
     ));
 
-    // Pivot the coat and casting arms together while the runners stay planted.
+    // Pivot the body and casting arms together while the runners stay planted.
     let torso = commands
         .spawn((ChildOf(root), Transform::default(), Visibility::default()))
         .id();
-    for (parent, model) in [(root, runners(&style)), (torso, coat(&style))] {
+    let ring_node = commands
+        .spawn((
+            Armillary,
+            ChildOf(torso),
+            Transform::default(),
+            Visibility::default(),
+        ))
+        .id();
+    for (parent, model) in [
+        (root, runners(&style)),
+        (torso, coat(&style)),
+        (ring_node, armillary(&style)),
+    ] {
         for (paint, mesh) in model.0 {
             let is_cloak = paint == style.player;
             let e = commands
@@ -422,7 +685,7 @@ fn scarf(
 ) {
     // Attach the first fold to the moving collar, including lean and bob.
     let skater = skater.mul_transform(**torso);
-    let anchor = skater.transform_point(vec3(0.0, 1.09, 0.27));
+    let anchor = skater.transform_point(vec3(0.0, 1.09, 0.24));
     let back = skater.back().with_y(0.0).normalize_or(Vec3::Z);
     let elapsed = time.elapsed_secs();
     let dt = time.delta_secs().min(0.033);

@@ -99,6 +99,10 @@ impl Piece {
     }
 }
 
+/// Worn in a staged demo in place of the profile's own outfit, which is left alone.
+#[derive(bevy::prelude::Resource)]
+pub struct StagedOutfit(pub Outfit);
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Outfit(pub [Piece; 3]);
 

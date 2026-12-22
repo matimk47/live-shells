@@ -455,6 +455,9 @@ struct DeathRule;
 struct DeathGem;
 
 #[derive(Component)]
+struct DeathQuip;
+
+#[derive(Component)]
 struct DeathStats;
 
 #[derive(Component)]
@@ -1734,6 +1737,18 @@ fn spawn_death_overlay(
     };
     let (left, right) = (line(&mut commands), line(&mut commands));
     commands.entity(rule).add_children(&[left, gem, right]);
+    let quip = commands
+        .spawn((
+            DeathQuip,
+            Text::new(""),
+            TextFont {
+                font: fonts.ui.clone().into(),
+                font_size: FontSize::Px(20.0),
+                ..default()
+            },
+            TextColor(TEXT_IVORY.with_alpha(0.85)),
+        ))
+        .id();
     let stats = commands
         .spawn((
             DeathStats,
@@ -1757,7 +1772,7 @@ fn spawn_death_overlay(
         .insert((DeathPrompt, Visibility::Hidden));
     commands
         .entity(root)
-        .add_children(&[title, rule, stats, prompt]);
+        .add_children(&[title, rule, quip, stats, prompt]);
 }
 
 #[derive(SystemParam)]
@@ -1789,6 +1804,18 @@ struct EndOverlayText<'w, 's> {
             Without<DeathPrompt>,
         ),
     >,
+    death_quip: Single<
+        'w,
+        's,
+        &'static mut Text,
+        (
+            With<DeathQuip>,
+            Without<TitlePrompt>,
+            Without<TitleKey>,
+            Without<DeathTitle>,
+            Without<DeathStats>,
+        ),
+    >,
     death_prompt: Single<
         'w,
         's,
@@ -1813,6 +1840,12 @@ impl EndOverlayText<'_, '_> {
         }
         for mut line in &mut self.death_rules {
             line.0 = rule;
+        }
+    }
+
+    fn say(&mut self, line: &str) {
+        if self.death_quip.0 != line {
+            self.death_quip.0 = line.into();
         }
     }
 
@@ -1898,6 +1931,13 @@ fn handle_title_and_death_input(
             }
             end.death_title.1.0 = TEXT_IVORY;
             end.mark(GEM_ROSE, Color::srgb_u8(0xC4, 0x4A, 0x66));
+            // The score tells one fall in this chamber from the next.
+            let moment = session.moment() ^ session.game.score;
+            end.say(crate::quips::fell(
+                session.run.depth,
+                session.run.is_warden,
+                moment,
+            ));
             let stats = format!(
                 "SCORE {}   ·   BEST {}",
                 format_score(session.game.score),
@@ -1929,6 +1969,7 @@ fn handle_title_and_death_input(
             }
             end.death_title.1.0 = TEXT_BRASS;
             end.mark(GEM_GOLD, TEXT_BRASS);
+            end.say(crate::quips::won(session.moment() ^ session.game.score));
             let secs = session.run.run_time.round() as u32;
             let seals = session.run.rules.seals;
             let seal_part = if seals.is_empty() {

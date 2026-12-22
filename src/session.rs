@@ -700,6 +700,11 @@ impl Session {
         Some(session)
     }
 
+    /// Tells one chamber of one run from another, for picking a line to say about it.
+    pub fn moment(&self) -> u64 {
+        self.run.seed.wrapping_add(u64::from(self.run.depth) * 7919)
+    }
+
     fn show_chamber_banner(&mut self, catalog: &Catalog) {
         let name = catalog
             .content
@@ -712,7 +717,7 @@ impl Session {
             if let Some(total) = self.run.rules.max_chambers {
                 format!("BOSS {} OF {}", self.run.depth + 1, total)
             } else {
-                "BOSS FIGHT".into()
+                format!("BOSS FIGHT · {}", crate::quips::boss(self.moment()))
             }
         } else if let Some(total) = self.run.rules.max_chambers {
             format!("CHAMBER {} OF {}", self.run.depth + 1, total)
@@ -1396,7 +1401,7 @@ pub(crate) fn step(
                 session.queue_run_record(true);
             }
         } else {
-            session.run.banner_title = "CHAMBER CLEARED".into();
+            session.run.banner_title = crate::quips::cleared(session.moment()).into();
             let has_altar = session
                 .run
                 .altar

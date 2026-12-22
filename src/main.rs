@@ -18,6 +18,7 @@ mod pedestals;
 mod persistence;
 mod player;
 mod profiles;
+mod quips;
 mod sandbox;
 mod session;
 mod settings;
@@ -100,6 +101,10 @@ struct Args {
     near: Option<String>,
     /// Carry one of every shell.
     all_shells: bool,
+    /// Pieces to wear, as `Head,Shoulders,Skates`. An unknown name is the original.
+    outfit: Option<String>,
+    /// Start on the screen shown after a defeat.
+    fallen: bool,
     /// Every other shell starts perfect-caught.
     charged: bool,
     loadout: bool,
@@ -139,10 +144,11 @@ impl Args {
                     parsed.menu = Some(match page.as_deref() {
                         Some("main") => ui::MenuPage::Main,
                         Some("video") => ui::MenuPage::Video,
+                        Some("mirror") => ui::MenuPage::Profile,
                         Some("stats" | "stats-bests" | "stats-current") => ui::MenuPage::Stats,
                         _ => {
                             return Err(
-                                "--menu needs main, video, stats, stats-bests or stats-current"
+                                "--menu needs main, video, mirror, stats, stats-bests or stats-current"
                                     .into(),
                             );
                         }
@@ -177,6 +183,10 @@ impl Args {
                 "--loadout" => parsed.loadout = true,
                 "--all-shells" => parsed.all_shells = true,
                 "--charged" => parsed.charged = true,
+                "--outfit" => {
+                    parsed.outfit = Some(args.next().ok_or("--outfit needs three piece names")?);
+                }
+                "--fallen" => parsed.fallen = true,
                 "--overview" => parsed.overview = true,
                 "--near" => parsed.near = Some(args.next().ok_or("--near needs exit, foe or x,y")?),
                 "--size" => {
@@ -314,6 +324,10 @@ fn main() -> AppExit {
             session.game.load_shell(slot, &catalog, id);
         }
     }
+    // The mirror pauses play at once, which would leave the skater up in the air.
+    if args.demo && args.menu == Some(ui::MenuPage::Profile) {
+        session.run.drop_in = 0.0;
+    }
     if args.demo && args.charged {
         for shell in session.game.shells.iter_mut().step_by(2) {
             shell.supercharged = true;
@@ -359,6 +373,9 @@ fn main() -> AppExit {
         session.run.save_enabled = false;
         session.throwaway = true;
     }
+    if args.demo && args.fallen {
+        session.run.phase = session::RunPhase::Dying { timer: 0.0 };
+    }
 
     let mut app = App::new();
     if args.demo && args.pixel {
@@ -374,6 +391,11 @@ fn main() -> AppExit {
         if let Some(tab) = args.stats_tab {
             app.insert_resource(tab);
         }
+    }
+    if args.demo
+        && let Some(worn) = &args.outfit
+    {
+        app.insert_resource(wardrobe::StagedOutfit(wardrobe::Outfit::decode(worn)));
     }
     if args.demo && args.loadout {
         app.insert_resource(ui::LoadoutOpen(false, true));

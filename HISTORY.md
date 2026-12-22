@@ -2,6 +2,12 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Player model and narrator lines (2026-12-22)
+
+- The player is now an armoured scholar with a dial for a face (`DESIGN_V2.md` section 0). A jackal construct came first; the owner did not like it. The armillary ring comes off when headwear is worn. On the owner's notes the figure was then slimmed, given real blades, and its arms drawn in (elbows down, reach capped).
+- `src/quips.rs`: the narrator's lines for falling, winning, bosses, cleared chambers and each challenge. They sit beside the plain text and never replace an instruction.
+- Demo flags `--outfit`, `--menu mirror` and `--fallen` for screenshots.
+
 ## Perfect catch in the UI (2026-12-22)
 
 - The owner could not tell from the UI which shells were perfect-caught: only four small slots turned gold. A charged seal now sits on a gold sunburst and swells for 0.35 s when it is earned.

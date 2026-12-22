@@ -148,6 +148,13 @@ impl Model {
         self.add(paint, profile(sides, rings), Vec3::ZERO);
     }
 
+    /// Another model, moved or resized as one piece.
+    pub fn merge(&mut self, other: Model, at: Transform) {
+        for (paint, mesh) in other.0 {
+            self.put(&paint, mesh, at);
+        }
+    }
+
     /// A tapered strut, horn or cord, specified by the centres of its ends.
     pub fn strut(
         &mut self,
