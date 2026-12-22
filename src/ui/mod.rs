@@ -52,7 +52,9 @@ const VOLUME_STEP: f32 = 0.05;
 /// A petal still held.
 const PETAL: Color = Color::srgb_u8(0xF6, 0xE3, 0xBF);
 const PIP_SIZE: f32 = 25.0;
-/// Gem sizes in the clip: the one a shot would fire, one in hand, and one out in the world.
+/// How long a seal takes to settle after a perfect catch.
+const CHARGE_POP_SECS: f32 = 0.35;
+/// Seal sizes in the clip: the one a shot would fire, one in hand, and one out in the world.
 const CLIP_NEXT: f32 = 50.0;
 const CLIP_READY: f32 = 38.0;
 const CLIP_OUT: f32 = 32.0;
@@ -1098,10 +1100,15 @@ fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art) {
             art.kit
                 .own_seal(&mut art.materials, GEM_TEAL, CLIP_READY, Seal::Ready, false);
         let gem = commands
-            .spawn((ClipCore(i), kit::gem_node(CLIP_READY), material))
+            .spawn((
+                ClipCore(i),
+                kit::seal_node(CLIP_READY, false),
+                UiTransform::IDENTITY,
+                material,
+            ))
             .with_child((
                 ClipIcon(i),
-                kit::icon_node(0.7),
+                kit::seal_icon(false),
                 ImageNode::new(art.kit.icon("kinetic_standard")),
             ))
             .id();
@@ -1114,6 +1121,7 @@ fn spawn_clip_hud(mut commands: Commands, fonts: Res<UiFonts>, mut art: Art) {
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn update_clip_hud(
+    time: Res<Time>,
     paused: Res<Paused>,
     panel: Res<Panel>,
     session: Res<Session>,
@@ -1123,10 +1131,17 @@ fn update_clip_hud(
     mut label: Single<(&mut Text, &mut TextColor), With<ClipName>>,
     mut seats: Query<(&ClipSlot, &mut Node), (Without<ClipHud>, Without<ClipCore>)>,
     mut gems: Query<
-        (&ClipCore, &mut Node, &MaterialNode<SlabMaterial>),
-        (Without<ClipHud>, Without<ClipSlot>),
+        (
+            &ClipCore,
+            &mut Node,
+            &mut UiTransform,
+            &MaterialNode<SlabMaterial>,
+        ),
+        (Without<ClipHud>, Without<ClipSlot>, Without<ClipIcon>),
     >,
-    mut icons: Query<(&ClipIcon, &mut ImageNode)>,
+    mut icons: Query<(&ClipIcon, &mut Node, &mut ImageNode), (Without<ClipHud>, Without<ClipSlot>)>,
+    // Whether each slot was charged, and how much of the swell since it became so is left.
+    mut pops: Local<[(bool, f32); sim::tuning::shell::MAX_CLIP]>,
 ) {
     let hide = paused.0 || *panel != Panel::None || session.run.phase != RunPhase::Playing;
     hud.set_if_neq(if hide {
@@ -1191,11 +1206,15 @@ fn update_clip_hud(
         };
         (size, state, color, ready && game.shells[slot].supercharged)
     };
-    for (slot, mut image) in &mut icons {
+    for (slot, mut node, mut image) in &mut icons {
         if slot.0 >= count {
             continue;
         }
-        let (_, state, color, _) = look(slot.0);
+        let (_, state, color, charged) = look(slot.0);
+        let shape = kit::seal_icon(charged);
+        if node.width != shape.width {
+            *node = shape;
+        }
         let drawing = art.kit.icon(&game.kits[slot.0].id);
         if image.image != drawing {
             image.image = drawing;
@@ -1205,15 +1224,26 @@ fn update_clip_hud(
             image.color = ink;
         }
     }
-    for (slot, mut node, material) in &mut gems {
+    for (slot, mut node, mut xform, material) in &mut gems {
         if slot.0 >= count {
             continue;
         }
         let (size, state, color, charged) = look(slot.0);
-        let shape = kit::gem_node(size);
+        let shape = kit::seal_node(size, charged);
         if node.width != shape.width {
             node.width = shape.width;
             node.height = shape.height;
+        }
+        let (was, left) = &mut pops[slot.0];
+        *left = if charged && !*was {
+            1.0
+        } else {
+            (*left - time.delta_secs() / CHARGE_POP_SECS).max(0.0)
+        };
+        *was = charged;
+        let scale = Vec2::splat(1.0 + 0.5 * *left * *left);
+        if xform.scale != scale {
+            xform.scale = scale;
         }
         art.kit
             .reseal(&mut art.materials, material, color, size, state, charged);

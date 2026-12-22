@@ -16,7 +16,7 @@ The current state only. Read the section you need. Past work is in [HISTORY.md](
 
 - The courtyard compass points north to the Endless door. Its gates share the chamber exits’ stone arch, stretched taller in the hub to frame the floating gems.
 - Variable-height courses share subdued joints. The floor shader draws up to 64 strip or ring inlays per room. The hub compass replaces the default floor medallion.
-- Gold slots in a shell's seal, in the clip or loadout, mark a perfect catch without replacing the shell colour.
+- A gold sunburst round a shell's seal, in the clip or loadout, marks a perfect catch. It is a change of shape because some shells are yellow anyway.
 - The courtyard Profile Mirror previews headwear, shoulders and skates. Hold Q/E or LB/RB to rotate. Each slot shows progress toward its locked styles.
 - The mirror animates the skater on real time while gameplay stays paused. Outfit changes leave courtyard doors intact.
 - Defeated enemies tumble briefly after the hit. The animation pauses with play and clears on room changes.
@@ -63,7 +63,8 @@ packaging/build-local.sh                # release builds for Linux and Windows, 
 To stage a screenshot, add to `--demo`: `--at SECS` (when to take it, at least 2 s), `--region N`,
 `--depth N`, `--room ID`, `--overview` (the whole room from above), `--title`, `--cleared` (doors
 open), `--near exit|foe|x,y` (stand still there), `--pixel`, `--retro` (8-Bit Mode) and
-`--menu main|video` (pause there), `--all-shells` (carry one of each) and `--loadout`. `--hour 0..1` freezes the day cycle there, and `--size WxH`
+`--menu main|video` (pause there), `--all-shells` (carry one of each), `--charged` (every
+other one perfect-caught) and `--loadout`. `--hour 0..1` freezes the day cycle there, and `--size WxH`
 sets the window. A demo ignores saved video settings, but a connected controller still reaches it.
 
 `--bench SECS` times every frame after a 4 s warm-up (or `--at`), prints the percentiles, the

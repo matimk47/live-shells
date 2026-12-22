@@ -606,9 +606,18 @@ fn spawn_loadout(
         );
         let icon =
             ImageNode::new(art.kit.icon(&game.kits[i].id)).with_color(kit::icon_ink(color, seal));
+        // As tall as a charged one, so that the names line up.
         let gem = commands
-            .spawn((kit::gem_node(ICON_SIZE), material))
-            .with_child((kit::icon_node(0.7), icon))
+            .spawn(Node {
+                height: kit::seal_node(ICON_SIZE, true).height,
+                align_items: AlignItems::Center,
+                ..default()
+            })
+            .with_children(|frame| {
+                frame
+                    .spawn((kit::seal_node(ICON_SIZE, shell.supercharged), material))
+                    .with_child((kit::seal_icon(shell.supercharged), icon));
+            })
             .id();
         let name_node = kit::text(commands, &fonts.display, &name, 13.0, TEXT_IVORY);
         commands.entity(name_node).insert((

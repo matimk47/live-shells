@@ -208,7 +208,21 @@ pub enum Seal {
     Out,
 }
 
-/// `charged` turns its slots gold.
+/// How much wider a charged seal's node is, to hold its rays.
+const RAYS: f32 = 1.42;
+
+/// The node for a seal. The ring is `size` across whether or not it is charged.
+pub fn seal_node(size: f32, charged: bool) -> Node {
+    gem_node(if charged { size * RAYS } else { size })
+}
+
+/// The share of a seal's node that its icon fills.
+pub fn seal_icon(charged: bool) -> Node {
+    icon_node(if charged { 0.7 / RAYS } else { 0.7 })
+}
+
+/// `charged` marks a perfect catch: a gold ring and slots on a gold sunburst. The change of
+/// shape is what reads, since some shells are yellow anyway.
 fn seal(color: Color, size: f32, state: Seal, charged: bool) -> SlabUniform {
     let hex = |hex: u32| {
         let [_, r, g, b] = hex.to_be_bytes();
@@ -229,16 +243,26 @@ fn seal(color: Color, size: f32, state: Seal, charged: bool) -> SlabUniform {
             [0x5C483C, 0x3A2C26],
         ),
     };
+    let (rays, depth) = if charged {
+        (size * (RAYS - 1.0) * 0.5, gem_depth(size * RAYS))
+    } else {
+        (0.0, gem_depth(size))
+    };
+    let (metal, dull) = if charged {
+        (0xFFC93C, 0xC77F1E)
+    } else {
+        (metal, dull)
+    };
     SlabUniform {
         face,
         lit,
         shade: linear(hex(dull)),
         side: linear(hex(0x0D0808)),
         inlay: linear(hex(metal)),
-        cut: Vec4::new(0.0, (size * 0.055).max(1.6), gem_depth(size), 0.0),
-        tune: Vec4::new(1.0, 0.0, 0.0, 2.0),
+        cut: Vec4::new(0.0, (size * 0.055).max(1.6), depth, 0.0),
+        tune: Vec4::new(1.0, 0.0, rays, 2.0),
         glow: match (charged, state) {
-            (true, _) => linear(GEM_GOLD.mix(&Color::WHITE, 0.4)),
+            (true, _) => linear(hex(0xFFF0B8)),
             (_, Seal::Out) => linear(hex(0x1C1413)),
             _ => linear(color.mix(&Color::WHITE, 0.15)),
         },
@@ -403,7 +427,7 @@ pub fn gem_node(size: f32) -> Node {
 }
 
 /// An icon filling `share` of the seal it is the child of.
-pub fn icon_node(share: f32) -> Node {
+fn icon_node(share: f32) -> Node {
     Node {
         position_type: PositionType::Absolute,
         width: percent(share * 100.0),

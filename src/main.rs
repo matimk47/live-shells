@@ -100,6 +100,8 @@ struct Args {
     near: Option<String>,
     /// Carry one of every shell.
     all_shells: bool,
+    /// Every other shell starts perfect-caught.
+    charged: bool,
     loadout: bool,
     /// Frame the whole room from above.
     overview: bool,
@@ -174,6 +176,7 @@ impl Args {
                 }
                 "--loadout" => parsed.loadout = true,
                 "--all-shells" => parsed.all_shells = true,
+                "--charged" => parsed.charged = true,
                 "--overview" => parsed.overview = true,
                 "--near" => parsed.near = Some(args.next().ok_or("--near needs exit, foe or x,y")?),
                 "--size" => {
@@ -309,6 +312,11 @@ fn main() -> AppExit {
         session.game.set_clip_size(ids.len());
         for (slot, id) in ids.iter().enumerate() {
             session.game.load_shell(slot, &catalog, id);
+        }
+    }
+    if args.demo && args.charged {
+        for shell in session.game.shells.iter_mut().step_by(2) {
+            shell.supercharged = true;
         }
     }
     if args.demo && args.cleared {

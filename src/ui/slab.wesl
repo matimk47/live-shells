@@ -15,7 +15,7 @@ struct Slab {
     // Corner cut, bevel width, depth of the edge below, inlay inset: all in UI pixels.
     cut: vec4<f32>,
     // x: physical pixels to a UI pixel. y: how strong the crease across the face is.
-    // z: charged gem outline width in UI pixels. w: 0 cut corners, 1 scooped, 2 a round seal.
+    // z: charged gem outline width, or the length of a charged seal's rays, in UI pixels. w: 0 cut corners, 1 scooped, 2 a round seal.
     tune: vec4<f32>,
     // Light running in the inlay.
     glow: vec4<f32>,
@@ -51,7 +51,10 @@ fn over(below: vec3<f32>, above: vec4<f32>, cover: f32) -> vec3<f32> {
 }
 
 // A bronze ring round a dark face, broken by four lit slots, standing on a thick edge.
-fn seal(p: vec2<f32>, radius: f32, depth: f32, scale: f32) -> vec4<f32> {
+// Charged, it is set on a sunburst that fills the rest of the node.
+fn seal(p: vec2<f32>, reach: f32, depth: f32, scale: f32) -> vec4<f32> {
+    let rays = slab.tune.z * scale;
+    let radius = reach - rays;
     let drop = clamp(p.y, 0.0, depth);
     let whole = length(p - vec2<f32>(0.0, drop)) - radius;
     let r = length(p) - radius;
@@ -70,7 +73,17 @@ fn seal(p: vec2<f32>, radius: f32, depth: f32, scale: f32) -> vec4<f32> {
     // The face is two flat facets, split across.
     let facet = select(slab.face, slab.lit, p.x * 0.5 + p.y < 0.0);
     color = over(color, facet, 0.5 - (r + lip + ring + 1.1 * scale));
-    return vec4<f32>(color, clamp(0.5 - whole, 0.0, 1.0));
+    let cover = clamp(0.5 - whole, 0.0, 1.0);
+    if rays <= 0.0 {
+        return vec4<f32>(color, cover);
+    }
+    // Twelve points, each with a lit and a shaded side and a dark edge.
+    let turn = fract(atan2(p.y, p.x) / 6.2831853 * 12.0) - 0.5;
+    let beyond = (r - rays * (1.0 - 1.7 * abs(turn))) * 0.75;
+    let point = mix(slab.inlay.rgb, slab.glow.rgb, select(0.0, 1.0, turn > 0.0));
+    let burst = mix(slab.side.rgb, point, clamp(0.5 - (beyond + 1.6 * scale), 0.0, 1.0));
+    let spread = clamp(0.5 - beyond, 0.0, 1.0);
+    return vec4<f32>(mix(burst, color, cover), max(cover, spread));
 }
 
 @fragment

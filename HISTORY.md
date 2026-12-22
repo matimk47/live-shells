@@ -2,6 +2,10 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## Perfect catch in the UI (2026-12-22)
+
+- The owner could not tell from the UI which shells were perfect-caught: only four small slots turned gold. A charged seal now sits on a gold sunburst and swells for 0.35 s when it is earned.
+
 ## Restyle, shell icons and tiered achievements (2026-12-22)
 
 - Owner chose the lore (an immortal ancient clearing their own ruins), a serious look with jokes in the text, a Hades-like carved stone UI and an ancient plus sci-fi theme. Recorded in `DESIGN_V2.md` section 0.
