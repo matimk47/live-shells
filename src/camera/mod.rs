@@ -169,9 +169,8 @@ pub fn plugin(app: &mut App) {
 }
 
 fn spawn(mut commands: Commands) {
-    commands.spawn((
+    let mut camera = commands.spawn((
         Camera3d::default(),
-        bevy::render::view::NoIndirectDrawing,
         bevy::light::cluster::ClusterConfig::FixedZ {
             total: 256,
             z_slices: 1,
@@ -220,6 +219,10 @@ fn spawn(mut commands: Commands) {
             ..default()
         },
     ));
+    // Direct drawing is faster, but on Metal it leaves out the floor.
+    if !cfg!(target_os = "macos") {
+        camera.insert(bevy::render::view::NoIndirectDrawing);
+    }
 }
 
 fn update_film(

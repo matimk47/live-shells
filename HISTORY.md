@@ -2,9 +2,15 @@
 
 What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md` so agents do not load it by default. Older entries may be out of date.
 
+## 0.4.0 and the missing macOS floor (2026-12-27)
+
+- CI's macOS screenshot had no floor. `NoIndirectDrawing`, added in the performance pass, makes Metal skip it without an error, so the camera now leaves it off on macOS. Found by trying variants on a CI Mac; the bake, samplers and shader were all fine.
+- The repository is public. The owner's email was replaced with GitHub's no-reply address in every commit and tag, so commit ids changed; the ids in this file were updated.
+- 0.3.0 was never published; the 0.4.0 notes cover everything since 0.1.0.
+
 ## Roll & Reload, on trial (2026-12-22)
 
-- Owner: Up Close is sluggish, camera good; wants Enter the Gungeon's core of shoot, roll, reload, with the reload on recall, and is not sure recall should stay. Telepathy is removed (it is in `53c2017`).
+- Owner: Up Close is sluggish, camera good; wants Enter the Gungeon's core of shoot, roll, reload, with the reload on recall, and is not sure recall should stay. Telepathy is removed (it is in `83a1a05`).
 - `Tunables::gunplay` (menu: Video, Shell Style; demos: `--gunplay`, `--fresh-shells`): six shells at 125% speed, 0.12 s apart. The dash is a 0.3 s roll nothing can hurt. Recall, or firing on empty, reloads in 0.8 s from any distance; a second press within 0.12 s of the shells landing (0.65 s) charges the whole clip, one try. It uses Up Close's camera, spawns and hits.
 - Menu row Reload compares calling the spent shells back (they cut on the way) with loading new ones by hand.
 - `volley` on an enemy definition gives it slow bullets in this style only: crab, beetle and pebble-bot have one, so six of eight kinds shoot.
@@ -24,11 +30,11 @@ What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md
 - Owner on guided bounces: easier, not more fun; fired at walls and let the assist aim; does not fit the lore. A closing seal drawn between shells was turned down unbuilt. Wanted: shooting, trick shots, dodging and timed inputs, like Enter the Gungeon's shoot, roll, reload, with "a single bullet" used telepathically.
 - `Tunables::telepathy` (menu: Video, Shell Style; demos: `--telepathy`): one shell out at a time. Firing again sends it to the spot pointed at, twice a throw, or as many times as the clip holds if more; each order turns it into the next shell in the clip. An order within 0.08 s before or 0.15 s after it strikes something is free and adds to its blow; a mistimed press shuts that for 0.45 s. A dash through the shell catches it perfectly.
 - Four foes, scripted: throw and recall 6.2 s, mashing 5.8 s, untimed orders 4.0 s, timed 2.9 s, timed with dash catches 2.6 s. Before the lockout, mashing won in 1.1 s.
-- Guided bounces are removed (they are in `4c45e99`).
+- Guided bounces are removed (they are in `d3fbf85`).
 
 ## Guided bounces, on trial (2026-12-22)
 
-- Owner on drop and burst: no difference in gameplay, fights end first; the fun was in bounces, which were never reliable. Drop and burst is removed (it is in `4d3b79b`).
+- Owner on drop and burst: no difference in gameplay, fights end first; the fun was in bounces, which were never reliable. Drop and burst is removed (it is in `86462b5`).
 - `Tunables::guided_bounces` (menu: Video, Shell Style; demos: `--guided`): a bounce turns to a foe near its heading and picks its speed back up, each bounce adds one more blow's worth up to four, foes have twice the health and Wardens half as much again. A recall starts the count again.
 - Four foes, plain shells, aimed by a script: bank shots took 4.9 s against 3.8 s for straight ones in the classic style, 3.5 s against 4.2 s guided, and random fire 10.5 s. Heavy Slug barely gains (5.9 s against 5.5 s): it stops after one bounce.
 - The Daily board's server change is deployed.
@@ -105,7 +111,7 @@ What was done and why, newest work and phase handoffs. Moved out of `PROGRESS.md
 
 ## Challenge Seals, achievements and Stats (2026-12-21)
 
-- Added seven stackable seals in 0577001: Game Speed (+25%), Enemy Speed (+30%), Fast Attacks (+30%), Extra Chargers (two per chamber), More Bullets (second volley), Perfect Catch (ordinary catches cost a petal) and Hazard Damage (hazards and reflected bullets can hurt the skater, with owned shells exempt).
+- Added seven stackable seals in 354d039: Game Speed (+25%), Enemy Speed (+30%), Fast Attacks (+30%), Extra Chargers (two per chamber), More Bullets (second volley), Perfect Catch (ordinary catches cost a petal) and Hazard Damage (hazards and reflected bullets can hurt the skater, with owned shells exempt).
 - There are 15 seals. Their score bonuses add up, with No Swapping worth zero when Basic Shells overrides it. Only seals that contribute a bonus count toward challenge clears and stack records.
 - Added 12 achievements for lifetime milestones, reflected kills, multi-kills, Game Speed clears, challenge variety and seal stacks.
 - Pause → Stats replaces the inline run summary with Lifetime, Personal bests and Current run. Records include score, combo, reach, clear streak, run duration and fastest wins per finite mode.
@@ -350,7 +356,7 @@ Asked for by the owner (2026-12-19):
   required for the draft.
 - Builds are not code-signed or notarised, and the repo is private, so only people with access
   to it can see the releases.
-- **v0.1.0 is published** (from `524ca64`). Full gate passed (**187 tests**); each build passed
+- **v0.1.0 is published** (from `4fa85de`). Full gate passed (**187 tests**); each build passed
   the smoke test on its own system, and the Windows and macOS screenshots drew correctly. Not
   yet played on real Windows or Mac hardware.
 
@@ -492,7 +498,7 @@ Owner bug reports after the overhaul, both fixed (2026-12-19):
 
 ## Phase 6 handoff
 
-Branch `phase-6` (branched from `phase-5` commit `8a6bd97`).
+Branch `phase-6` (branched from `phase-5` commit `e7281f8`).
 
 Done:
 - **Minimal controller-navigable Pause menu (`src/ui/mod.rs`):**
@@ -610,7 +616,7 @@ Open to verify during playtest:
 
 ## Phase 5 handoff
 
-Branch `phase-5` (branched from `phase-4` commit `8410cf1`).
+Branch `phase-5` (branched from `phase-4` commit `5b1d0c1`).
 
 Done:
 - **Content (`assets/content/`):**
@@ -635,7 +641,7 @@ Open to verify during playtest:
 
 ## Phase 4 handoff
 
-Branch `phase-4` (branched from `phase-3` commit `c5a987b`; Phase 3 committed on `phase-3`, unmerged into `main` until requested).
+Branch `phase-4` (branched from `phase-3` commit `4f5b39d`; Phase 3 committed on `phase-3`, unmerged into `main` until requested).
 
 Done:
 - Pure-Rust real-time stereo DSP engine in `src/audio/dsp.rs` (zero external crates, zero audio files):

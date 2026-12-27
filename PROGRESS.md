@@ -218,6 +218,8 @@ Gotchas:
   `winetricks d3dcompiler_47 vkd3d dxvk` in a spare `WINEPREFIX`,
   `WGPU_BACKEND=dx12 WGPU_DX12_COMPILER=fxc`, one run at a time, frame taken after 35 s.
 - The Windows and macOS paths in `src/wake.rs` were added without compiling on those targets.
+- Look at CI's macOS and Windows screenshots before publishing: the job passes whatever they show.
+  macOS must not use `NoIndirectDrawing` (the floor vanishes).
 - The Trinket Altar looks right in a screenshot; playtest swapping trinkets in a run.
 - `slab.wesl` and `post.wesl` changed on 2026-12-22 and have not been through the Windows shader
   check above.
